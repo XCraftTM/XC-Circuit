@@ -55,7 +55,7 @@ static ASKING: AtomicBool = AtomicBool::new(false);
 /// Said after the phase when the app was stuck inside egui.
 const INSIDE_EGUI: &str = "(inside egui, which was busy: laying out a long text, say, or the window's accessibility tree)";
 static PHASE: Mutex<Cow<'static, str>> = Mutex::new(Cow::Borrowed(""));
-static ASKER: OnceLock<SyncSender<()>> = OnceLock::new();
+static ASKER: OnceLock<SyncSender<egui::Context>> = OnceLock::new();
 static FOUND: Mutex<Vec<Freeze>> = Mutex::new(Vec::new());
 /// What this start runs on, said in the log before its first freeze.
 static ABOUT: Mutex<String> = Mutex::new(String::new());
@@ -148,22 +148,25 @@ fn window_answers() -> Option<bool> {
 /// persistent helper thread, so idle seconds never spawn new OS threads
 /// while a freeze inside egui still leaves `ASKING` true.
 fn ask_for_frame(ctx: &egui::Context) {
-    let tx = ASKER.get_or_init(|| {
-        let (tx, rx) = sync_channel::<()>(1);
-        let ctx = ctx.clone();
+    ask_for_frame_on(ctx, &ASKING, &ASKER);
+}
+
+fn ask_for_frame_on(ctx: &egui::Context, asking: &'static AtomicBool, asker: &OnceLock<SyncSender<egui::Context>>) {
+    let tx = asker.get_or_init(|| {
+        let (tx, rx) = sync_channel::<egui::Context>(1);
         let _ = std::thread::Builder::new().name("freeze-detector-ask".into()).spawn(move || {
-            while rx.recv().is_ok() {
+            while let Ok(ctx) = rx.recv() {
                 ctx.request_repaint();
-                ASKING.store(false, Ordering::Relaxed);
+                asking.store(false, Ordering::Relaxed);
             }
         });
         tx
     });
-    if ASKING.swap(true, Ordering::Relaxed) {
+    if asking.swap(true, Ordering::Relaxed) {
         return;
     }
-    if tx.try_send(()).is_err() {
-        ASKING.store(false, Ordering::Relaxed);
+    if tx.try_send(ctx.clone()).is_err() {
+        asking.store(false, Ordering::Relaxed);
     }
 }
 
@@ -502,6 +505,10 @@ mod tests {
     /// stuck frame, the watching goes on, and knows it's stuck inside egui.
     #[test]
     fn asking_for_a_frame_never_waits() {
+        // Dedicated state so background `watchdog::start` threads from other
+        // tests running in parallel can't interfere with `ASKING` / `ASKER`.
+        static TEST_ASKING: AtomicBool = AtomicBool::new(false);
+        static TEST_ASKER: OnceLock<SyncSender<egui::Context>> = OnceLock::new();
         let ctx = egui::Context::default();
         let (tx, rx) = std::sync::mpsc::channel();
         let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
@@ -517,17 +524,17 @@ mod tests {
         };
         held_rx.recv().unwrap();
         let start = Instant::now();
-        ask_for_frame(&ctx);
+        ask_for_frame_on(&ctx, &TEST_ASKING, &TEST_ASKER);
         assert!(start.elapsed() < Duration::from_millis(500), "it didn't wait");
         std::thread::sleep(Duration::from_millis(100));
-        assert!(ASKING.load(Ordering::Relaxed), "egui hasn't taken it: stuck inside egui");
+        assert!(TEST_ASKING.load(Ordering::Relaxed), "egui hasn't taken it: stuck inside egui");
         tx.send(()).unwrap();
         holder.join().unwrap();
         let start = Instant::now();
-        while ASKING.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(5) {
+        while TEST_ASKING.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(!ASKING.load(Ordering::Relaxed), "taken once egui was free");
+        assert!(!TEST_ASKING.load(Ordering::Relaxed), "taken once egui was free");
     }
 
     /// The log says once a start what it runs on: an x86_64 build drawing in

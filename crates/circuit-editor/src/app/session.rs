@@ -300,7 +300,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let dir = std::env::temp_dir().join(format!("xc-session-{name}-{}-{}", std::process::id(), crate::builders::next_id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut project = Project::create(&dir, name, "discord").unwrap();
+        let mut project = Project::create(&dir, name, "discord-bot").unwrap();
         let mut ws = circuit_core::Workspace::new("Tickets");
         let mut node: circuit_core::Node = serde_json::from_value(serde_json::json!({ "block": "discord.send_message@1", "at": [0.0, 0.0] })).unwrap();
         node.values.insert("layout".into(), serde_json::json!({ "components": [{ "type": 10, "content": "Hello" }] }));
