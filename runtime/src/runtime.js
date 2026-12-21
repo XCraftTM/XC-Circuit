@@ -1,0 +1,425 @@
+// XC Circuit runtime. Runs a project's block graph in Node.js 22+.
+//
+// Used two ways:
+//   node circuit-runtime.js --bundle bundle.json --deps <node_modules dir> [--debug]   (Run from the editor)
+//   an exported index.js that defines __XC_BUNDLE__ and then contains this file         (exported bot)
+//
+// With --debug, protocol events are written to stdout as lines starting with "@@xc ".
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const Module = require("module");
+
+const ACTION_IN = "in";
+const PROTOCOL = "@@xc ";
+
+/** How the bot ends when it wants to be started again (the Restart block). */
+const EXIT_RESTART = 75;
+/** How it ends when it couldn't start (no token, a wrong one): starting it again wouldn't help. */
+const EXIT_CANT_START = 78;
+
+function start(bundle, opts) {
+  const rt = new Runtime(bundle, opts);
+  rt.start().catch((e) => {
+    rt.log.error(`Bot stopped: ${e && e.message ? e.message : e}${errorDetails(e)}`);
+    process.exitCode = EXIT_CANT_START;
+  });
+  return rt;
+}
+
+class Runtime {
+  constructor(bundle, opts) {
+    this.bundle = bundle;
+    this.opts = opts;
+    this.debug = Boolean(opts.debug);
+    // An exported bot someone watches from the editor: until when, and
+    // whether the values on the wires go along (see listenForWatch).
+    this.watch = { until: 0, values: false };
+    this.startedAt = Date.now();
+    this.require = Module.createRequire(path.join(opts.depsRoot, "package.json"));
+    this.blocks = new Map(); // block id -> definition object
+    this.conversions = new Map(); // pin type -> ways to turn other types into it
+    this.fromIds = new Map(); // pin type -> (id, ctx) => its value with that id
+    this.fromIdChecks = new Map(); // such a pin type -> its check: is this a real one?
+    this.typeParents = new Map(); // pin type -> the type it extends
+    this.libs = new Map(); // lib id -> api
+    this.workspaces = new Map(); // key -> graph
+    this.globalVars = new Map();
+    this.workspaceVars = new Map();
+    this.errorHandlers = [];
+    // Runtime libraries' run watchers: (event outputs) => cleanup when the run ends.
+    this.runWatchers = [];
+    this.signalHandlers = new Map();
+    /** Call Workspace: name -> handlers that start a run and resolve to its return value. */
+    this.callHandlers = new Map();
+    this.startHandlers = [];
+    // Opened in start(), after the saved data was checked and backed up.
+    this.store = null;
+    /** The connections of Bot › Settings › Databases, opened when first used. */
+    this.databases = new Databases(this);
+    /** One-time timers (Schedule, On Scheduled), kept in the stored data. */
+    this.timers = new Timers(this);
+    runtimes.add(this);
+    this.runCounter = 0;
+    this.log = makeLogger(this, null);
+  }
+
+  emit(type, data) {
+    if (this.debug) {
+      process.stdout.write(PROTOCOL + JSON.stringify({ t: type, ...data }) + "\n");
+    } else if ((type === "node" || type === "zone") && Date.now() < this.watch.until) {
+      // Watched from afar: which blocks ran and what failed. The log is
+      // printed anyway. Secrets are hidden here, before anything leaves
+      // the machine the bot runs on.
+      process.stdout.write(PROTOCOL + hideSecrets(JSON.stringify({ t: type, ...data })) + "\n");
+    }
+  }
+
+  /** Whether the values on the wires are reported: to the editor that runs the bot, or to one that watches it and asked for them. */
+  showsValues() {
+    return this.debug || (this.watch.values && Date.now() < this.watch.until);
+  }
+
+  secret(name) {
+    const env = process.env[`XC_SECRET_${String(name).toUpperCase()}`];
+    if (env) return env;
+    // An exported bot's token, in the variable its mode names (FLUXER_BOT_TOKEN).
+    const own = this.bundle.project.tokenEnv;
+    if (name === "token") return own && own !== "DISCORD_TOKEN" ? process.env[own] : process.env.DISCORD_TOKEN || process.env.DBB_TOKEN;
+    return undefined;
+  }
+
+  setting(name) {
+    return (this.bundle.project.settings || {})[name];
+  }
+
+  /**
+   * A file a block brought along (`requires.assets`): written once into the
+   * data folder's .assets, and its path given back.
+   */
+  asset(blockId, name) {
+    const data = ((this.bundle.blocks[blockId] || {}).assets || {})[name];
+    if (data == null) throw new Error(`${blockId} has no file "${name}": list it in requires.assets`);
+    this.assetFiles = this.assetFiles || new Map();
+    const key = `${blockId}\u0000${name}`;
+    if (!this.assetFiles.has(key)) {
+      const file = path.join(this.opts.dataDir || process.cwd(), ".assets", blockId.replace(/[^\w.-]/g, "_"), path.basename(name));
+      const bytes = Buffer.from(data, "base64");
+      let same = false;
+      try {
+        same = fs.readFileSync(file).equals(bytes);
+      } catch {}
+      if (!same) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, bytes);
+      }
+      this.assetFiles.set(key, file);
+    }
+    return this.assetFiles.get(key);
+  }
+
+  /** Union of `intents` of every event block placed in the project. */
+  intents() {
+    const out = new Set();
+    for (const ws of this.workspaces.values()) {
+      for (const node of ws.nodes.values()) {
+        for (const i of node.def.intents || []) out.add(i);
+      }
+    }
+    return [...out];
+  }
+
+  /** Every placed node with the given block id, across all workspaces. */
+  nodesOf(blockId) {
+    const out = [];
+    for (const ws of this.workspaces.values()) {
+      for (const node of ws.nodes.values()) if (node.blockId === blockId) out.push(node);
+    }
+    return out;
+  }
+
+  /**
+   * A wired value as its input's type wants it: a Member wired into a User
+   * input becomes the member's user (one by one in lists).
+   */
+  /** How to find a value of `type` (or a type it extends) by its id, or null. */
+  fromIdFor(type) {
+    let t = String(type || "").replace(/\?$/, "");
+    for (let i = 0; i < 16 && t; i++) {
+      if (this.fromIds.has(t)) return this.fromIds.get(t);
+      t = this.typeParents.get(t);
+    }
+    return null;
+  }
+
+  /** The check of the type that `fromIdFor` finds values of (is it a real one?), or null. */
+  fromIdCheckFor(type) {
+    let t = String(type || "").replace(/\?$/, "");
+    for (let i = 0; i < 16 && t; i++) {
+      if (this.fromIds.has(t)) return this.fromIdChecks.get(t) ?? null;
+      t = this.typeParents.get(t);
+    }
+    return null;
+  }
+
+  convert(value, type) {
+    if (value == null || !this.conversions.size) return value;
+    const target = String(type || "").replace(/\?$/, "");
+    const list = /^list<(.+)>$/.exec(target);
+    const ways = this.conversions.get(list ? list[1] : target);
+    if (!ways) return value;
+    const one = (v) => {
+      for (const w of ways) {
+        try {
+          if (w.test(v)) return w.via(v);
+        } catch {}
+      }
+      return v;
+    };
+    return list && Array.isArray(value) ? value.map(one) : one(value);
+  }
+
+  loadModule(source, file) {
+    const module = { exports: {} };
+    // `@xc-circuit/sdk` only helps editors with types; at run time defineBlock returns the block.
+    const req = (name) => (name === "@xc-circuit/sdk" ? { defineBlock: (b) => b } : this.require(name));
+    new Function("module", "exports", "require", "__filename", "__dirname", source)(
+      module,
+      module.exports,
+      req,
+      file,
+      path.dirname(file),
+    );
+    const out = module.exports;
+    return out && out.default ? out.default : out;
+  }
+
+  async start() {
+    const storeIn = this.setting("storeIn");
+    if (storeIn && storeIn !== "json") {
+      // Stored values in a database (Bot › Settings › Databases).
+      this.store = await DbStore.open(this, storeIn);
+    } else {
+      // First: check the saved data, back it up, and ask if it is empty.
+      await prepareStoreFile(this.opts.dataDir, this);
+      this.store = new Store(this.opts.dataDir, this);
+      this.backupTimer = setInterval(() => backupStore(this.opts.dataDir, this, true), BACKUP_EVERY_MS);
+      this.backupTimer.unref?.();
+    }
+    if (this.store.note) this.log.warn(this.store.note);
+    this.log.info(`Runtime ready · Node ${process.version}`);
+    this.conversions = compileConversions(this.bundle.types, this.log);
+    for (const [id, t] of Object.entries(this.bundle.types || {})) {
+      if (t.extends) this.typeParents.set(id, t.extends);
+      if (!t.fromId) continue;
+      try {
+        const fn = (0, eval)(`(${t.fromId})`);
+        if (typeof fn === "function") this.fromIds.set(id, fn);
+        else this.log.warn(`Pin type ${id} fromId isn't a function`);
+        const check = t.check ? (0, eval)(`(${t.check})`) : null;
+        if (typeof check === "function") this.fromIdChecks.set(id, check);
+      } catch (e) {
+        this.log.warn(`Pin type ${id} fromId: ${e.message}`);
+      }
+    }
+    for (const [id, b] of Object.entries(this.bundle.blocks)) {
+      try {
+        this.blocks.set(id, ungroupBlock(this.loadModule(esmToCommonJs(b.source), b.file)));
+      } catch (e) {
+        this.log.error(`Could not load block ${id}: ${e.message}${errorDetails(e)}`);
+      }
+    }
+    for (const [key, ws] of Object.entries(this.bundle.workspaces)) {
+      this.workspaces.set(key, new Graph(this, key, ws));
+    }
+
+    // Runtime libraries (such as the Discord client) set up before events subscribe.
+    const libs = [];
+    for (const lib of this.bundle.libs || []) {
+      try {
+        const mod = this.loadModule(lib.source, lib.file);
+        const api = mod.setup ? (await mod.setup(this)) || {} : {};
+        this.libs.set(mod.id, api);
+        libs.push({ mod, api });
+      } catch (e) {
+        this.log.error(`Runtime library ${lib.file} failed: ${e.message}${errorDetails(e)}`);
+      }
+    }
+
+    for (const ws of this.workspaces.values()) {
+      for (const node of ws.nodes.values()) {
+        if (!node.def.setup) continue;
+        // One block's mistake doesn't keep the rest of the bot from starting.
+        try {
+          await node.def.setup(this.ctxFor(null, node));
+        } catch (e) {
+          this.log.error(`${ws.name} › ${node.def.name || node.blockId} (#${node.id}): its setup failed: ${e.message}${errorDetails(e)}`);
+        }
+      }
+    }
+    for (const ws of this.workspaces.values()) ws.listen();
+
+    for (const { mod, api } of libs) {
+      if (!mod.start) continue;
+      try {
+        await mod.start(this, api);
+      } catch (e) {
+        this.log.error(`${e.message}${errorDetails(e)}`);
+      }
+    }
+    for (const h of this.startHandlers) h({});
+    await this.timers.start();
+    this.emit("ready", {});
+  }
+
+  /**
+   * What a block gets as `ctx`. `path` is where it runs: the Try Zones it is
+   * in and their abort signal. Each path carries its own, so blocks running
+   * side by side never see each other's zones.
+   */
+  ctxFor(run, node, path = NO_ZONES) {
+    const rt = this;
+    const graph = node.graph;
+    const ctx = {
+      /** This block, as `workspace:node`: a key for data of its own (what it has seen …). */
+      id: `${graph.key}:${node.id}`,
+      fields: node.inline(),
+      /**
+       * What the bot's author typed into field `key`, before ${…} was filled;
+       * undefined when the field is wired. A typed value without ${…} is the
+       * author's own; anything else may come from what people type.
+       */
+      typed: (key) => (graph.inputs.has(`${node.id}.${key}`) ? undefined : node.inline()[key]),
+      /** Whether field `key` is exactly what the author typed: not wired, no ${…}. */
+      authored: (key) => {
+        if (graph.inputs.has(`${node.id}.${key}`)) return false;
+        const v = node.inline()[key];
+        return typeof v !== "string" || !v.includes("${");
+      },
+      event: run ? run.event : undefined,
+      log: makeLogger(rt, node),
+      store: rt.store.api(),
+      vars: {
+        run: mapApi(run ? run.vars : new Map()),
+        workspace: mapApi(getOr(rt.workspaceVars, graph.key, () => new Map())),
+        global: mapApi(rt.globalVars),
+      },
+      signal: {
+        emit: (name, data) => rt.fireSignal(name, data),
+      },
+      abortSignal: path.signal,
+      next: async (flow, outputs) => {
+        if (!run) throw new Error("ctx.next() can only be used while a block runs");
+        if (outputs) run.setOutputs(node.id, outputs);
+        await graph.follow(run, node.id, flow, path);
+      },
+      /** Whether this block's `flow` output has a wire: a block can then fail as before when nothing handles it. */
+      wired: (flow) => (graph.flowsOut.get(`${node.id}.${flow}`) || []).length > 0,
+      set: (output, value) => {
+        if (run) run.setOutputs(node.id, { [output]: value });
+      },
+      /** Reads the block's inputs again (for loops whose condition changes). */
+      resolve: async () => (run ? node.resolve(run, new Map(), path) : node.inline()),
+      /** Sets what this run gives back to a Call Workspace block. */
+      returnValue: (value) => {
+        if (run) run.returned = value;
+      },
+      bot: {
+        get uptime() {
+          return Date.now() - rt.startedAt;
+        },
+        stop: () => shutdown(0),
+        restart: () => shutdown(EXIT_RESTART),
+      },
+      runtime: {
+        onError: (h) => rt.errorHandlers.push({ h, node }),
+        onSignal: (name, h) => getOr(rt.signalHandlers, name, () => []).push(h),
+        /** `h(data)` starts a run and resolves to what it returns. */
+        onCall: (name, h) => getOr(rt.callHandlers, name, () => []).push(h),
+        /** Runs the workspace(s) listening for `name` and resolves to the first one's return value. */
+        call: async (name, data) => {
+          const handlers = rt.callHandlers.get(name) || [];
+          if (!handlers.length) throw new Error(`Nothing is listening for the call "${name}" (add a When Called block)`);
+          const results = await Promise.all(handlers.map((h) => h(data || {})));
+          return results[0];
+        },
+        onStart: (h) => rt.startHandlers.push(h),
+        setting: (name) => rt.setting(name),
+        /** A secret of Bot › Settings (an API key a plugin's page asks for). */
+        secret: (name) => rt.secret(name),
+        /** The bot's data folder (stored data, databases, files). */
+        dataDir: rt.opts.dataDir || process.cwd(),
+      },
+      util: UTIL,
+      /** A file the block lists in `requires.assets` (a font …), as a path on disk. */
+      asset: (name) => rt.asset(node.blockId, name),
+      /** One-time timers: schedule, cancel, list, and on(name, fn) to run when one is due. */
+      timers: rt.timers.api(),
+      /**
+       * A database of Bot › Settings › Databases: its id or name, or "default".
+       * Or one the block gives itself: { kind, host, port, user, password,
+       * database, ssl, url }, once Bot › Settings › Databases allows that.
+       */
+      db: (which) => rt.databases.get(which),
+      require: (name) => rt.require(name),
+      /** Project info: name, settings and project-editor data such as slashCommands. */
+      project: rt.bundle.project,
+      /** Fills {placeholders} in text from the event, run variables and `vars`. */
+      fill: (text, vars) => fillTemplate(String(text ?? ""), run, vars || {}),
+    };
+    for (const [id, api] of rt.libs) ctx[id] = api;
+    return ctx;
+  }
+
+  fireSignal(name, data) {
+    for (const h of this.signalHandlers.get(name) || []) h(data || {});
+  }
+
+  /** An error nobody caught: On Error blocks, otherwise the log. */
+  /**
+   * An error no Try Zone caught, from a run started by `event`: goes to the
+   * On Error blocks, or the log. An error in a run that On Error started is
+   * only logged, so a failing On Error path can't set itself off again.
+   */
+  /**
+   * Lets a runtime library watch every run an event starts: `fn(outputs)` is
+   * called when it starts and may return what to do when it ends (the Discord
+   * library answers interactions that take long, before Discord gives up).
+   */
+  watchRuns(fn) {
+    this.runWatchers.push(fn);
+  }
+
+  /** Tells the watchers a run started; returns what ends their watch. */
+  runStarted(outputs) {
+    const ends = [];
+    for (const fn of this.runWatchers) {
+      try {
+        const end = fn(outputs);
+        if (typeof end === "function") ends.push(end);
+      } catch (e) {
+        this.log.warn(`A run watcher failed: ${e.message}`);
+      }
+    }
+    return () => ends.forEach((end) => end());
+  }
+
+  uncaught(err, node, event) {
+    const details = describeError(err, node);
+    this.emit("node", { ws: node.graph.key, node: node.id, phase: "error", error: details.message });
+    const where = `${node.graph.name} › ${node.def.name || node.blockId} (#${node.id})`;
+    const fromOnError = this.errorHandlers.some((e) => e.node === event);
+    if (!this.errorHandlers.length || fromOnError) {
+      this.log.error(`${where}: ${details.message}${fromOnError ? " (in an On Error path)" : ""}${errorDetails(err, details.message)}`);
+      return;
+    }
+    for (const { h } of this.errorHandlers) {
+      try {
+        Promise.resolve(h({ message: details.message, details, block: details.block })).catch((e) => this.log.error(`On Error failed: ${e.message}`));
+      } catch (e) {
+        this.log.error(`On Error failed: ${e.message}`);
+      }
+    }
+  }
+}

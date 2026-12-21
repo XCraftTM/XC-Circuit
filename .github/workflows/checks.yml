@@ -76,6 +76,11 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: python tools/agent_docs.py check
 
+      # runtime/circuit-runtime.js is built from runtime/src/*.js.
+      - name: Runtime bundle up to date
+        if: matrix.os == 'ubuntu-22.04'
+        run: node runtime/build.js --check
+
       - name: Runtime tests
         run: node runtime/test/run.js
 
