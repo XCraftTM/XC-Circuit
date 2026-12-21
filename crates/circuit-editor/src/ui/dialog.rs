@@ -170,52 +170,129 @@ pub fn preview_and_values(ui: &mut Ui, theme: &Theme, id: &str, preview: impl Fn
     }
 }
 
+/// Draws a responsive tab header with `title` (and optional `icon`) on the left,
+/// right-aligned `actions` on the same row when there is room (or cleanly stacked
+/// below on narrow panes), and an optional `subtitle` underneath.
+#[allow(clippy::too_many_arguments)]
+pub fn header_bar(
+    ui: &mut Ui,
+    theme: &Theme,
+    id: Id,
+    width: f32,
+    icon: Option<&Path>,
+    title: &str,
+    title_size: f32,
+    subtitle: Option<&str>,
+    actions: impl FnOnce(&mut Ui),
+) {
+    let sizes_id = id.with("header-sizes");
+    let (title_w, actions_w): (f32, f32) = ui.data(|d| d.get_temp(sizes_id)).unwrap_or((0.0, 0.0));
+    let stacked = title_w > 0.0 && actions_w > 0.0 && title_w + actions_w + 16.0 > width;
+    let row_h = ui.spacing().interact_size.y.max(32.0);
+    let mut new_title_w = title_w;
+    let mut new_actions_w = actions_w;
+
+    let draw_title = |ui: &mut Ui| -> f32 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(icon) = icon {
+                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
+                egui::Image::from_uri(file_uri(icon)).tint(theme.text_muted).paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)));
+            }
+            ui.label(RichText::new(title).font(fonts::semibold(ui.ctx(), title_size)).color(theme.text));
+        })
+        .response
+        .rect
+        .width()
+    };
+
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.set_max_width(width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if stacked {
+            new_title_w = draw_title(ui);
+            if let Some(sub) = subtitle {
+                ui.label(RichText::new(sub).size(12.0).color(theme.text_muted));
+            }
+            ui.add_space(4.0);
+            let r = ui
+                .allocate_ui_with_layout(vec2(width, row_h), Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    actions(ui);
+                })
+                .response;
+            // Only shrink `actions_w` when all buttons stayed on a single line,
+            // preventing stacked <-> unstacked oscillation on narrow panes.
+            let single_line = r.rect.height() <= row_h + 6.0;
+            if single_line || r.rect.width() > actions_w {
+                new_actions_w = r.rect.width();
+            }
+        } else {
+            ui.allocate_ui_with_layout(vec2(width, row_h), Layout::left_to_right(Align::Center), |ui| {
+                new_title_w = draw_title(ui);
+                let r = ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        actions(ui);
+                    })
+                    .response;
+                new_actions_w = r.rect.width();
+            });
+            if let Some(sub) = subtitle {
+                ui.label(RichText::new(sub).size(12.0).color(theme.text_muted));
+            }
+        }
+    });
+
+    if (new_title_w - title_w).abs() > 0.5 || (new_actions_w - actions_w).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(sizes_id, (new_title_w, new_actions_w)));
+        ui.ctx().request_repaint();
+    }
+}
+
 pub fn tab(ui: &mut Ui, theme: &Theme, spec: Spec, mut content: impl FnMut(&mut Ui, Part)) {
     // Of this tab: two builders of a kind can be open side by side.
     let id = ui.make_persistent_id(("dialog-tab", spec.id));
-    egui::Panel::bottom(id.with("footer"))
+    let avail = ui.available_width();
+    // The header and body share the same centred column width; in a narrow
+    // panel they narrow together, and the body scrolls sideways past 280 px.
+    let width = (spec.width - 48.0).min(avail - 48.0).max(280.0);
+    let side = ((avail - width - 48.0) / 2.0).max(0.0);
+
+    egui::Panel::top(id.with("header"))
         .resizable(false)
-        .frame(Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).inner_margin(Margin::symmetric(16, 12)))
+        .frame(Frame::new().fill(theme.panel).inner_margin(Margin::ZERO))
         .show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                content(ui, Part::Footer);
+            let panel_x = ui.max_rect().x_range();
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                Frame::new().inner_margin(Margin { left: 24, right: 24, top: 14, bottom: 12 }).show(ui, |ui| {
+                    header_bar(ui, theme, id, width, spec.icon, spec.title, 16.0, spec.subtitle, |ui| {
+                        content(ui, Part::Footer);
+                    });
+                });
             });
+            ui.painter().hline(panel_x, ui.min_rect().bottom(), Stroke::new(1.0, theme.line));
         });
+
     egui::CentralPanel::default().frame(Frame::new().fill(theme.panel)).show(ui, |ui| {
-        // The body's bottom margin is 18.
+        // The body's bottom margin is 18; no bottom bar takes vertical room.
         let bottom = ui.max_rect().bottom() - 18.0;
         ui.ctx().data_mut(|d| d.insert_temp(Id::unique(BODY_BOTTOM), bottom));
         egui::ScrollArea::both().id_salt(id.with("body")).auto_shrink([false, false]).show(ui, |ui| {
-            // The body is as wide as it was designed for, centred when there is
-            // room; in a narrow panel it narrows, and scrolls sideways past that.
-            let width = (spec.width - 48.0).min(ui.available_width() - 48.0).max(280.0);
-            let side = ((ui.available_width() - width - 48.0) / 2.0).max(0.0);
+            let body_w = (spec.width - 48.0).min(ui.available_width() - 48.0).max(280.0);
+            let body_side = ((ui.available_width() - body_w - 48.0) / 2.0).max(0.0);
             ui.horizontal_top(|ui| {
-                ui.add_space(side);
-                Frame::new().inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(width);
-                    ui.set_max_width(width);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if let Some(icon) = spec.icon {
-                                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
-                                egui::Image::from_uri(file_uri(icon)).tint(theme.text_muted).paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)));
-                            }
-                            ui.label(RichText::new(spec.title).font(fonts::semibold(ui.ctx(), 16.0)).color(theme.text));
-                        });
-                        if let Some(sub) = spec.subtitle {
-                            ui.label(RichText::new(sub).size(12.5).color(theme.text_muted));
-                        }
-                    });
-                    ui.add_space(12.0);
-                    hline(ui, theme);
-                    ui.add_space(16.0);
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    content(ui, Part::Body);
-                }));
+                ui.add_space(body_side);
+                Frame::new().inner_margin(Margin { left: 24, right: 24, top: 14, bottom: 18 }).show(ui, |ui| {
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(body_w);
+                        ui.set_max_width(body_w);
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        content(ui, Part::Body);
+                    })
+                });
             });
         });
     });
@@ -358,5 +435,45 @@ mod tests {
         let (hidden, values) = column(&ctx, vec![]);
         assert!(!values, "the values are hidden");
         assert!(hidden.height() > dragged.height() + 100.0, "{} vs {}", hidden.height(), dragged.height());
+    }
+
+    #[test]
+    fn tab_header_places_actions_in_header_and_settles_wide_and_narrow() {
+        let theme = Theme::fallback();
+        for screen_w in [1600.0f32, 380.0] {
+            let ctx = egui::Context::default();
+            let mut action_rect = egui::Rect::NOTHING;
+            let mut body_top = 0.0f32;
+            let mut repaints = Vec::new();
+            for _ in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(screen_w, 720.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    tab(
+                        ui,
+                        &theme,
+                        Spec { id: "test-builder", title: "Layout Builder", subtitle: Some("Subtitle text"), icon: None, width: 1220.0 },
+                        |ui, part| match part {
+                            Part::Body => {
+                                body_top = ui.cursor().top();
+                                ui.label("Body content");
+                            }
+                            Part::Footer => {
+                                action_rect = crate::ui::kit::primary_button(ui, &theme, "Apply and close").rect;
+                                crate::ui::kit::secondary_button(ui, &theme, "Apply");
+                                crate::ui::kit::secondary_button(ui, &theme, "Cancel");
+                            }
+                        },
+                    );
+                });
+                out.textures_delta.clear();
+                repaints.push(out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero()));
+            }
+            assert!(!repaints[3..].contains(&true), "header at {screen_w}px must settle without oscillating: {repaints:?}");
+            assert!(action_rect.bottom() < body_top, "actions should live in the top header above the body ({action_rect:?} vs body_top={body_top})");
+            if screen_w > 1000.0 {
+                // On wide screens the actions align to the centred content column, not the far window edge.
+                assert!(action_rect.right() < screen_w - 100.0, "actions should stay aligned with the centred column: {action_rect:?}");
+            }
+        }
     }
 }

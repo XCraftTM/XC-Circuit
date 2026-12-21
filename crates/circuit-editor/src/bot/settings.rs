@@ -420,35 +420,14 @@ impl BotUi {
         }
     }
 
-    /// The Bot settings tab: the pages on the left, the one shown on the right,
-    /// and Save at the bottom.
+    /// The Bot settings tab: the pages on the left, and the active page with
+    /// a sticky header (title + Save/Cancel actions) on the right.
     pub fn settings_tab(&mut self, ui: &mut Ui, ed: &mut Editor) {
         let Some(draft) = &mut self.settings else { return };
         let theme = ed.theme.clone();
         let problems = draft.fields.iter().filter(|f| f.problem().is_some()).count() + draft.databases.problems();
         let (mut save, mut close, mut cancel) = (false, false, false);
         let mut test = None;
-
-        egui::Panel::bottom(Id::unique("bot-settings-footer"))
-            .resizable(false)
-            .frame(Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).inner_margin(Margin::symmetric(16, 12)))
-            .show(ui, |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.add_enabled_ui(problems == 0, |ui| {
-                        if kit::primary_button(ui, &theme, t!("Save and close")).clicked() {
-                            (save, close) = (true, true);
-                        }
-                        if kit::secondary_button(ui, &theme, t!("Save")).clicked() {
-                            save = true;
-                        }
-                    });
-                    cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
-                    if problems > 0 {
-                        ui.label(RichText::new(tf!("{count} to fix", count = problems)).size(12.0).color(theme.warning));
-                    }
-                });
-            });
 
         egui::CentralPanel::default().frame(Frame::new().fill(theme.panel)).show(ui, |ui| {
             let full = ui.max_rect();
@@ -522,16 +501,43 @@ impl BotUi {
             let content = if narrow { Rect::from_min_max(pos2(full.left(), full.top() + 55.0), full.max) } else { Rect::from_min_max(pos2(nav.right() + 1.0, full.top()), full.max) };
             let side = if narrow { 16 } else { 24 };
             let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
+            let header_w = (content.width() - side as f32 * 2.0).clamp(200.0, CONTENT_MAX);
+            let page_meta = draft.pages.iter().find(|p| p.id == draft.page).map(|p| (p.name.clone(), p.description.clone()));
+            if let Some((page_name, page_desc)) = &page_meta {
+                let header = Frame::new().inner_margin(Margin { left: side, right: side, top: 14, bottom: 12 }).show(&mut content_ui, |ui| {
+                    crate::ui::dialog::header_bar(
+                        ui,
+                        &theme,
+                        Id::unique(("bot-settings-header", draft.page.as_str())),
+                        header_w,
+                        None,
+                        page_name,
+                        18.0,
+                        page_desc.as_deref(),
+                        |ui| {
+                            ui.add_enabled_ui(problems == 0, |ui| {
+                                if kit::primary_button(ui, &theme, t!("Save and close")).clicked() {
+                                    (save, close) = (true, true);
+                                }
+                                if kit::secondary_button(ui, &theme, t!("Save")).clicked() {
+                                    save = true;
+                                }
+                            });
+                            cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
+                            if problems > 0 {
+                                ui.label(RichText::new(tf!("{count} to fix", count = problems)).size(12.0).color(theme.warning));
+                            }
+                        },
+                    );
+                });
+                content_ui.painter().hline(content.x_range(), header.response.rect.bottom(), Stroke::new(1.0, theme.line));
+            }
             ScrollArea::vertical().id_salt(("bot-settings", draft.page.as_str())).auto_shrink([false, false]).show(&mut content_ui, |ui| {
-                Frame::new().inner_margin(Margin { left: side, right: side, top: 24, bottom: 32 }).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: side, right: side, top: 14, bottom: 28 }).show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(CONTENT_MAX));
-                    let Some(page) = draft.pages.iter().find(|p| p.id == draft.page) else { return };
-                    ui.label(RichText::new(&page.name).font(fonts::semibold(ui.ctx(), 20.0)).color(theme.text));
-                    if let Some(d) = &page.description {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(d).size(12.5).color(theme.text_muted));
+                    if page_meta.is_none() {
+                        return;
                     }
-                    ui.add_space(8.0);
                     if draft.page == INTENTS {
                         intents_page(ui, &theme, &draft.intents, draft.intents_page.as_deref());
                         return;
