@@ -76,6 +76,18 @@ pub fn problems(e: &EmbedData) -> Vec<String> {
             out.push(tf!("{what} must be a web address starting with https:// (or attachment://).", what = what));
         }
     }
+    if let Some(a) = &e.author
+        && a.name.trim().is_empty()
+        && (!a.icon.trim().is_empty() || !a.url.trim().is_empty())
+    {
+        out.push(t!("Author icon URL needs an Author name to show in Discord.").into());
+    }
+    if let Some(f) = &e.footer
+        && f.text.trim().is_empty()
+        && !f.icon.trim().is_empty()
+    {
+        out.push(t!("Footer icon URL needs Footer text to show in Discord.").into());
+    }
     // Discord refuses an embed with nothing to show.
     let empty = [e.title.as_str(), &e.description, &e.image, &e.thumbnail, e.author.as_ref().map_or("", |a| a.name.as_str()), e.footer.as_ref().map_or("", |f| f.text.as_str())].iter().all(|s| s.trim().is_empty())
         && e.fields.iter().all(|f| f.name.trim().is_empty() && f.value.trim().is_empty());
@@ -102,6 +114,8 @@ pub struct EmbedLayout {
     pieces: Vec<(Pos2, Marked)>,
     image_slot: Option<Rect>,
     thumb_slot: Option<Rect>,
+    author_icon_slot: Option<Rect>,
+    footer_icon_slot: Option<Rect>,
 }
 
 /// Discord's widest embed, in points (at 100%).
@@ -155,8 +169,23 @@ fn layout_at(painter: &Painter, e: &EmbedData, width: f32, max_desc_lines: Optio
         pieces.push((pos2(x, *y - m.size().y - gap * scale), m));
     };
     let x0 = pad + 4.0;
-    if let Some(a) = &e.author {
-        text(&mut pieces, &mut right, &a.name, None, 12.0, STRONG, inner, &mut y, x0, 6.0);
+    let mut author_icon_slot = None;
+    if let Some(a) = &e.author
+        && !a.name.trim().is_empty()
+    {
+        if !a.icon.trim().is_empty() {
+            let sz = 18.0 * scale;
+            let row_y = y;
+            let gap = 6.0 * scale;
+            let m = marked(&a.name, None, 12.0, STRONG, (inner - sz - gap).max(20.0));
+            let row_h = m.size().y.max(sz);
+            author_icon_slot = Some(Rect::from_min_size(pos2(x0, row_y + (row_h - sz) * 0.5), vec2(sz, sz)));
+            right = right.max(x0 + sz + gap + m.size().x);
+            pieces.push((pos2(x0 + sz + gap, row_y + (row_h - m.size().y) * 0.5), m));
+            y += row_h + 6.0 * scale;
+        } else {
+            text(&mut pieces, &mut right, &a.name, None, 12.0, STRONG, inner, &mut y, x0, 6.0);
+        }
     }
     let title_color = if e.url.trim().is_empty() { STRONG } else { LINK };
     text(&mut pieces, &mut right, &e.title, Some(Kind::Inline), 14.5, title_color, inner, &mut y, x0, 6.0);
@@ -219,7 +248,21 @@ fn layout_at(painter: &Painter, e: &EmbedData, width: f32, max_desc_lines: Optio
         (None, true) => "Today at 12:00".into(),
         (None, false) => String::new(),
     };
-    text(&mut pieces, &mut right, &footer, None, 11.0, MUTED, inner, &mut y, x0, 0.0);
+    let mut footer_icon_slot = None;
+    let has_footer_icon = e.footer.as_ref().is_some_and(|f| !f.text.trim().is_empty() && !f.icon.trim().is_empty());
+    if has_footer_icon && !footer.trim().is_empty() {
+        let sz = 16.0 * scale;
+        let row_y = y;
+        let gap = 6.0 * scale;
+        let m = marked(&footer, None, 11.0, MUTED, (inner - sz - gap).max(20.0));
+        let row_h = m.size().y.max(sz);
+        footer_icon_slot = Some(Rect::from_min_size(pos2(x0, row_y + (row_h - sz) * 0.5), vec2(sz, sz)));
+        right = right.max(x0 + sz + gap + m.size().x);
+        pieces.push((pos2(x0 + sz + gap, row_y + (row_h - m.size().y) * 0.5), m));
+        y += row_h;
+    } else {
+        text(&mut pieces, &mut right, &footer, None, 11.0, MUTED, inner, &mut y, x0, 0.0);
+    }
     let thumb_slot = (thumb > 0.0).then(|| Rect::from_min_size(pos2(width - pad - thumb, pad), vec2(thumb, thumb)));
     let height = (y + pad).max(pad * 2.0 + thumb).max(36.0 * scale);
     let bar = hex_color(&e.color).unwrap_or(Color32::from_rgb(0x1E, 0x1F, 0x22));
@@ -229,7 +272,7 @@ fn layout_at(painter: &Painter, e: &EmbedData, width: f32, max_desc_lines: Optio
     if image_slot.is_some() {
         natural = natural.max(x0 + 400.0 * scale + pad);
     }
-    Laid { natural, layout: EmbedLayout { width, height, bar, pieces, image_slot, thumb_slot } }
+    Laid { natural, layout: EmbedLayout { width, height, bar, pieces, image_slot, thumb_slot, author_icon_slot, footer_icon_slot } }
 }
 
 /// A layout, and the width its content would like.
@@ -253,6 +296,12 @@ pub fn paint(painter: &Painter, at: Pos2, l: &EmbedLayout) {
         let r = slot.translate(at.to_vec2());
         painter.rect(r, 4.0, Color32::from_rgb(0x1E, 0x1F, 0x22), Stroke::new(1.0, Color32::from_rgb(0x3F, 0x41, 0x47)), egui::StrokeKind::Inside);
         painter.text(r.center(), egui::Align2::CENTER_CENTER, "image", FontId::proportional(11.0), MUTED);
+    }
+    for slot in [l.author_icon_slot, l.footer_icon_slot].into_iter().flatten() {
+        let r = slot.translate(at.to_vec2());
+        let rad = r.width().min(r.height()) * 0.5;
+        painter.circle(r.center(), rad, Color32::from_rgb(0x1E, 0x1F, 0x22), Stroke::new(1.0, Color32::from_rgb(0x4E, 0x50, 0x58)));
+        painter.circle_filled(r.center(), (rad * 0.35).max(2.0), MUTED);
     }
     for (p, m) in &l.pieces {
         m.paint(painter, at + p.to_vec2());
@@ -753,5 +802,16 @@ mod tests {
         }
         assert!(!p.contains("The image"), "${{…}} is only known when it runs");
         assert!(problems(&EmbedData { color: "#FF0000".into(), ..Default::default() }).iter().any(|p| p.contains("empty")));
+        assert!(
+            problems(&EmbedData {
+                title: "Hi".into(),
+                author: Some(NameIcon { name: String::new(), icon: "https://example.com/a.png".into(), url: String::new() }),
+                footer: Some(FooterData { text: String::new(), icon: "https://example.com/f.png".into() }),
+                ..Default::default()
+            })
+            .len()
+                == 2,
+            "icon URLs without author name / footer text warn the user"
+        );
     }
 }

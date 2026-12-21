@@ -626,6 +626,8 @@ pub const UI_STRINGS: &[&str] = &[
     "The author's icon",
     "The author's link",
     "The footer's icon",
+    "Author icon URL needs an Author name to show in Discord.",
+    "Footer icon URL needs Footer text to show in Discord.",
     "The embed is empty: give it a title, a description, a field or a picture.",
     "${…} in any text holds JavaScript: type ${ for values from earlier blocks",
     "Preview",

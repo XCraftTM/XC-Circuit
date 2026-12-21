@@ -839,12 +839,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
         }
         // Zoomed far out, words under a block are too small to read and
         // spill past their box: a plain bar in the note's colour marks the
-        // block, and the words come back when zooming in.
-        let far = view.zoom < 0.7;
+        // block, with a hover tooltip showing the full message.
+        let far = view.zoom < 0.55;
         let bar = Rect::from_min_size(layout.rect.left_bottom() + vec2(0.0, 6.0), vec2(layout.rect.width(), 10.0));
         if let Some(err) = &failed {
             if far {
                 painter.rect_filled(bar, 5.0, theme.error);
+                cui.interact(bar, cui.scope_id().with(("err-bar", id)), Sense::hover()).on_hover_text(err);
             } else {
                 // As wide as the block and no wider, on as many lines as it
                 // takes (a long one is cut): beside it is the next block.
@@ -853,6 +854,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                 let pill = Rect::from_min_size(layout.rect.left_bottom() + vec2(0.0, 6.0), vec2(layout.rect.width().max(136.0), galley.size().y + 8.0));
                 painter.rect_filled(pill, 6.0, theme.error);
                 painter.galley(pill.min + vec2(8.0, 4.0), galley, Color32::WHITE);
+                if err.chars().count() > 160 {
+                    cui.interact(pill, cui.scope_id().with(("err-pill", id)), Sense::hover()).on_hover_text(err);
+                }
             }
         } else if let Some(text) = problems_here.and_then(|p| p.get(id)).and_then(|list| problem_line(list)) {
             // What Problems says about the block, where the block is: a
@@ -860,6 +864,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
             // building, not only by whoever opens the Problems panel.
             if far {
                 painter.rect_filled(bar, 5.0, theme.warning);
+                cui.interact(bar, cui.scope_id().with(("warn-bar", id)), Sense::hover()).on_hover_text(text);
             } else {
                 let ink = Color32::from_rgb(0x1E, 0x1F, 0x22);
                 let galley = painter.layout(text, FontId::proportional(11.5), ink, (layout.rect.width() - 16.0).max(120.0));
