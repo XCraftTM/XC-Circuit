@@ -297,6 +297,33 @@ impl GitUi {
     }
 
     /// Share › Git…
+    /// Populates a realistic connected Git repository state for deterministic
+    /// documentation screenshots without needing network access.
+    #[cfg(test)]
+    pub(crate) fn populate_demo_for_shots(&mut self, ed: &Editor) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        self.open = true;
+        self.root = ed.project.as_ref().map(|p| p.root.clone());
+        self.seen = ed.project.as_ref().map(|p| (p.root.clone(), ed.saves));
+        self.address = "https://github.com/xcrafttm/ping-bot.git".into();
+        self.account = Some("xcrafttm".into());
+        self.state = Some(State {
+            remote: Some(self.address.clone()),
+            branch: "main".into(),
+            changed: vec!["workspaces/count-command.json".into(), "commands/count.json".into()],
+            ahead: 0,
+            behind: 0,
+            auto: true,
+        });
+        self.show_history = true;
+        self.history = vec![
+            Version { id: "a94f102c8e11".into(), message: "Add /count command with per-user stored value".into(), who: "xcrafttm".into(), when: now - 420 },
+            Version { id: "6c31b890f204".into(), message: "Add welcome embed and /ping latency reply".into(), who: "Maya".into(), when: now - 3900 },
+            Version { id: "1f0e9a44b712".into(), message: "Initial Ping Bot project".into(), who: "xcrafttm".into(), when: now - 86400 },
+        ];
+        self.checked = true;
+    }
+
     pub fn open(&mut self, ed: &Editor) {
         let Some(project) = &ed.project else { return };
         if self.root.as_deref() != Some(project.root.as_path()) {

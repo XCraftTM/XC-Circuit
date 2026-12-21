@@ -384,6 +384,13 @@ pub struct Console {
 }
 
 impl Console {
+    /// A disconnected console with no background socket (for offline UI tests/screenshots).
+    pub fn offline() -> Console {
+        let (_tx, events) = channel();
+        let (commands, _rx) = channel();
+        Console { events, commands, stop: Arc::new(AtomicBool::new(false)) }
+    }
+
     pub fn open(panel: Panel, server: String) -> Console {
         let (tx, events) = channel();
         let (commands, rx) = channel();

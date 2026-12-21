@@ -210,6 +210,85 @@ impl HostingUi {
         self.link.as_ref().map(|l| (l.id.clone(), l.key.clone()))
     }
 
+    /// Populates a realistic offline Calagopus Remote config and live remote
+    /// console stream for deterministic documentation screenshots.
+    #[cfg(test)]
+    pub(crate) fn populate_demo_for_shots(&mut self, ed: &mut Editor) {
+        let mut h = Hosting {
+            kind: Kind::Calagopus,
+            panel: "https://panel.example.com".into(),
+            server: "srv-ping-bot-01".into(),
+            server_name: "Ping Bot EU-1".into(),
+            restart: true,
+            auto_upload: true,
+            ..Hosting::default()
+        };
+        h.folder = String::new();
+        if let Some(p) = &mut ed.project
+            && let Ok(v) = serde_json::to_value(&h)
+        {
+            p.meta.data.insert(DATA_KEY.into(), v);
+        }
+        approve(ed);
+        self.link = Some(Link {
+            panel: h.panel.clone(),
+            server: h.server.clone(),
+            key: Some("demo".into()),
+            id: "demo".into(),
+            at: Instant::now(),
+        });
+        self.draft = Some(Draft {
+            h: h.clone(),
+            password: String::new(),
+            password_saved: false,
+            api_key: String::new(),
+            key_saved: true,
+            servers: vec![
+                calagopus::Server { uuid: "srv-ping-bot-01".into(), short: "a1b2c3d4".into(), name: "Ping Bot EU-1".into() },
+                calagopus::Server { uuid: "srv-staging-02".into(), short: "e5f6g7h8".into(), name: "Staging Bot".into() },
+            ],
+            servers_problem: None,
+            typed_at: None,
+            servers_read: true,
+        });
+        let lines = [
+            "\x1b[90m[14:20:01]\x1b[0m \x1b[32mUploaded 3 changed files to Ping Bot EU-1\x1b[0m",
+            "\x1b[90m[14:20:02]\x1b[0m \x1b[36m[XC Circuit]\x1b[0m Starting Ping Bot (Node.js v24.4.0)…",
+            "\x1b[90m[14:20:03]\x1b[0m \x1b[32mLogged in as Ping Bot#1234\x1b[0m (2 servers)",
+            "\x1b[90m[14:20:03]\x1b[0m Synced 2 slash commands (/ping, /count)",
+            "\x1b[90m[14:21:18]\x1b[0m \x1b[36m/count\x1b[0m used by Alex — replied in 4 ms",
+        ]
+        .into_iter()
+        .map(calagopus::read_line)
+        .collect::<VecDeque<_>>();
+        let heights = vec![f32::NAN; lines.len()].into();
+        self.console = Some(ConsoleView {
+            console: calagopus::Console::offline(),
+            panel: calagopus::Panel::new(&h.panel, ""),
+            server: h.server,
+            name: h.server_name,
+            lines,
+            heights,
+            wrap_width: 0.0,
+            font_size: 0.0,
+            line_spacing: 0.0,
+            state: "running".into(),
+            stats: Some((48 * 1024 * 1024, 512 * 1024 * 1024, 1.4)),
+            connected: true,
+            problem: None,
+            action: None,
+            link: "demo".into(),
+            heard: Vec::new(),
+        });
+        self.console_remote = true;
+        self.remote = true;
+        if let Some(root) = ed.project.as_ref().map(|p| p.root.display().to_string()) {
+            let stored = settings_of(ed);
+            let key = format!("{root}|{}", serde_json::to_string(&stored).unwrap_or_default());
+            self.controllable = Some((key, true));
+        }
+    }
+
     /// Bot › Remote…: the tab with the project's settings.
     pub fn open(&mut self, ed: &Editor) {
         if ed.project.is_none() {

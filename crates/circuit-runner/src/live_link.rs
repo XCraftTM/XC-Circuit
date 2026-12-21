@@ -83,6 +83,15 @@ pub struct Wire {
     events: Receiver<Event>,
 }
 
+impl Wire {
+    /// A disconnected wire that never opens a socket (for offline UI tests/screenshots).
+    pub fn offline() -> Wire {
+        let (out, _rx) = channel();
+        let (_tx, events) = channel();
+        Wire { out, events }
+    }
+}
+
 /// Called from the wire's thread whenever an event arrives: the window
 /// draws again then, instead of looking every few milliseconds.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;

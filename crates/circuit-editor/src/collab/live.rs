@@ -266,6 +266,144 @@ impl LiveUi {
     }
 
     /// Share › Live session…
+    /// Populates a realistic offline host session with two guests, role presets,
+    /// a pending access request, activity log entries, peer pointers and edit
+    /// highlights for deterministic documentation screenshots.
+    #[cfg(test)]
+    pub(crate) fn populate_demo_for_shots(&mut self, ed: &mut Editor) {
+        use circuit_sync::live::Guest;
+        let docs = docs_of(ed);
+        let mut side = HostSide::new("Alex", VERSION, docs);
+        side.guests.insert("g1".into(), Guest { name: "Maya".into(), perms: Perms::editor() });
+        side.guests.insert("g2".into(), Guest { name: "Leo".into(), perms: Perms::viewer() });
+
+        self.name = "Alex".into();
+        self.open = true;
+        self.default_role = Some(RolePreset::Viewer);
+        self.session = Some(Session {
+            wire: Wire::offline(),
+            role: Role::Host {
+                side,
+                files: BTreeMap::new(),
+                invite: Some("xc-live:https://xcrelay.xcrafttm.dev/demo#A1B2-C3D4-E5F6".into()),
+            },
+            seen: None,
+            looked: Instant::now(),
+        });
+        self.others.clear();
+        self.others.insert(
+            "g1".into(),
+            Presence {
+                id: "g1".into(),
+                name: "Maya".into(),
+                ws: Some("count-command".into()),
+                at: Some([760.0, 220.0]),
+                selected: vec!["3".into()],
+                builder: Some("layout:count-command:3:layout".into()),
+            },
+        );
+        self.others.insert(
+            "g2".into(),
+            Presence {
+                id: "g2".into(),
+                name: "Leo".into(),
+                ws: Some("count-command".into()),
+                at: Some([460.0, 340.0]),
+                selected: vec!["2".into()],
+                builder: None,
+            },
+        );
+        self.drawn.clear();
+        self.drawn.insert("g1".into(), [760.0, 220.0]);
+        self.drawn.insert("g2".into(), [460.0, 340.0]);
+        self.pending_requests = vec![(
+            "g2".into(),
+            "Leo".into(),
+            PermRequest::Workspace { ws: "count-command".into() },
+        )];
+        let now = Instant::now();
+        self.activity = vec![
+            LiveActivity {
+                time: "14:22".into(),
+                at: now,
+                entry: ActivityEntry {
+                    who_id: "host".into(),
+                    who: "Alex".into(),
+                    summary: "Set Maya's role to Editor".into(),
+                    ws: None,
+                    node: None,
+                    builder: None,
+                    verb: None,
+                },
+            },
+            LiveActivity {
+                time: "14:23".into(),
+                at: now,
+                entry: ActivityEntry {
+                    who_id: "g1".into(),
+                    who: "Maya".into(),
+                    summary: "Edited Send Message (#3) in Count command".into(),
+                    ws: Some("count-command".into()),
+                    node: Some("3".into()),
+                    builder: Some("layout:count-command:3:layout".into()),
+                    verb: Some("edited Layout".into()),
+                },
+            },
+            LiveActivity {
+                time: "14:24".into(),
+                at: now,
+                entry: ActivityEntry {
+                    who_id: "g1".into(),
+                    who: "Maya".into(),
+                    summary: "Updated Slash Commands (/count)".into(),
+                    ws: None,
+                    node: None,
+                    builder: Some("slash".into()),
+                    verb: Some("edited".into()),
+                },
+            },
+            LiveActivity {
+                time: "14:24".into(),
+                at: now,
+                entry: ActivityEntry {
+                    who_id: "g2".into(),
+                    who: "Leo".into(),
+                    summary: "Asked to edit blocks in Count command".into(),
+                    ws: Some("count-command".into()),
+                    node: None,
+                    builder: None,
+                    verb: None,
+                },
+            },
+        ];
+
+        ed.live_others = vec![
+            crate::editor::LiveOther {
+                id: "g1".into(),
+                name: "Maya".into(),
+                color: colour_of("g1"),
+                ws: "count-command".into(),
+                at: Some([760.0, 220.0]),
+                selected: vec!["3".into()],
+                builder: Some("layout:count-command:3:layout".into()),
+            },
+            crate::editor::LiveOther {
+                id: "g2".into(),
+                name: "Leo".into(),
+                color: colour_of("g2"),
+                ws: "count-command".into(),
+                at: Some([460.0, 340.0]),
+                selected: vec!["2".into()],
+                builder: None,
+            },
+        ];
+        ed.live_edits.clear();
+        ed.live_edits.insert(
+            ("count-command".into(), "3".into()),
+            LiveEdit { who: "Maya".into(), color: colour_of("g1"), verb: "edited Layout".into(), at: Instant::now() },
+        );
+    }
+
     pub fn open(&mut self) {
         self.open = true;
         if self.name.is_empty() {
