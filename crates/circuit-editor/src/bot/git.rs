@@ -232,9 +232,20 @@ pub fn host_of(address: &str) -> Option<String> {
     (!host.is_empty() && rest.contains('/')).then_some(host)
 }
 
-fn login_of(host: &str) -> Login {
+/// Credentials for a Git remote URL. Never sends stored tokens over cleartext
+/// `http://` to public hosts (only `https://`, loopback, or the user's paired Host).
+fn login_for_url(url: &str, host: &str) -> Login {
     if host.is_empty() {
         return Login::default();
+    }
+    let trimmed = url.trim();
+    if trimmed.starts_with("http://") {
+        let bare = host.split(':').next().unwrap_or(host);
+        let loopback = matches!(bare, "localhost" | "127.0.0.1" | "[::1]");
+        let paired_host = super::host::pairing().is_some_and(|(addr, _)| host_of(&format!("{addr}/x")).as_deref() == Some(host));
+        if !loopback && !paired_host {
+            return Login::default();
+        }
     }
     super::sync_login(host).map(|(user, token)| Login { user, token }).unwrap_or_default()
 }
@@ -328,7 +339,7 @@ impl GitUi {
                 let sync = Sync::start(&root)?;
                 sync.set_remote(&address)?;
                 // Also the test that the address and the sign-in are right.
-                sync.fetch(&login_of(&host))?;
+                sync.fetch(&login_for_url(&address, &host))?;
                 // From here on the app keeps the two in step by itself.
                 sync.set_auto(true)
             })()
@@ -391,7 +402,7 @@ impl GitUi {
         let message = if self.message.trim().is_empty() { "Changes".to_string() } else { self.message.trim().to_string() };
         self.run(Some("Storing"), move || {
             Done::Stored((|| {
-                let login = login_of(&host);
+                let login = login_for_url(&remote, &host);
                 let Some(sync) = Sync::open(&root)? else { anyhow::bail!("The project has no repository yet.") };
                 let recorded = sync.store(&message, &who_of(&host, &login))?;
                 if !recorded && sync.state()?.ahead == 0 {
@@ -414,7 +425,7 @@ impl GitUi {
         ed.finish_saving();
         self.run(Some("Going back"), move || {
             Done::WentBack((|| {
-                let login = login_of(&host);
+                let login = remote.as_deref().map(|r| login_for_url(r, &host)).unwrap_or_default();
                 let who = who_of(&host, &login);
                 let Some(sync) = Sync::open(&root)? else { anyhow::bail!("The project has no repository yet.") };
                 sync.store("Changes on this computer", &who)?;
@@ -471,10 +482,11 @@ impl GitUi {
     /// Looks whether newer versions are stored there, without changing
     /// anything: the status bar then says so.
     fn check(&mut self) {
-        let (Some(root), Some(host)) = (self.root.clone(), self.state.as_ref().and_then(|s| s.remote.as_deref()).and_then(host_of)) else { return };
+        let (Some(root), Some(remote)) = (self.root.clone(), self.state.as_ref().and_then(|s| s.remote.clone())) else { return };
+        let Some(host) = host_of(&remote) else { return };
         self.run(None, move || {
             if let Ok(Some(sync)) = Sync::open(&root) {
-                let _ = sync.fetch(&login_of(&host));
+                let _ = sync.fetch(&login_for_url(&remote, &host));
             }
             Done::Checked
         });
@@ -500,7 +512,7 @@ impl GitUi {
         let message = message.to_string();
         self.run(Some("Fetching"), move || {
             Done::Arrived((|| {
-                let login = login_of(&host);
+                let login = login_for_url(&remote, &host);
                 let Some(sync) = Sync::open(&root)? else { anyhow::bail!("The project has no repository yet.") };
                 sync.store(&message, &who_of(&host, &login))?;
                 sync.fetch(&login)
@@ -572,7 +584,7 @@ impl GitUi {
                     self.said = Some((true, t!("Nothing new is stored there.").into()));
                 }
                 if to_send {
-                    self.run(Some("Storing"), move || Done::Sent(Sync::open(&root).and_then(|s| s.map(|s| s.send(&login_of(&host))).transpose()).map(|_| ()).map_err(said)));
+                    self.run(Some("Storing"), move || Done::Sent(Sync::open(&root).and_then(|s| s.map(|s| s.send(&login_for_url(&remote, &host))).transpose()).map(|_| ()).map_err(said)));
                 }
             }
             Err(e) => self.said = Some((false, e)),
@@ -984,7 +996,7 @@ impl GitUi {
                 if to.exists() {
                     anyhow::bail!("There is already a folder called {name} there: choose another name.");
                 }
-                Sync::get(&address, &to, &login_of(&host))?;
+                Sync::get(&address, &to, &login_for_url(&address, &host))?;
                 if !circuit_core::project::is_project(&to) {
                     // Nothing of the user's: the folder was made just now.
                     let _ = std::fs::remove_dir_all(&to);

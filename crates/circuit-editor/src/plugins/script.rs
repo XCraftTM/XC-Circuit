@@ -472,9 +472,17 @@ fn self_call(state: &RefCell<State>, root: &Path, method: &str, args: &str) -> R
     let mut st = state.borrow_mut();
     Ok(match method {
         "timer" => {
-            let wait = Duration::from_millis(num(1).max(0.0) as u64);
+            const MAX_TIMERS: usize = 128;
+            const MAX_TIMER_MS: f64 = 86_400_000.0; // 24 hours
+            if st.timers.len() >= MAX_TIMERS {
+                return Err(format!("too many timers (at most {MAX_TIMERS} per plugin)"));
+            }
+            let raw = num(1);
+            let ms = if raw.is_finite() { raw.clamp(0.0, MAX_TIMER_MS) as u64 } else { 0 };
+            let wait = Duration::from_millis(ms);
             let every = a.get(2).and_then(Value::as_bool).unwrap_or(false).then(|| wait.max(REPEAT_MIN));
-            st.timers.push(Timer { id: num(0) as u32, due: Instant::now() + wait.max(TIMER_MIN), every });
+            let due = Instant::now().checked_add(wait.max(TIMER_MIN)).unwrap_or_else(Instant::now);
+            st.timers.push(Timer { id: num(0) as u32, due, every });
             Value::Null
         }
         "cancel" => {
@@ -616,7 +624,12 @@ fn host_call(h: &mut dyn Host, method: &str, args: &str, by_user: bool) -> Resul
             Value::Null
         }
         "agentClients" => h.agent_clients(),
-        "agentInstall" => json!(h.agent_install(&s(0), a.get(1).and_then(Value::as_bool).unwrap_or(false))?),
+        "agentInstall" => {
+            if !by_user {
+                return Err("xc.agents.install/remove only works from a user click".into());
+            }
+            json!(h.agent_install(&s(0), a.get(1).and_then(Value::as_bool).unwrap_or(false))?)
+        }
         "agentSnippet" => json!(h.agent_snippet()),
         "agentLink" => h.agent_link(),
         "appSettings" => h.app_settings(),
@@ -632,6 +645,214 @@ fn host_call(h: &mut dyn Host, method: &str, args: &str, by_user: bool) -> Resul
         "blockSource" => h.block_source(&s(0))?,
         other => return Err(format!("xc has no `{other}`")),
     })
+}
+
+/// Request from an isolated MCP `run_script` sandbox back to the editor or another tool.
+pub enum SandboxCall<'a> {
+    Host(&'a str, &'a str),
+    Tool(&'a str, Value),
+}
+
+/// Executes an MCP `run_script` body in a fresh ephemeral QuickJS runtime
+/// completely isolated from `xc.agents`: no `globalThis.xc`, no `__xc`, no
+/// `xc.agents`, no timers/events/panels, and no shared prototypes.
+pub fn eval_agent_script(
+    code: &str,
+    tool_names: &[String],
+    mut dispatch: &mut dyn FnMut(SandboxCall<'_>) -> Result<Value, String>,
+) -> Result<Value, String> {
+    const SANDBOX_RUNNER: &str = r#"
+"use strict";
+(function () {
+  const { __s_host, __s_tool, __s_print, __s_tools, __s_code } = globalThis;
+  for (const k of ["__s_host", "__s_tool", "__s_print", "__s_tools", "__s_code"]) delete globalThis[k];
+
+  const host = (method, ...args) => {
+    const r = JSON.parse(__s_host(method, JSON.stringify(args)));
+    if (r.error !== undefined) throw new Error(r.error);
+    return r.ok;
+  };
+  const text = (v) => (v === undefined || v === null ? "" : typeof v === "string" ? v : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const log = (level) => (...parts) => host("log", level, parts.map(text).join(" "));
+
+  const api = {
+    project: () => host("project"),
+    workspaces: () => host("workspaces"),
+    workspace: (key) => host("workspace", key),
+    setWorkspace: (key, workspace) => host("setWorkspace", key, workspace),
+    blocks() {
+      const out = [];
+      for (const w of host("workspaces")) {
+        const ws = host("workspace", w.key);
+        for (const [id, node] of Object.entries((ws && ws.nodes) || {})) {
+          out.push({ ...node, values: node.values || {}, workspace: w.key, id, type: String(node.block).split("@")[0] });
+        }
+      }
+      return out;
+    },
+    activeWorkspace: () => host("activeWorkspace"),
+    selection: () => host("selection"),
+    reveal: (workspace, block, zoom) => host("reveal", workspace, block, zoom ?? null),
+    select: (workspace, blocks) => host("select", workspace, Array.isArray(blocks) ? blocks.map(String) : [String(blocks)]),
+    addBlock: (workspace, type, o = {}) => host("addBlock", workspace, String(type), Number(o.x) || 0, Number(o.y) || 0, o.values || {}),
+    blockName: (type) => host("blockName", String(type).split("@")[0]),
+    data: Object.freeze({ get: (key) => host("getData", key), set: (key, value) => host("setData", key, value === undefined ? null : value) }),
+    storage: Object.freeze({ get: (key) => host("storageGet", key), set: (key, value) => host("storageSet", key, value === undefined ? null : value) }),
+    log: log("info"),
+    success: log("success"),
+    warn: log("warn"),
+    error: log("error"),
+    notify: (message, level = "info") => host("notify", String(level), text(message)),
+    run: (id) => host("run", id),
+    botRunning: () => host("botRunning"),
+    blockTypes: (query) => host("blockTypes", text(query)),
+    blockType: (type) => host("blockType", String(type).split("@")[0]),
+    blockSource: (type) => host("blockSource", String(type).split("@")[0]),
+    plugins: () => host("plugins"),
+    appSettings: () => host("appSettings"),
+    botSettings: () => host("botSettings"),
+    setBotSettings: (values) => host("setBotSettings", values),
+    remote: () => host("server"),
+    server: () => host("server"),
+    git: () => host("git"),
+    deleteWorkspace: (key) => host("askDeleteWorkspace", text(key)),
+    blockPins: (workspace, block) => host("blockPins", workspace, String(block)),
+    connect: (workspace, from, to) => host("connect", workspace, String(from), String(to)),
+    addWorkspace: (name, o = {}) => host("addWorkspace", text(name), o.folder ? text(o.folder) : ""),
+    problems: () => host("problems"),
+    console: (lines) => host("console", Number(lines) || 50),
+    t: (t) => host("t", text(t)),
+    fieldValue: (type, field, value) => host("fieldValue", String(type).split("@")[0], text(field), value === undefined ? null : value),
+    openBuilder: (workspace, block, field) => host("openBuilder", workspace, String(block), text(field)),
+    blockRects: (workspace) => host("blockRects", workspace),
+    copyText: (t) => host("copyText", text(t)),
+  };
+  Object.freeze(api);
+
+  const toolsObj = {};
+  for (const name of JSON.parse(__s_tools)) {
+    toolsObj[name] = (args) => {
+      const r = JSON.parse(__s_tool(name, JSON.stringify(args && typeof args === "object" ? args : {})));
+      if (r.error !== undefined) throw new Error(r.error);
+      return r.ok;
+    };
+  }
+  const tools = Object.freeze(toolsObj);
+
+  const output = [];
+  const print = (...parts) => {
+    const line = parts.map((p) => (typeof p === "string" ? p : JSON.stringify(p))).join(" ");
+    output.push(line);
+    __s_print(line);
+  };
+
+  let fn;
+  try {
+    fn = new Function("xc", "tools", "print", '"use strict";\n' + __s_code);
+  } catch (e) {
+    return JSON.stringify({ error: "The script doesn't parse: " + (e && e.message !== undefined ? e.message : String(e)) });
+  }
+  try {
+    const result = fn(api, tools, print);
+    return JSON.stringify({ ok: { output, result: result === undefined ? null : result } });
+  } catch (e) {
+    const said = output.length ? "\nPrinted before it stopped:\n" + output.join("\n") : "";
+    return JSON.stringify({ error: "The script stopped: " + (e && e.message !== undefined ? e.message : String(e)) + said });
+  }
+})();
+"#;
+
+    let runtime = Runtime::new().map_err(|e| e.to_string())?;
+    runtime.set_memory_limit(MEMORY_LIMIT);
+    let until = Instant::now() + TOOL;
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > until)));
+    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+
+    // SAFETY: `dispatch_ptr` is only dereferenced synchronously inside `context.with`
+    // below, and `context` + `runtime` are dropped before `eval_agent_script` returns.
+    let dispatch_cell: Rc<Cell<*mut ()>> = Rc::new(Cell::new(&mut dispatch as *mut &mut dyn FnMut(SandboxCall<'_>) -> Result<Value, String> as *mut ()));
+    let output_cap: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+
+    let raw = context.with(|ctx| -> Result<String, String> {
+        let g = ctx.globals();
+        let d_host = dispatch_cell.clone();
+        g.set(
+            "__s_host",
+            Function::new(ctx.clone(), move |method: String, args: String| -> String {
+                if matches!(method.as_str(), "agentClients" | "agentInstall" | "agentSnippet" | "agentLink") {
+                    return reply(Err("run_script cannot access xc.agents".into()));
+                }
+                let ptr = d_host.get() as *mut &mut dyn FnMut(SandboxCall<'_>) -> Result<Value, String>;
+                if ptr.is_null() {
+                    return reply(Err("sandbox closed".into()));
+                }
+                // SAFETY: valid for the synchronous `context.with` call.
+                let cb = unsafe { &mut *ptr };
+                reply(cb(SandboxCall::Host(&method, &args)))
+            })
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let d_tool = dispatch_cell.clone();
+        g.set(
+            "__s_tool",
+            Function::new(ctx.clone(), move |name: String, args: String| -> String {
+                if name == "run_script" {
+                    return reply(Err("run_script cannot call itself".into()));
+                }
+                let ptr = d_tool.get() as *mut &mut dyn FnMut(SandboxCall<'_>) -> Result<Value, String>;
+                if ptr.is_null() {
+                    return reply(Err("sandbox closed".into()));
+                }
+                let parsed: Value = serde_json::from_str(&args).unwrap_or(Value::Object(Default::default()));
+                // SAFETY: valid for the synchronous `context.with` call.
+                let cb = unsafe { &mut *ptr };
+                reply(cb(SandboxCall::Tool(&name, parsed)))
+            })
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let cap = output_cap.clone();
+        g.set(
+            "__s_print",
+            Function::new(ctx.clone(), move |line: String| {
+                let mut total = cap.borrow_mut();
+                *total = total.saturating_add(line.len());
+            })
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let filtered_tools: Vec<&String> = tool_names.iter().filter(|n| n.as_str() != "run_script").collect();
+        g.set("__s_tools", serde_json::to_string(&filtered_tools).unwrap_or_else(|_| "[]".into())).map_err(|e| e.to_string())?;
+        g.set("__s_code", code).map_err(|e| e.to_string())?;
+
+        ctx.eval::<String, _>(SANDBOX_RUNNER).map_err(|e| {
+            if Instant::now() > until {
+                format!("The script took longer than {} s and was stopped", TOOL.as_secs())
+            } else {
+                format!("The script stopped: {e}")
+            }
+        })
+    });
+    dispatch_cell.set(std::ptr::null_mut());
+    drop(context);
+    drop(runtime);
+
+    let text = raw?;
+    let r: Reply = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    match (r.ok, r.error) {
+        (Some(v), _) => Ok(v),
+        (_, Some(e)) => Err(e),
+        _ => Err("empty sandbox reply".into()),
+    }
+}
+
+/// Public wrapper over `host_call` for `PluginHost`'s isolated `run_script` sandbox.
+pub fn dispatch_host_call(h: &mut dyn Host, method: &str, args: &str, by_user: bool) -> Result<Value, String> {
+    host_call(h, method, args, by_user)
 }
 
 /// `path` relative to `root`, with `.` and `..` worked out; None when it

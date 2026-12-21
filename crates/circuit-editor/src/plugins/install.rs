@@ -40,8 +40,14 @@ pub struct Installed {
 /// named after its id. An installed plugin with the same id is only replaced
 /// when `replace` is set.
 pub fn install_zip(zip_path: &Path, plugins_dir: &Path, replace: bool) -> Result<Installed, InstallError> {
+    install_zip_for(zip_path, plugins_dir, replace, None)
+}
+
+/// Like [`install_zip`], but verifies that the zip's `plugin.toml` declares
+/// `expected_id` *before* replacing any plugin on disk.
+pub fn install_zip_for(zip_path: &Path, plugins_dir: &Path, replace: bool, expected_id: Option<&str>) -> Result<Installed, InstallError> {
     let file = std::fs::File::open(zip_path).map_err(|e| other(format!("could not open {}: {e}", zip_path.display())))?;
-    install_from(file, plugins_dir, replace)
+    install_with(file, plugins_dir, replace, &USUAL, expected_id)
 }
 
 /// How much a plugin's zip may unpack to. A small zip can say it holds very
@@ -62,11 +68,12 @@ fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1024 * 1024)
 }
 
+#[cfg(test)]
 fn install_from(reader: impl Read + Seek, plugins_dir: &Path, replace: bool) -> Result<Installed, InstallError> {
-    install_with(reader, plugins_dir, replace, &USUAL)
+    install_with(reader, plugins_dir, replace, &USUAL, None)
 }
 
-fn install_with(reader: impl Read + Seek, plugins_dir: &Path, replace: bool, limits: &Limits) -> Result<Installed, InstallError> {
+fn install_with(reader: impl Read + Seek, plugins_dir: &Path, replace: bool, limits: &Limits, expected_id: Option<&str>) -> Result<Installed, InstallError> {
     let mut zip = zip::ZipArchive::new(reader).map_err(|e| other(format!("not a zip file: {e}")))?;
     if zip.len() > limits.entries {
         return Err(other(format!("the zip holds {} files, more than a plugin may have ({})", zip.len(), limits.entries)));
@@ -87,6 +94,11 @@ fn install_with(reader: impl Read + Seek, plugins_dir: &Path, replace: bool, lim
     let mut text = String::new();
     zip.by_name(&manifest_at).map_err(other)?.take(1024 * 1024).read_to_string(&mut text).map_err(other)?;
     let manifest: PluginManifest = toml::from_str(&text).map_err(|e| other(format!("plugin.toml can't be read: {e}")))?;
+    if let Some(want) = expected_id
+        && manifest.id != want
+    {
+        return Err(other(format!("the zip holds another plugin (`{}`) than `{want}`", manifest.id)));
+    }
     let folder = safe_folder_name(&manifest.id).ok_or_else(|| other("plugin.toml has no usable id"))?;
     let name = if manifest.name.is_empty() { manifest.id.clone() } else { manifest.name.clone() };
     let dir = plugins_dir.join(&folder);
@@ -160,11 +172,15 @@ fn swap_in(staging: &Path, dir: &Path, aside: &Path) -> Result<(), InstallError>
     Ok(())
 }
 
-/// A plugin id as a folder name: letters, digits, `.`, `-` and `_`.
+/// A plugin id as a folder name: letters, digits, `.`, `-` and `_`, never a
+/// Windows reserved device name (CON, NUL, COM1, LPT1 …).
 fn safe_folder_name(id: &str) -> Option<String> {
     let name: String = id.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect();
     let name = name.trim_matches('.').to_string();
-    (!name.is_empty()).then_some(name)
+    let stem = name.split('.').next().unwrap_or(&name).to_ascii_lowercase();
+    let reserved = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.as_bytes()[3].is_ascii_digit());
+    (!name.is_empty() && !reserved).then_some(name)
 }
 
 #[cfg(test)]
@@ -221,20 +237,25 @@ mod tests {
         // 100 kB of zeros are a few hundred bytes in the zip.
         let z = zip_of(&[("plugin.toml", toml), ("blocks/big.js", &big)]);
         assert!(z.get_ref().len() < 2_000);
-        let err = install_with(z, &tmp, false, &limits).unwrap_err();
+        let err = install_with(z, &tmp, false, &limits, None).unwrap_err();
         assert!(err.to_string().contains("big.js") && err.to_string().contains("bigger than"), "{err}");
         let part = "0".repeat(45_000);
         let z = zip_of(&[("plugin.toml", toml), ("a.js", &part), ("b.js", &part), ("c.js", &part)]);
-        let err = install_with(z, &tmp, false, &limits).unwrap_err();
+        let err = install_with(z, &tmp, false, &limits, None).unwrap_err();
         assert!(err.to_string().contains("unpacks to more"), "{err}");
         let z = zip_of(&[("plugin.toml", toml), ("1.js", ""), ("2.js", ""), ("3.js", ""), ("4.js", ""), ("5.js", "")]);
-        let err = install_with(z, &tmp, false, &limits).unwrap_err();
+        let err = install_with(z, &tmp, false, &limits, None).unwrap_err();
         assert!(err.to_string().contains("more than a plugin may have"), "{err}");
         assert!(!tmp.join("acme.big").exists() && !tmp.join(".installing-acme.big").exists(), "nothing is left behind");
+        // Wrong expected_id is refused before touching disk.
+        let z = zip_of(&[("plugin.toml", toml), ("a.js", "x")]);
+        assert!(install_with(z, &tmp, true, &limits, Some("acme.other")).is_err());
+        assert!(!tmp.join("acme.big").exists());
         // Within the limits it installs.
         let z = zip_of(&[("plugin.toml", toml), ("a.js", &part), ("b.js", &part)]);
-        install_with(z, &tmp, false, &limits).unwrap();
+        install_with(z, &tmp, false, &limits, Some("acme.big")).unwrap();
         assert_eq!(std::fs::metadata(tmp.join("acme.big").join("a.js")).unwrap().len(), 45_000);
+        assert!(safe_folder_name("CON").is_none() && safe_folder_name("nul.txt").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

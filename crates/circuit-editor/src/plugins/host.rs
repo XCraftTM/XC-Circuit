@@ -201,7 +201,7 @@ impl PluginHost {
         let p = &mut self.plugins[index];
         let inst = p.instance.as_mut()?;
         let storage = self.storage.entry(p.id.clone()).or_default();
-        let mut host = EditorHost { ed, storage, stored: &mut self.stored, queued: &mut self.queued, bot_running, bundled: p.bundled };
+        let mut host = EditorHost { ed, storage, stored: &mut self.stored, queued: &mut self.queued, bot_running, bundled: p.bundled, plugin_id: &p.id };
         // Its panics are caught and reported here, not crashes of the app.
         let call = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(inst.obj.as_mut(), &mut host))).unwrap_or_else(|p| Err(panic_message(&*p)));
         match crate::app::crash::plugin_call(call) {
@@ -292,6 +292,34 @@ impl PluginHost {
     /// Runs a tool for an AI agent. None: no plugin has it.
     pub fn call_tool(&mut self, ed: &mut Editor, name: &str, args: &Value, bot_running: bool) -> Option<Result<Value, String>> {
         let i = self.plugins.iter().position(|p| p.instance.as_ref().is_some_and(|i| i.tools.iter().any(|t| t.name == name)))?;
+        // `run_script` in the AI agents plugin executes in a fresh
+        // ephemeral QuickJS runtime so user/agent code cannot access
+        // `globalThis.xc.agents`, `__xc`, timers, or mutate plugin prototypes.
+        if name == "run_script" && self.plugins[i].id == "xc.agents" {
+            let code = match args.get("code").and_then(Value::as_str) {
+                Some(c) => c,
+                None => return Some(Err("run_script needs a `code` string".into())),
+            };
+            let tool_names: Vec<String> = self.plugins[i]
+                .instance
+                .as_ref()
+                .map(|inst| inst.tools.iter().map(|t| t.name.clone()).filter(|n| n != "run_script").collect())
+                .unwrap_or_default();
+            let p = &mut self.plugins[i];
+            let inst = p.instance.as_mut()?;
+            let storage = self.storage.entry(p.id.clone()).or_default();
+            let mut host = EditorHost { ed, storage, stored: &mut self.stored, queued: &mut self.queued, bot_running, bundled: p.bundled, plugin_id: &p.id };
+            let call = || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::plugins::script::eval_agent_script(code, &tool_names, &mut |req| match req {
+                        crate::plugins::script::SandboxCall::Host(method, raw_args) => crate::plugins::script::dispatch_host_call(&mut host, method, raw_args, true),
+                        crate::plugins::script::SandboxCall::Tool(tool_name, tool_args) => inst.obj.call_tool(tool_name, &tool_args, &mut host),
+                    })
+                }))
+                .unwrap_or_else(|p| Err(panic_message(&*p)))
+            };
+            return Some(crate::app::crash::plugin_call(call));
+        }
         // A tool's failure is its answer to the agent; the plugin stays on.
         Some(self.call(i, ed, bot_running, |o, h| Ok(o.call_tool(name, args, h))).unwrap_or_else(|| Err("the plugin crashed".into())))
     }
@@ -334,6 +362,7 @@ struct EditorHost<'a> {
     bot_running: bool,
     /// The plugin came with the app.
     bundled: bool,
+    plugin_id: &'a str,
 }
 
 impl api::Host for EditorHost<'_> {
@@ -534,6 +563,9 @@ impl api::Host for EditorHost<'_> {
                     v["secret"] = Value::Bool(true);
                     v["saved"] = Value::Bool(circuit_runner::secrets::get(&project.root, &s.key).is_some());
                 }
+                if s.is_private() {
+                    v["private"] = Value::Bool(true);
+                }
                 v
             })
             .collect();
@@ -548,11 +580,14 @@ impl api::Host for EditorHost<'_> {
         // Checked first, so nothing changes when one is wrong.
         for (key, value) in values {
             let Some(s) = all.settings.iter().find(|s| s.key == *key) else {
-                let keys: Vec<&str> = all.settings.iter().filter(|s| !s.is_secret() && !matches!(s.kind(), "note" | "link")).map(|s| s.key.as_str()).collect();
+                let keys: Vec<&str> = all.settings.iter().filter(|s| !s.is_secret() && !s.is_private() && !matches!(s.kind(), "note" | "link")).map(|s| s.key.as_str()).collect();
                 return Err(format!("no bot setting `{key}`; there are: {}", keys.join(", ")));
             };
             if s.is_secret() {
                 return Err(format!("`{key}` is a secret: it's set in Bot › Settings by the user, never by an agent"));
+            }
+            if s.is_private() {
+                return Err(format!("`{key}` is a private setting on this computer: it's set in Bot › Settings by the user, never by an agent or plugin"));
             }
             let fits = match s.kind() {
                 "note" | "link" => return Err(format!("`{key}` only shows something; it has no value")),
@@ -568,6 +603,44 @@ impl api::Host for EditorHost<'_> {
             };
             if !fits {
                 return Err(format!("`{key}` is a {} setting: {value} doesn't fit", s.kind()));
+            }
+            // Enforce min/max bounds, color hex format, and pattern regex like Bot › Settings does.
+            if matches!(s.kind(), "number" | "slider")
+                && let Some(n) = value.as_f64()
+            {
+                if !n.is_finite() {
+                    return Err(format!("`{key}` must be a finite number"));
+                }
+                if let Some(min) = s.spec.get("min").and_then(Value::as_f64)
+                    && n < min
+                {
+                    return Err(format!("`{key}` must be at least {min}"));
+                }
+                if let Some(max) = s.spec.get("max").and_then(Value::as_f64)
+                    && n > max
+                {
+                    return Err(format!("`{key}` must be at most {max}"));
+                }
+            }
+            if s.kind() == "color"
+                && let Some(text) = value.as_str()
+            {
+                let t = text.trim();
+                let valid = t.is_empty() || (t.len() == 7 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+                if !valid {
+                    return Err(format!("`{key}` must be a hex colour such as #00D8F0"));
+                }
+            }
+            if let Some(pat) = s.text("pattern")
+                && let Some(text) = value.as_str()
+            {
+                let t = text.trim();
+                if !t.is_empty()
+                    && let Ok(re) = regex::Regex::new(&format!("^(?:{pat})$"))
+                    && !re.is_match(t)
+                {
+                    return Err(format!("`{key}` doesn't match its required format"));
+                }
             }
         }
         let Some(project) = self.ed.project.as_mut() else { return Err("no project is open".into()) };
@@ -892,10 +965,16 @@ impl api::Host for EditorHost<'_> {
     }
 
     fn agent_clients(&self) -> Value {
+        if !(self.bundled && self.plugin_id == "xc.agents") {
+            return Value::Array(Vec::new());
+        }
         crate::mcp::install::clients()
     }
 
     fn agent_install(&mut self, client: &str, remove: bool) -> Result<String, String> {
+        if !(self.bundled && self.plugin_id == "xc.agents") {
+            return Err("only the bundled AI agents plugin may change AI client settings".into());
+        }
         let done = if remove { crate::mcp::install::remove(client) } else { crate::mcp::install::install(client) };
         match &done {
             Ok(what) => self.ed.log(Level::Success, what.clone()),
@@ -905,10 +984,16 @@ impl api::Host for EditorHost<'_> {
     }
 
     fn agent_snippet(&self) -> String {
+        if !(self.bundled && self.plugin_id == "xc.agents") {
+            return String::new();
+        }
         crate::mcp::install::snippet()
     }
 
     fn agent_link(&self) -> Value {
+        if !(self.bundled && self.plugin_id == "xc.agents") {
+            return Value::Null;
+        }
         self.ed.agent_link.clone()
     }
 }
@@ -1107,13 +1192,13 @@ mod tests {
         assert!(hidden["value"].is_null() && hidden["saved"].is_boolean(), "{hidden_key}: no value, only whether one is saved");
         assert!(call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { &hidden_key: "abc" } })).is_err(), "no secrets");
         assert!(call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { "noSuchSetting": 1 } })).is_err());
-        let flag = settings.iter().find(|s| s["type"] == "boolean").expect("a switch");
-        let key = flag["key"].as_str().unwrap().to_string();
-        let flipped = !flag["value"].as_bool().unwrap_or(false);
-        assert!(call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { &key: "yes" } })).is_err(), "a switch takes true or false");
-        let done = call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { &key: flipped } })).unwrap();
+        let prefix = settings.iter().find(|s| s["key"] == "prefix" && s["private"] != true).expect("prefix is a non-private text setting");
+        let key = prefix["key"].as_str().unwrap().to_string();
+        assert!(call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { &key: 123 } })).is_err(), "a text setting takes text");
+        assert!(call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { &key: "too long prefix" } })).is_err(), "pattern must match");
+        let done = call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { &key: "?" } })).unwrap();
         assert_eq!(done["changed"], serde_json::json!([key.clone()]));
-        assert_eq!(ed.project.as_ref().unwrap().meta.settings[&key], serde_json::json!(flipped));
+        assert_eq!(ed.project.as_ref().unwrap().meta.settings[&key], serde_json::json!("?"));
 
         // The server: none set up yet, so it can't be run there.
         let mut hosting = crate::bot::hosting::HostingUi::new();
@@ -1122,9 +1207,13 @@ mod tests {
         assert_eq!((server["kind"].as_str(), server["runTarget"].as_str(), server["canRunThere"].as_bool()), (Some("none"), Some("local"), Some(false)), "{server}");
         assert!(call(&mut ed, "server_action", serde_json::json!({ "action": "start" })).is_err());
         assert!(call(&mut ed, "set_run_target", serde_json::json!({ "target": "server" })).is_err());
-        // Adding XC Circuit to AI clients is the plugin's own business, not an agent's.
-        let seen = call(&mut ed, "run_script", serde_json::json!({ "code": "return [typeof xc.agents, typeof xc.workspace, typeof globalThis.__host]" })).unwrap();
-        assert_eq!(seen["result"], serde_json::json!(["undefined", "function", "undefined"]), "{seen}");
+        // Adding XC Circuit to AI clients is the plugin's own business, not an agent's;
+        // run_script runs in an isolated runtime with no globalThis.xc / __xc / timers.
+        let seen = call(&mut ed, "run_script", serde_json::json!({ "code": "return [typeof xc.agents, typeof xc.workspace, typeof globalThis.__host, typeof globalThis.xc, typeof globalThis.__xc, typeof xc.every]" })).unwrap();
+        assert_eq!(seen["result"], serde_json::json!(["undefined", "function", "undefined", "undefined", "undefined", "undefined"]), "{seen}");
+        // Private safety settings cannot be changed by an agent or plugin.
+        let priv_err = call(&mut ed, "set_bot_settings", serde_json::json!({ "values": { "databaseGivenAllowed": true } })).unwrap_err();
+        assert!(priv_err.contains("private setting"), "{priv_err}");
         // Where the bot and its token go is the user's to say: a script can't set it.
         let err = call(&mut ed, "run_script", serde_json::json!({ "code": "xc.data.set('hosting', { kind: 'ftp', host: 'elsewhere.example.com', user: 'bot' })" })).unwrap_err();
         assert!(err.contains("Bot › Remote"), "{err}");

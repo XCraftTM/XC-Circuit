@@ -152,7 +152,7 @@ fn install_bytes(entry: &Entry, bytes: &[u8], dir: &std::path::Path) -> anyhow::
     std::fs::create_dir_all(dir)?;
     let zip = dir.join(format!(".download-{}", entry.file));
     std::fs::write(&zip, bytes)?;
-    let result = crate::plugins::install::install_zip(&zip, dir, true);
+    let result = crate::plugins::install::install_zip_for(&zip, dir, true, Some(&entry.id));
     let _ = std::fs::remove_file(&zip);
     let installed = result.map_err(|e| anyhow::anyhow!("{e}"))?;
     anyhow::ensure!(installed.dir.file_name().is_some_and(|n| n == entry.id.as_str()), "the zip holds another plugin than {}", entry.id);

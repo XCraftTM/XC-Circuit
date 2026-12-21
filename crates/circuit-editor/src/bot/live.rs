@@ -71,12 +71,16 @@ fn docs_for(ed: &mut Editor, msg: &Msg) -> Docs {
 /// gives what an earlier state of a workspace becomes with the change in
 /// it, so Undo only takes back one's own work.
 fn put(ed: &mut Editor, key: &str, state: Option<&Value>, rebase: impl Fn(&Value) -> Value) {
+    if !circuit_sync::live::valid_doc_key(key) {
+        return;
+    }
     let Some(project) = ed.project.as_mut() else { return };
     if key == META {
         match state.map(|s| s["slashCommands"].clone()).filter(|c| c.as_array().is_some_and(|a| !a.is_empty())) {
             Some(commands) => drop(project.meta.data.insert("slashCommands".into(), commands)),
             None => drop(project.meta.data.remove("slashCommands")),
         }
+        ed.refresh_define_ctx();
         ed.edited = true;
         return;
     }
@@ -589,7 +593,8 @@ impl LiveUi {
                                 }
                             }
                             Msg::Plugin { id, version, part, parts, text } => {
-                                if parts == 0 || parts > 200 || part >= parts {
+                                const MAX_PLUGIN_TEXT: usize = 16 * 1024 * 1024;
+                                if parts == 0 || parts > 200 || part >= parts || text.len() > MAX_PLUGIN_TEXT {
                                     continue;
                                 }
                                 let entry = self.plugin_parts.entry(id.clone()).or_insert_with(|| (version.clone(), vec![None; parts]));
@@ -597,6 +602,11 @@ impl LiveUi {
                                     *entry = (version.clone(), vec![None; parts]);
                                 }
                                 entry.1[part] = Some(text);
+                                let total: usize = entry.1.iter().filter_map(|p| p.as_ref().map(String::len)).sum();
+                                if total > MAX_PLUGIN_TEXT {
+                                    self.plugin_parts.remove(&id);
+                                    continue;
+                                }
                                 if entry.1.iter().all(Option::is_some) {
                                     let (version, pieces) = self.plugin_parts.remove(&id).unwrap_or_default();
                                     let text: String = pieces.into_iter().flatten().collect();
@@ -697,11 +707,27 @@ impl LiveUi {
             && !side.guests.is_empty()
         {
             // Counted by every line ever written, not by place in the
-            // Console: it drops its oldest lines now and then.
+            // Console: it drops its oldest lines now and then. Skip MCP agent
+            // audit lines and scrub project secrets before forwarding.
             let new = (ed.log_count.saturating_sub(self.told.0) as usize).min(ed.log.len());
-            let lines: Vec<(String, String)> = ed.log[ed.log.len() - new..].iter().take(100).map(|l| (level_name(l.level).to_string(), l.text.clone())).collect();
+            let secrets: Vec<String> = ed
+                .project
+                .as_ref()
+                .map(|p| super::settings::secret_keys(ed).into_iter().filter_map(|(k, _)| circuit_runner::secrets::get(&p.root, &k)).collect())
+                .unwrap_or_default();
+            let batch = &ed.log[ed.log.len() - new..];
+            let take = batch.len().min(100);
+            let lines: Vec<(String, String)> = batch[..take]
+                .iter()
+                .filter(|l| l.level != Level::Mcp)
+                .map(|l| {
+                    let mut text = l.text.clone();
+                    circuit_runner::protocol::hide_in(&mut text, &secrets);
+                    (level_name(l.level).to_string(), text)
+                })
+                .collect();
+            self.told.0 = ed.log_count - (new - take) as u64;
             if !lines.is_empty() {
-                self.told.0 = ed.log_count - (new - lines.len()) as u64;
                 session.wire.send(None, serde_json::to_value(Msg::Console { lines }).unwrap_or_default());
             }
             if self.told.1 != bot {
@@ -1076,26 +1102,31 @@ fn write_copy(folder: &std::path::Path, files: &BTreeMap<String, String>, docs: 
     let _ = std::fs::remove_dir_all(folder);
     std::fs::create_dir_all(folder.join("workspaces"))?;
     for (path, text) in files {
-        // Only plain names: nothing that could land outside the folder.
-        if path.contains("..") || path.starts_with(['/', '\\']) || path.contains(':') {
+        // Strict allowlist: only the shared project file may arrive in Welcome.files
+        // (never `.circuit/local.json`, plugins, or paths outside the folder).
+        if path != circuit_core::project::PROJECT_FILE {
             continue;
         }
-        let to = folder.join(path);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(to, text)?;
+        std::fs::write(folder.join(path), text)?;
     }
     for (key, state) in docs.iter().filter(|(k, _)| *k != META) {
-        if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if circuit_core::project::is_valid_workspace_key(key) {
             std::fs::write(folder.join("workspaces").join(format!("{key}.json")), serde_json::to_string_pretty(state)? + "\n")?;
         }
     }
     if let Some(commands) = docs.get(META).map(|m| &m["slashCommands"]).and_then(Value::as_array).filter(|c| !c.is_empty()) {
         std::fs::create_dir_all(folder.join("commands"))?;
+        let mut written: Vec<String> = Vec::new();
         for command in commands {
-            let name: String = command["name"].as_str().unwrap_or("command").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-            std::fs::write(folder.join("commands").join(format!("{name}.json")), serde_json::to_string_pretty(&serde_json::json!([command]))? + "\n")?;
+            let root = command["name"].as_str().unwrap_or("command").split_whitespace().next().unwrap_or("command");
+            let base = circuit_core::project::command_stem(root);
+            let stem = if written.iter().any(|w| w.eq_ignore_ascii_case(&base)) {
+                (2..).map(|i| format!("{base}-{i}")).find(|s| !written.iter().any(|w| w.eq_ignore_ascii_case(s))).expect("unbounded range")
+            } else {
+                base
+            };
+            written.push(stem.clone());
+            std::fs::write(folder.join("commands").join(format!("{stem}.json")), serde_json::to_string_pretty(&serde_json::json!([command]))? + "\n")?;
         }
     }
     Ok(())

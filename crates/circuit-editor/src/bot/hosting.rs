@@ -232,13 +232,27 @@ impl HostingUi {
         }
     }
 
-    /// Another project was opened (or none is): Bot › Remote…'s edits were
-    /// the old project's, and Save mustn't write them into this one.
+    /// Another project was opened (or none is): Bot › Remote…'s edits, active
+    /// uploads, sign-ins, and power calls were the old project's and must not
+    /// touch the new one.
     pub fn project_changed(&mut self) {
         self.draft = None;
+        self.job = None;
+        self.again = false;
+        self.sign_in = None;
         self.servers = None;
+        self.power = None;
         self.link = None;
         self.controllable = None;
+    }
+
+    /// The open project's saved secret values, for redacting remote consoles and events.
+    fn project_secrets(ed: &Editor) -> Vec<String> {
+        let Some(p) = &ed.project else { return Vec::new() };
+        super::settings::secret_keys(ed)
+            .into_iter()
+            .filter_map(|(k, _)| secrets::get(&p.root, &k))
+            .collect()
     }
 
     pub fn busy(&self) -> Option<&'static str> {
@@ -382,7 +396,8 @@ impl HostingUi {
             }
         }
         if let Some(c) = &mut self.console {
-            c.poll(ctx);
+            let secrets = Self::project_secrets(ed);
+            c.poll(ctx, &secrets);
         }
         self.poll_remote(ed, ctx);
     }
@@ -455,8 +470,10 @@ impl HostingUi {
                     calagopus::ConsoleEvent::Output(line) if Instant::now() >= ears.since => {
                         let text = calagopus::plain(&line);
                         if let Some(at) = text.find(circuit_runner::protocol::PREFIX) {
-                            let event = circuit_runner::protocol::parse_line(&text[at..]);
+                            let mut event = circuit_runner::protocol::parse_line(&text[at..]);
                             if matches!(event, circuit_runner::protocol::BotEvent::Node { .. } | circuit_runner::protocol::BotEvent::Zone { .. }) {
+                                let secrets = Self::project_secrets(ed);
+                                event.hide(&secrets);
                                 super::handle_event(ed, event);
                                 ctx.request_repaint();
                             }
@@ -532,7 +549,20 @@ impl HostingUi {
             "unreachable": w.and_then(|w| w.problem.clone()),
             "uploading": self.job.is_some(),
             "lastUpload": self.outcome.as_ref().map(|o| serde_json::json!({ "ok": o.ok, "text": o.text, "secondsAgo": o.at.elapsed().as_secs() })),
-            "console": self.console.as_ref().map(|c| c.lines.iter().rev().take(60).rev().map(|l| calagopus::plain(l)).collect::<Vec<_>>()),
+            "console": self.console.as_ref().map(|c| {
+                let secrets = Self::project_secrets(ed);
+                c.lines
+                    .iter()
+                    .rev()
+                    .take(60)
+                    .rev()
+                    .map(|l| {
+                        let mut text = calagopus::plain(l);
+                        circuit_runner::protocol::hide_in(&mut text, &secrets);
+                        text
+                    })
+                    .collect::<Vec<_>>()
+            }),
         })
     }
 
@@ -1171,7 +1201,7 @@ impl ConsoleView {
         std::mem::take(&mut self.heard)
     }
 
-    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll(&mut self, ctx: &egui::Context, secrets: &[String]) {
         let mut any = false;
         while let Ok(e) = self.console.events.try_recv() {
             any = true;
@@ -1190,9 +1220,21 @@ impl ConsoleView {
                     self.lines.clear();
                     self.heights.clear();
                 }
-                calagopus::ConsoleEvent::Output(line) => {
+                calagopus::ConsoleEvent::Output(mut line) => {
                     // What the bot says for a watching editor isn't for reading.
-                    if !calagopus::plain(&line).contains(circuit_runner::protocol::PREFIX) {
+                    let plain = calagopus::plain(&line);
+                    if !plain.contains(circuit_runner::protocol::PREFIX) {
+                        if !secrets.is_empty() {
+                            for piece in &mut line {
+                                circuit_runner::protocol::hide_in(&mut piece.text, secrets);
+                            }
+                            let mut combined = calagopus::plain(&line);
+                            let before = combined.clone();
+                            circuit_runner::protocol::hide_in(&mut combined, secrets);
+                            if combined != before {
+                                line = vec![calagopus::Piece { text: combined, style: Default::default() }];
+                            }
+                        }
                         self.push(line);
                     }
                 }

@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use super::Editor;
 
 /// One of a project's own plugins.
@@ -18,6 +20,43 @@ pub struct OwnPlugin {
     pub id: String,
     pub name: String,
     pub dir: PathBuf,
+    /// SHA-256 content digest over all files in `dir`: if a Git pull or live
+    /// session changes a previously trusted plugin's code, the user is asked again.
+    pub digest: String,
+}
+
+/// Deterministic SHA-256 digest of every file inside a plugin folder (relative
+/// path + file bytes, sorted) so modified plugin code invalidates prior trust.
+fn plugin_digest(dir: &Path) -> String {
+    fn collect(base: &Path, cur: &Path, out: &mut Vec<(String, PathBuf)>) {
+        let Ok(entries) = std::fs::read_dir(cur) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect(base, &p, out);
+            } else if p.is_file() {
+                let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                out.push((rel, p));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = Sha256::new();
+    for (rel, path) in files {
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        if let Ok(bytes) = std::fs::read(&path) {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+    }
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn trust_token(p: &OwnPlugin) -> String {
+    format!("{}@{}", p.id, p.digest)
 }
 
 /// The plugins in a project's `plugins/` folder, by id.
@@ -36,7 +75,8 @@ pub fn own_plugins(root: &Path) -> Vec<OwnPlugin> {
                 Ok(m) if !m.id.is_empty() => (m.id.clone(), if m.name.is_empty() { m.id } else { m.name }),
                 _ => (folder.clone(), folder),
             };
-            Some(OwnPlugin { id, name, dir })
+            let digest = plugin_digest(&dir);
+            Some(OwnPlugin { id, name, dir, digest })
         })
         .collect();
     found.sort_by(|a, b| a.id.cmp(&b.id));
@@ -62,16 +102,16 @@ impl Editor {
         let yes = self.prefs.trusted_plugins.get(&p.root.display().to_string());
         let comes_with_the_app = |id: &str| self.bundled_plugins.iter().any(|b| b == id) || self.optional_plugins.iter().any(|(o, _)| o == id);
         let (refused, rest): (Vec<_>, Vec<_>) = own_plugins(&p.root).into_iter().partition(|o| comes_with_the_app(&o.id));
-        let waiting = rest.into_iter().filter(|o| !example && !yes.is_some_and(|y| y.contains(&o.id))).collect();
+        let waiting = rest.into_iter().filter(|o| !example && !yes.is_some_and(|y| y.contains(&trust_token(o)))).collect();
         (waiting, refused)
     }
 
     /// The user's yes to the open project's own plugins: kept for this
-    /// folder. They load with the next [`Editor::reload_plugins`].
+    /// folder with each plugin's current content digest. They load with the next [`Editor::reload_plugins`].
     pub fn trust_own_plugins(&mut self) {
         let Some(p) = &self.project else { return };
-        let ids = own_plugins(&p.root).into_iter().map(|o| o.id).collect();
-        self.prefs.trusted_plugins.insert(p.root.display().to_string(), ids);
+        let tokens = own_plugins(&p.root).into_iter().map(|o| trust_token(&o)).collect();
+        self.prefs.trusted_plugins.insert(p.root.display().to_string(), tokens);
         self.plugin_ask = false;
     }
 }

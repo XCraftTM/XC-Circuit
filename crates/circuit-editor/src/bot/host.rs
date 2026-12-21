@@ -39,8 +39,8 @@ enum Done {
     /// The other device was let in and has the key: its name.
     Added(Result<String, String>),
     Sent(Result<usize, String>),
-    /// The project's secrets from the vault, by name.
-    Got(Result<BTreeMap<String, String>, String>),
+    /// The project's secrets from the vault, by name, tagged with the project root they belong to.
+    Got(PathBuf, Result<BTreeMap<String, String>, String>),
     Unpaired,
 }
 
@@ -270,12 +270,12 @@ impl HostUi {
                 let key = key.ok_or_else(|| anyhow::anyhow!("This device has no vault key: pair it again with a code from a device that has one."))?;
                 let (sealed, rev) = link.vault_get(&id)?;
                 let mut all: BTreeMap<String, String> = match sealed {
-                    Some(sealed) => serde_json::from_slice(&key.open(&sealed)?)?,
+                    Some(sealed) => serde_json::from_slice(&key.open_project(&id, &sealed)?)?,
                     None => BTreeMap::new(),
                 };
                 let count = mine.len();
                 all.extend(mine);
-                link.vault_put(&id, &key.seal(serde_json::to_string(&all)?.as_bytes())?, rev)?;
+                link.vault_put(&id, &key.seal_project(&id, serde_json::to_string(&all)?.as_bytes())?, rev)?;
                 Ok(count)
             })()
             .map_err(said))
@@ -285,16 +285,20 @@ impl HostUi {
     fn get_secrets(&mut self, ed: &Editor) {
         let Some(project) = &ed.project else { return };
         let id = project.meta.id.clone();
+        let root = project.root.clone();
         self.run(Some("Getting the secrets"), move || {
-            Done::Got((|| {
-                let (mut link, _, key) = linked()?;
-                let key = key.ok_or_else(|| anyhow::anyhow!("This device has no vault key: pair it again with a code from a device that has one."))?;
-                match link.vault_get(&id)?.0 {
-                    Some(sealed) => Ok(serde_json::from_slice(&key.open(&sealed)?)?),
-                    None => Ok(BTreeMap::new()),
-                }
-            })()
-            .map_err(said))
+            Done::Got(
+                root,
+                (|| {
+                    let (mut link, _, key) = linked()?;
+                    let key = key.ok_or_else(|| anyhow::anyhow!("This device has no vault key: pair it again with a code from a device that has one."))?;
+                    match link.vault_get(&id)?.0 {
+                        Some(sealed) => Ok(serde_json::from_slice(&key.open_project(&id, &sealed)?)?),
+                        None => Ok(BTreeMap::new()),
+                    }
+                })()
+                .map_err(said),
+            )
         });
     }
 
@@ -443,8 +447,9 @@ impl HostUi {
                     Err(e) => (false, e),
                 })
             }
-            Done::Got(Ok(all)) => {
-                let Some(root) = ed.project.as_ref().map(|p| p.root.clone()) else { return };
+            Done::Got(for_root, Ok(all)) => {
+                // Only write secrets if the same project is still open (guards against switching projects while fetching).
+                let Some(root) = ed.project.as_ref().map(|p| p.root.clone()).filter(|r| *r == for_root) else { return };
                 let wanted = travelling(ed);
                 let mut count = 0;
                 for (name, value) in all.iter().filter(|(n, v)| wanted.contains(n) && !v.is_empty()) {
@@ -454,7 +459,7 @@ impl HostUi {
                 }
                 self.said = Some((true, if count == 0 { t!("The vault has no secrets for this project yet.").to_string() } else { tf!("Got the secrets and saved them on this computer: {count}", count = count) }));
             }
-            Done::Got(Err(e)) => self.said = Some((false, e)),
+            Done::Got(_, Err(e)) => self.said = Some((false, e)),
             Done::Unpaired => {
                 self.paired = None;
                 self.recovery = None;
