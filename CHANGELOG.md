@@ -4,6 +4,14 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+## 0.4.1
+
+A stability, reliability and quality-of-life release hardening the runtime engine and all **284 bundled blocks** across Discord, Fluxer, Core and Server Tools:
+
+- **Hardened runtime engine & plain-English errors**: validates required inputs before running blocks, applies defaults and `${…}` templates uniformly to dynamic fields, protects `store.json` from unserializable objects, decompresses `gzip`/`deflate`/`br` responses, prevents >24.8-day timer overflows, and translates `@sapphire/shapeshift` / Discord API errors into plain English on both Canvas error badges and Console.
+- **Discord & Fluxer reliability upgrades**: adds **Find Server** (with searchable server dropdown), **Message Sent** optional **Channel types** & **Channel ids** filters plus DM intents, `Send Message › Split long text`, `Channel Info` / `Role Info` full member loading, `Build Embed` empty-`${…}` URL handling, and fixes across `Build Layout`, `Find Member`, `Create Invite`, `Autocomplete`, `Wait for Reply`, `Voice Action`, `Captcha`, `Premium` and Fluxer 3.5 parity.
+- **Core, Server Tools & Editor polish**: multi-line Embed field values (`Enter` for newlines), author/footer icon previews and warnings, readable zoomed-out Canvas error tooltips, cleaner Color Picker HEX/RGB layout, fixed `scope: "member"` stored data, prototype-pollution and symlink-escape protection, hardened Server Tools blocks, and a new CI block linter & 5,000-case fuzz suite.
+
 ### Added
 - **Channel type and channel id filters on `Message Sent` (Discord & Fluxer)**: `Message Sent` (`discord.on_message` and `fluxer.on_message`) now supports optional **Channel types** (multi-select: Text, Direct message, Voice, Announcement, Threads, Stage, Forum, Media — matching Forum/Media post threads as well) and **Channel ids** (comma-, space-, or line-separated ids or `<#id>` mentions), and Discord message/reaction/poll events now include DM intents (`DirectMessages`, `DirectMessageReactions`, `DirectMessagePolls`) so bots can receive DMs out of the box.
 - **Automated block linter & chaos fuzz suite**: added `runtime/test/block_lint.js` and `runtime/test/block_fuzz.js` to CI, verifying all 284 blocks against static structural rules and 5,000+ deep-frozen adversarial input combinations.
