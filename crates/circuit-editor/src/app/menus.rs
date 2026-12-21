@@ -3,6 +3,12 @@
 use crate::ui::kit;
 use super::*;
 
+/// Menu config that keeps a menu open when toggling checkboxes or picking
+/// radio choices, closing only on outside clicks, Escape, or explicit `ui.close()`.
+fn keep_open_menu() -> egui::containers::menu::MenuConfig {
+    egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
 /// As in Windows' menu bars: while one menu is open, pointing at another
 /// menu's name opens that one (and closes the first).
 fn switch_on_hover(ctx: &egui::Context, tops: &[egui::Response]) {
@@ -156,7 +162,7 @@ impl CircuitApp {
                     self.ed.select_all();
                 }
             }).response);
-            tops.push(ui.menu_button(t!("View"), |ui| {
+            tops.push(egui::containers::menu::MenuButton::new(t!("View")).config(keep_open_menu()).ui(ui, |ui| {
                 ui.label(RichText::new(t!("Side bar")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
                 for view in SideView::ALL {
                     let tab = Tab::Side(view);
@@ -196,13 +202,16 @@ impl CircuitApp {
                 if kit::checkbox(ui, &theme, &mut self.ed.prefs.system_titlebar, t!("Use system title bar")).clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Decorations(self.ed.prefs.system_titlebar));
                 }
+                ui.separator();
                 if kit::menu_item(ui, t!("Command Palette…"), Some(self.key_label(Hotkey::CommandPalette)), true).clicked() {
                     self.palette = Some(Default::default());
+                    ui.close();
                 }
                 if kit::menu_item(ui, t!("Reset layout"), None, true).clicked() {
                     self.reset_layout();
+                    ui.close();
                 }
-            }).response);
+            }).0);
             let has_project = self.ed.project.is_some();
             tops.push(ui.menu_button(t!("Bot"), |ui| {
                 let running = self.bot.shown_state() != BotState::Stopped;
@@ -260,7 +269,7 @@ impl CircuitApp {
                     self.show_shared(Tab::Live);
                 }
             }).response);
-            tops.push(ui.menu_button(t!("Plugins"), |ui| {
+            tops.push(egui::containers::menu::MenuButton::new(t!("Plugins")).config(keep_open_menu()).ui(ui, |ui| {
                 let mut any = false;
                 for i in 0..self.plugin_host.plugins.len() {
                     let p = &self.plugin_host.plugins[i];
@@ -277,6 +286,7 @@ impl CircuitApp {
                         }
                         if b.clicked() {
                             self.plugin_host.queued.push(c.id.clone());
+                            ui.close();
                         }
                     }
                     for panel in panels {
@@ -295,17 +305,21 @@ impl CircuitApp {
                 // The project's own plugins that wait for a yes: the question again.
                 if !self.ed.plugins_waiting.is_empty() && kit::menu_item(ui, t!("Load This Project's Plugins…"), None, true).clicked() {
                     self.ed.plugin_ask = true;
+                    ui.close();
                 }
                 if kit::menu_item(ui, t!("Install from Zip…"), None, true).clicked() {
                     self.pick_plugin_zip(ui.ctx());
+                    ui.close();
                 }
                 if kit::menu_item(ui, t!("Reload Plugins"), None, true).clicked() {
                     self.reload_plugins(ui.ctx());
+                    ui.close();
                 }
                 if kit::menu_item(ui, t!("Manage Plugins…"), None, true).clicked() {
                     self.open_plugins();
+                    ui.close();
                 }
-            }).response);
+            }).0);
             tops.push(ui.menu_button(t!("Help"), |ui| {
                 if self.ed.examples_dir.is_some()
                     && kit::menu_item(ui, t!("Open Example: DemoBot"), None, true).clicked()
@@ -437,5 +451,94 @@ impl CircuitApp {
         } else {
             self.bot.hosting.console_remote = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(pos: egui::Pos2) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn keep_open_menu_stays_open_on_toggles_and_closes_on_actions() {
+        #[derive(Default)]
+        struct State {
+            checked: bool,
+            picked_theme: usize,
+            ran_action: bool,
+            btn_pos: egui::Pos2,
+            check_pos: egui::Pos2,
+            radio_pos: egui::Pos2,
+            action_pos: egui::Pos2,
+            popup_id: Option<egui::Id>,
+        }
+
+        let ctx = egui::Context::default();
+        let theme = crate::ui::theme::Theme::fallback();
+        let mut s = State::default();
+
+        let frame = |s: &mut State, input: egui::RawInput| {
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    let (resp, _) = egui::containers::menu::MenuButton::new("View").config(keep_open_menu()).ui(ui, |ui| {
+                        let c = kit::checkbox(ui, &theme, &mut s.checked, "Console");
+                        s.check_pos = c.rect.center();
+                        let r = kit::radio(ui, &theme, s.picked_theme == 1, "Light");
+                        if r.clicked() {
+                            s.picked_theme = 1;
+                        }
+                        s.radio_pos = r.rect.center();
+                        let a = kit::menu_item(ui, "Reset layout", None, true);
+                        if a.clicked() {
+                            s.ran_action = true;
+                            ui.close();
+                        }
+                        s.action_pos = a.rect.center();
+                    });
+                    s.btn_pos = resp.rect.center();
+                    s.popup_id = Some(egui::Popup::default_response_id(&resp));
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        let empty = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+
+        // Frame 1: measure button; Frame 2: click to open; Frame 3: render open menu.
+        frame(&mut s, empty());
+        let btn = s.btn_pos;
+        frame(&mut s, click(btn));
+        frame(&mut s, empty());
+        let id = s.popup_id.unwrap();
+        assert!(egui::Popup::is_id_open(&ctx, id), "menu should open when clicked");
+
+        // Click checkbox: toggles value AND keeps menu open.
+        let check = s.check_pos;
+        frame(&mut s, click(check));
+        assert!(s.checked, "checkbox should toggle");
+        assert!(egui::Popup::is_id_open(&ctx, id), "menu must stay open after clicking a checkbox");
+
+        // Click radio: selects choice AND keeps menu open.
+        let radio = s.radio_pos;
+        frame(&mut s, click(radio));
+        assert_eq!(s.picked_theme, 1, "radio should select");
+        assert!(egui::Popup::is_id_open(&ctx, id), "menu must stay open after clicking a radio button");
+
+        // Click action item: runs action AND closes menu.
+        let action = s.action_pos;
+        frame(&mut s, click(action));
+        assert!(s.ran_action, "action item should run");
+        assert!(!egui::Popup::is_id_open(&ctx, id), "menu must close after clicking an action item");
     }
 }

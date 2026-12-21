@@ -202,7 +202,10 @@ impl CircuitApp {
         }
         // The rest of the bar: its menu on a right-click.
         let rest = ui.available_rect_before_wrap();
-        ui.interact(rest, egui::Id::unique("activity-rest"), egui::Sense::click()).context_menu(|ui| self.activity_menu(ui));
+        let rest_resp = ui.interact(rest, egui::Id::unique("activity-rest"), egui::Sense::click());
+        egui::Popup::context_menu(&rest_resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.activity_menu(ui));
         // Something that can come here being dragged: the bar lights up (for a
         // tab), and over it a line shows where it would go.
         if icon_drag.is_some() || tab_drag.is_some() {
@@ -280,15 +283,17 @@ impl CircuitApp {
             if menu_item(ui, t!("Plugins"), None, true).clicked() {
                 self.open_plugins();
             }
-            ui.menu_button(t!("Themes"), |ui| {
-                let themes: Vec<(String, String)> = self.ed.reg.themes.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
-                for (id, name) in themes {
-                    if crate::ui::kit::radio(ui, &theme, self.ed.theme.id == id, name).clicked() {
-                        self.ed.set_theme(&id);
-                        self.ed.theme.apply(ui.ctx());
+            egui::containers::menu::SubMenuButton::new(t!("Themes"))
+                .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                .ui(ui, |ui| {
+                    let themes: Vec<(String, String)> = self.ed.reg.themes.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
+                    for (id, name) in themes {
+                        if crate::ui::kit::radio(ui, &theme, self.ed.theme.id == id, name).clicked() {
+                            self.ed.set_theme(&id);
+                            self.ed.theme.apply(ui.ctx());
+                        }
                     }
-                }
-            });
+                });
             ui.separator();
             if menu_item(ui, t!("Check for Updates…"), None, true).clicked() {
                 self.check_for_updates();
