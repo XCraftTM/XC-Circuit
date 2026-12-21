@@ -117,6 +117,7 @@ impl Panel {
     }
 
     pub fn resources(&self, server: &str) -> Result<Resources> {
+        let server = encode_segment(server);
         let v = self.call("GET", &format!("/api/client/servers/{server}/resources"), None)?;
         let r = &v["resources"];
         Ok(Resources {
@@ -130,30 +131,35 @@ impl Panel {
 
     /// "start", "stop", "restart" or "kill".
     pub fn power(&self, server: &str, action: &str) -> Result<()> {
+        let server = encode_segment(server);
         self.call("POST", &format!("/api/client/servers/{server}/power"), Some(Body::Json(json!({ "action": action }))))?;
         Ok(())
     }
 
     /// Types a line into the server's console.
     pub fn command(&self, server: &str, command: &str) -> Result<()> {
+        let server = encode_segment(server);
         self.call("POST", &format!("/api/client/servers/{server}/command"), Some(Body::Json(json!({ "command": command }))))?;
         Ok(())
     }
 
     /// Writes a file (its path from the server's own folder, such as "/index.js").
     pub fn write_file(&self, server: &str, path: &str, data: &[u8]) -> Result<()> {
+        let server = encode_segment(server);
         self.call("POST", &format!("/api/client/servers/{server}/files/write?file={}", encode(path)), Some(Body::Raw(data.to_vec())))?;
         Ok(())
     }
 
     /// Makes folder `name` in `root` ("/" for the server's own folder).
     pub fn create_dir(&self, server: &str, root: &str, name: &str) -> Result<()> {
+        let server = encode_segment(server);
         self.call("POST", &format!("/api/client/servers/{server}/files/create-directory"), Some(Body::Json(json!({ "root": root, "name": name }))))?;
         Ok(())
     }
 
     /// The console's websocket address and a token for it.
     fn websocket(&self, server: &str) -> Result<(String, String)> {
+        let server = encode_segment(server);
         let v = self.call("GET", &format!("/api/client/servers/{server}/websocket"), None)?;
         let (url, token) = (v["url"].as_str().or(v["data"]["socket"].as_str()), v["token"].as_str().or(v["data"]["token"].as_str()));
         match (url, token) {
@@ -166,6 +172,16 @@ impl Panel {
 enum Body {
     Json(Value),
     Raw(Vec<u8>),
+}
+
+/// Percent-encodes a single URL path segment (including `/`).
+fn encode_segment(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Percent-encodes a query value.
@@ -214,7 +230,7 @@ impl Upload {
         let panel = Panel::new(&h.panel, key);
         log(format!("Connecting to {} …", panel.base));
         // Also checks the key and that it reaches the server.
-        panel.call("GET", &format!("/api/client/servers/{}", h.server), None)?;
+        panel.call("GET", &format!("/api/client/servers/{}", encode_segment(&h.server)), None)?;
         let (_, parts) = h.folder_parts();
         let mut root = "/".to_string();
         for part in parts {
@@ -298,7 +314,7 @@ fn answer(mut stream: TcpStream, state: &str) -> Option<String> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut line = String::new();
-    BufReader::new(&mut stream).read_line(&mut line).ok()?;
+    BufReader::new(Read::take(&mut stream, 8192)).read_line(&mut line).ok()?;
     let target = line.split_whitespace().nth(1).unwrap_or("");
     let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
     let value = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| decode(v));

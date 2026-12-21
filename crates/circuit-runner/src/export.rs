@@ -63,8 +63,9 @@ fn check_target(dir: &Path) -> Result<()> {
 pub fn export(dir: &Path, bundle: &Bundle, opts: &ExportOptions, log: &mut dyn FnMut(String)) -> Result<()> {
     check_target(dir)?;
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    // The name goes into a comment and a text file: one line, no control characters.
-    let one_line: String = opts.name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // The name goes into a comment and a text file: one line, no control
+    // characters or Unicode line terminators (\u{2028}/\u{2029} end JS `//` comments).
+    let one_line = sanitize_one_line(&opts.name);
 
     let index = format!(
         "#!/usr/bin/env node\n// {name}: {MARKER}. Start it with: node index.js\n// The XC Circuit runtime in this file: Copyright (c) 2026 XCraftTM, all rights reserved.\n// You may run and share this bot as exported (XC Circuit licence, section 2).\n\nconst __XC_BUNDLE__ = {bundle};\n\n{runtime}",
@@ -95,8 +96,7 @@ pub fn export(dir: &Path, bundle: &Bundle, opts: &ExportOptions, log: &mut dyn F
 
     let env = dir.join(".env");
     let existing = fs::read_to_string(&env).ok();
-    fs::write(&env, env_file(existing.as_deref(), &opts.token_env, opts.token.as_deref(), &opts.secrets))?;
-    private_file(&env)?;
+    write_private_file(&env, &env_file(existing.as_deref(), &opts.token_env, opts.token.as_deref(), &opts.secrets))?;
     keep_ignored(&dir.join(".gitignore"), &[".env", "node_modules/", "data/"])?;
     fs::write(
         dir.join("README.txt"),
@@ -135,7 +135,7 @@ fn env_file(existing: Option<&str>, token_env: &str, token: Option<&str>, secret
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        text.push_str(&format!("# {}\n{}={}\n", s.label, s.env, s.value.as_deref().map(|v| env_value(&clean(v))).unwrap_or_default()));
+        text.push_str(&format!("# {}\n{}={}\n", sanitize_one_line(&s.label), s.env, s.value.as_deref().map(|v| env_value(&clean(v))).unwrap_or_default()));
     }
     text
 }
@@ -170,15 +170,34 @@ fn keep_ignored(path: &Path, lines: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Only the owner may read a file holding a secret (Linux; on Windows files in
-/// the user's folders are already private to them).
-fn private_file(path: &Path) -> Result<()> {
+/// Strips control characters and Unicode line terminators (`\u{0085}`,
+/// `\u{2028}`, `\u{2029}`) so untrusted names/labels can never break out of
+/// single-line comments in `index.js` or `.env`.
+fn sanitize_one_line(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() || matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect()
+}
+
+/// Writes a file holding secrets so only the owner may read it from the very
+/// first byte (Linux/Unix; on Windows files in user folders are already private).
+fn write_private_file(path: &Path, content: &str) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+        f.write_all(content.as_bytes()).with_context(|| format!("writing {}", path.display()))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).with_context(|| format!("protecting {}", path.display()))?;
     }
-    let _ = path;
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content).with_context(|| format!("writing {}", path.display()))?;
+    }
     Ok(())
 }
 

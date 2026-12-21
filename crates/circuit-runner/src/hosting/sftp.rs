@@ -11,6 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use russh::client;
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg};
 use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
 use tokio::io::AsyncWriteExt;
 
 use super::{Hosting, Remote};
@@ -170,6 +171,10 @@ impl Remote for Sftp {
                 let mut file = session.create(temp.clone()).await.map_err(|e| anyhow!("couldn't write {path}: {e}"))?;
                 file.write_all(data).await?;
                 file.shutdown().await?;
+                // Keep uploaded secrets readable only by the remote owner.
+                if name == ".env" {
+                    let _ = session.set_metadata(temp.clone(), FileAttributes { permissions: Some(0o600), ..Default::default() }).await;
+                }
                 // Most servers don't rename onto a file that is there (SFTP 3):
                 // then the old one goes first.
                 if session.rename(temp.clone(), path.clone()).await.is_err() {

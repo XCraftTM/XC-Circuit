@@ -127,8 +127,11 @@ impl DbHelper {
                     if let Ok(mut e) = keep.lock() {
                         e.push_str(&line);
                         e.push('\n');
-                        let cut = e.len().saturating_sub(2000);
+                        let mut cut = e.len().saturating_sub(2000);
                         if cut > 0 {
+                            while cut < e.len() && !e.is_char_boundary(cut) {
+                                cut += 1;
+                            }
                             e.drain(..cut);
                         }
                     }
@@ -168,6 +171,7 @@ impl DbHelper {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     let _ = self.child.kill();
+                    let _ = self.child.wait();
                     bail!("no answer after {} seconds", TIMEOUT.as_secs());
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -229,6 +233,7 @@ fn run_runtime(cfg: &TestConfig, flag: &str, (env_key, env_value): (&str, String
         }
         if started.elapsed() > TIMEOUT {
             let _ = child.kill();
+            let _ = child.wait();
             bail!("no answer after {} seconds", TIMEOUT.as_secs());
         }
         std::thread::sleep(Duration::from_millis(50));

@@ -33,10 +33,12 @@ const MOST: usize = 240 * 1024;
 /// A message bigger than that goes in parts of this many packed bytes: a
 /// part sealed stays under `MOST` even when nothing of it packs.
 const PART: usize = 120 * 1024;
-/// The most parts one message may have (about 30 MB packed), and how many
-/// messages in parts may be on their way at once.
+/// The most parts one message may have, max total packed size (16 MB), and
+/// how many messages in parts one sender may have on their way at once.
 const MOST_PARTS: usize = 256;
-const ON_THE_WAY: usize = 8;
+const MAX_PART_BYTES: usize = PART + 1024;
+const MAX_MESSAGE_PACKED: usize = 16 * 1024 * 1024;
+const ON_THE_WAY_PER_PEER: usize = 4;
 /// Nothing at all from the relay for this long (it pings every 30 s and
 /// answers ours): the connection is gone, whatever the system says.
 const QUIET: Duration = Duration::from_secs(75);
@@ -106,13 +108,25 @@ fn deflate(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(packed.finish()?)
 }
 
+/// Directional AEAD AAD binding room, sender, and recipient so a relay cannot
+/// reflect a guest's ciphertext as the host or copy one guest's Welcome (with
+/// their ticket) to another guest.
+fn wire_aad(room: &str, sender: &str, target: &str) -> Vec<u8> {
+    format!("xc-live-v1:{room}:{sender}:{target}").into_bytes()
+}
+
 /// A message packed and sealed: one piece, or several parts when it is
 /// too big for one message at the relay. `next` numbers messages in parts.
-fn pack(key: &VaultKey, data: &Value, next: &mut u64) -> Result<Vec<String>> {
-    let packed = deflate(data.to_string().as_bytes())?;
-    let sealed = key.seal(&packed)?;
+fn pack(key: &VaultKey, data: &Value, aad: &[u8], seq: &mut u64, next: &mut u64) -> Result<Vec<String>> {
+    *seq += 1;
+    let envelope = json!({ "xcSeq": *seq, "v": data });
+    let packed = deflate(envelope.to_string().as_bytes())?;
+    let sealed = key.seal_aad(&packed, aad)?;
     if sealed.len() <= MOST {
         return Ok(vec![sealed]);
+    }
+    if packed.len() > MAX_MESSAGE_PACKED {
+        bail!("That is too much for a session (a workspace of many megabytes).");
     }
     let n = packed.len().div_ceil(PART);
     if n > MOST_PARTS {
@@ -125,7 +139,7 @@ fn pack(key: &VaultKey, data: &Value, next: &mut u64) -> Result<Vec<String>> {
         .enumerate()
         .map(|(i, chunk)| {
             let part = json!({ "xcPart": { "id": id, "i": i, "n": n, "d": base64::engine::general_purpose::STANDARD.encode(chunk) } });
-            let sealed = key.seal(&deflate(part.to_string().as_bytes())?)?;
+            let sealed = key.seal_aad(&deflate(part.to_string().as_bytes())?, aad)?;
             if sealed.len() > MOST {
                 bail!("A part of a message came out too big.");
             }
@@ -140,15 +154,30 @@ fn inflate(packed: &[u8]) -> Result<Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
-fn unpack(key: &VaultKey, sealed: &str) -> Result<Value> {
-    let packed = key.open(sealed).map_err(|_| anyhow!("A message couldn't be opened: it isn't from this session."))?;
+fn unpack(key: &VaultKey, sealed: &str, aad: &[u8]) -> Result<Value> {
+    let packed = key.open_aad(sealed, aad).map_err(|_| anyhow!("A message couldn't be opened: it isn't from this session."))?;
     inflate(&packed)
 }
+
+/// Unwraps the replay-protected envelope `{ xcSeq, v }`, rejecting replayed or
+/// out-of-order sequence numbers from the same `(from, channel)` stream.
+fn unwrap_seq(seen: &mut HashMap<(String, bool), u64>, from: &str, targeted: bool, value: Value) -> Option<Value> {
+    let seq = value.get("xcSeq").and_then(Value::as_u64)?;
+    let last = seen.entry((from.to_string(), targeted)).or_insert(0);
+    if seq <= *last {
+        return None;
+    }
+    *last = seq;
+    value.get("v").cloned()
+}
+
+/// Buffered multi-part message: total bytes and received chunks.
+type PendingParts = (usize, Vec<Option<Vec<u8>>>);
 
 /// Messages in parts on their way: by who sent them and their number.
 #[derive(Default)]
 struct Parts {
-    waiting: HashMap<(String, u64), Vec<Option<Vec<u8>>>>,
+    waiting: HashMap<(String, u64), PendingParts>,
 }
 
 impl Parts {
@@ -162,20 +191,38 @@ impl Parts {
             return None;
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(d).ok()?;
-        let key = (from.to_string(), id);
-        if !self.waiting.contains_key(&key) && self.waiting.len() >= ON_THE_WAY {
-            // More at once than anyone sends: the oldest are dropped.
-            self.waiting.clear();
+        if bytes.len() > MAX_PART_BYTES {
+            return None;
         }
-        let pieces = self.waiting.entry(key.clone()).or_insert_with(|| vec![None; n]);
+        let key = (from.to_string(), id);
+        if !self.waiting.contains_key(&key) {
+            // Evict only the oldest in-flight message for THIS sender so one
+            // peer cannot starve other peers' chunked transfers.
+            let mut mine: Vec<u64> = self.waiting.keys().filter(|(s, _)| s == from).map(|(_, id)| *id).collect();
+            if mine.len() >= ON_THE_WAY_PER_PEER {
+                mine.sort_unstable();
+                if let Some(&oldest) = mine.first() {
+                    self.waiting.remove(&(from.to_string(), oldest));
+                }
+            }
+        }
+        let (total_bytes, pieces) = self.waiting.entry(key.clone()).or_insert_with(|| (0, vec![None; n]));
         if pieces.len() != n {
+            *total_bytes = 0;
             *pieces = vec![None; n];
         }
+        let prev_len = pieces[i].as_ref().map_or(0, Vec::len);
+        let next_total = total_bytes.saturating_sub(prev_len).saturating_add(bytes.len());
+        if next_total > MAX_MESSAGE_PACKED {
+            self.waiting.remove(&key);
+            return None;
+        }
+        *total_bytes = next_total;
         pieces[i] = Some(bytes);
         if pieces.iter().any(Option::is_none) {
             return None;
         }
-        let whole: Vec<u8> = self.waiting.remove(&key)?.into_iter().flatten().flatten().collect();
+        let whole: Vec<u8> = self.waiting.remove(&key)?.1.into_iter().flatten().flatten().collect();
         inflate(&whole).ok()
     }
 }
@@ -253,21 +300,24 @@ enum End {
     Over(anyhow::Error),
 }
 
-/// What a connection keeps across connections: the room, and the host's
-/// key to get it back.
+/// What a connection keeps across connections: the room, our relay id, and
+/// the host's key to get the room back.
 struct Room {
     hosting: bool,
     id: Option<String>,
+    me: Option<String>,
     reclaim: Option<String>,
 }
 
 fn run(relay: &str, room: Option<String>, key: &VaultKey, outgoing: &Receiver<Out>, say: &dyn Fn(Event)) -> Result<()> {
-    let mut room = Room { hosting: room.is_none(), id: room, reclaim: None };
+    let mut room = Room { hosting: room.is_none(), id: room, me: None, reclaim: None };
     let mut parts = Parts::default();
+    let mut seen_seq: HashMap<(String, bool), u64> = HashMap::new();
+    let mut send_seq = 0u64;
     let mut next = 0u64;
     let mut away_since: Option<Instant> = None;
     loop {
-        let cut = match serve(relay, &mut room, key, outgoing, say, &mut parts, &mut next, &mut away_since) {
+        let cut = match serve(relay, &mut room, key, outgoing, say, &mut parts, &mut seen_seq, &mut send_seq, &mut next, &mut away_since) {
             End::Done => return Ok(()),
             End::Over(e) => return Err(e),
             End::Cut(e) => e,
@@ -300,7 +350,18 @@ fn run(relay: &str, room: Option<String>, key: &VaultKey, outgoing: &Receiver<Ou
 }
 
 #[allow(clippy::too_many_arguments)]
-fn serve(relay: &str, room: &mut Room, key: &VaultKey, outgoing: &Receiver<Out>, say: &dyn Fn(Event), parts: &mut Parts, next: &mut u64, away_since: &mut Option<Instant>) -> End {
+fn serve(
+    relay: &str,
+    room: &mut Room,
+    key: &VaultKey,
+    outgoing: &Receiver<Out>,
+    say: &dyn Fn(Event),
+    parts: &mut Parts,
+    seen_seq: &mut HashMap<(String, bool), u64>,
+    send_seq: &mut u64,
+    next: &mut u64,
+    away_since: &mut Option<Instant>,
+) -> End {
     let mut socket = match connect_socket(&format!("{relay}/ws")) {
         Ok(s) => s,
         Err(e) => return End::Cut(anyhow!("Couldn't reach the relay at {relay}: {e:#}")),
@@ -317,11 +378,37 @@ fn serve(relay: &str, room: &mut Room, key: &VaultKey, outgoing: &Receiver<Out>,
     let mut asked = false;
     let mut last_ping = Instant::now();
     let mut heard = Instant::now();
+    let mut deferred: Vec<(Option<String>, Value)> = Vec::new();
     loop {
-        // What the window wants sent.
+        // What the window wants sent. Leave/Disconnected is handled immediately
+        // even before `opened`/`joined` arrives; messages wait until the room & id are known.
+        let mut ready = Vec::new();
+        if room.id.is_some() && room.me.is_some() && !deferred.is_empty() {
+            ready.append(&mut deferred);
+        }
         loop {
             match outgoing.try_recv() {
-                Ok(Out::To(to, data)) => match pack(key, &data, next) {
+                Ok(Out::Leave) | Err(TryRecvError::Disconnected) => {
+                    let _ = send(&mut socket, json!({ "t": "leave" }));
+                    let _ = socket.close(None);
+                    return End::Done;
+                }
+                Ok(Out::Kick(id)) => cut!(send(&mut socket, json!({ "t": "kick", "id": id }))),
+                Ok(Out::To(to, data)) => {
+                    if room.id.is_some() && room.me.is_some() {
+                        ready.push((to, data));
+                    } else if deferred.len() < 64 {
+                        deferred.push((to, data));
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        if let (Some(room_id), Some(me)) = (room.id.as_deref(), room.me.as_deref()) {
+            for (to, data) in ready {
+                let target = if room.hosting { to.as_deref().unwrap_or("*") } else { "host" };
+                let aad = wire_aad(room_id, me, target);
+                match pack(key, &data, &aad, send_seq, next) {
                     Ok(sealed) => {
                         for piece in sealed {
                             cut!(send(&mut socket, match &to {
@@ -332,14 +419,7 @@ fn serve(relay: &str, room: &mut Room, key: &VaultKey, outgoing: &Receiver<Out>,
                     }
                     // The session goes on without this one message.
                     Err(e) => say(Event::Trouble { why: format!("{e:#}") }),
-                },
-                Ok(Out::Kick(id)) => cut!(send(&mut socket, json!({ "t": "kick", "id": id }))),
-                Ok(Out::Leave) | Err(TryRecvError::Disconnected) => {
-                    let _ = send(&mut socket, json!({ "t": "leave" }));
-                    let _ = socket.close(None);
-                    return End::Done;
                 }
-                Err(TryRecvError::Empty) => break,
             }
         }
         // A sign of life: proxies cut connections that say nothing.
@@ -384,18 +464,40 @@ fn serve(relay: &str, room: &mut Room, key: &VaultKey, outgoing: &Receiver<Out>,
                     say(Event::Back);
                 }
                 room.reclaim = v["key"].as_str().map(str::to_string).filter(|k| !k.is_empty());
+                room.me = Some("host".into());
                 say(Event::Opened { invite: write_invite(relay, &id, key) });
                 room.id = Some(id);
             }
             // A guest: in the room, or the host is back in it.
-            "joined" | "back" => say(Event::Joined),
+            "joined" => {
+                if let Some(you) = v["you"].as_str().filter(|s| !s.is_empty()) {
+                    room.me = Some(you.to_string());
+                }
+                say(Event::Joined);
+            }
+            "back" => say(Event::Joined),
             "away" => say(Event::HostAway),
             "peer" => say(Event::Peer { id: v["id"].as_str().unwrap_or_default().into(), on: v["on"].as_bool().unwrap_or(false) }),
             "from" => {
                 let from = v["id"].as_str().unwrap_or_default().to_string();
-                // One that can't be opened isn't from this session: let go.
-                if let Some(data) = v["data"].as_str().and_then(|sealed| unpack(key, sealed).ok())
-                    && let Some(data) = parts.take(&from, data)
+                let (Some(room_id), Some(me), Some(sealed)) = (room.id.as_deref(), room.me.as_deref(), v["data"].as_str()) else {
+                    continue;
+                };
+                // Directional AAD verification: host accepts only `<guest>:host`;
+                // guest accepts only `host:<me>` (targeted) or `host:*` (broadcast).
+                let opened = if room.hosting {
+                    unpack(key, sealed, &wire_aad(room_id, &from, "host")).ok().map(|d| (d, true))
+                } else if from == "host" {
+                    unpack(key, sealed, &wire_aad(room_id, "host", me))
+                        .ok()
+                        .map(|d| (d, true))
+                        .or_else(|| unpack(key, sealed, &wire_aad(room_id, "host", "*")).ok().map(|d| (d, false)))
+                } else {
+                    None
+                };
+                if let Some((raw, targeted)) = opened
+                    && let Some(whole) = parts.take(&from, raw)
+                    && let Some(data) = unwrap_seq(seen_seq, &from, targeted, whole)
                 {
                     say(Event::From { id: from, data });
                 }
@@ -421,13 +523,22 @@ mod tests {
         for bad in ["", "https://xcrelay.xcrafttm.dev/room#key", "xc-live:room#key", &invite[..invite.len() - 5], "xc-live:https://relay/room"] {
             assert!(read_invite(bad).is_err(), "{bad}");
         }
-        // Packed and sealed: small, unreadable, and only this session's key opens it.
+        // Packed and sealed: small, unreadable, bound to sender/recipient, and replay-checked.
+        let mut seq = 0;
         let mut next = 0;
+        let aad = wire_aad("0123abcd", "host", "g1");
         let data = json!({ "m": "update", "state": { "nodes": "x".repeat(50_000) } });
-        let sealed = pack(&key, &data, &mut next).unwrap();
+        let sealed = pack(&key, &data, &aad, &mut seq, &mut next).unwrap();
         assert!(sealed.len() == 1 && sealed[0].len() < 2000 && !sealed[0].contains("update"), "{}", sealed[0].len());
-        assert_eq!(unpack(&key, &sealed[0]).unwrap(), data);
-        assert!(unpack(&VaultKey::new().unwrap(), &sealed[0]).is_err());
+        let mut seen = HashMap::new();
+        let opened = unpack(&key, &sealed[0], &aad).unwrap();
+        assert_eq!(unwrap_seq(&mut seen, "host", true, opened.clone()), Some(data.clone()));
+        // Replay is rejected.
+        assert_eq!(unwrap_seq(&mut seen, "host", true, opened), None);
+        // Wrong AAD (another guest or reversed direction) and wrong key fail to open.
+        assert!(unpack(&key, &sealed[0], &wire_aad("0123abcd", "host", "g2")).is_err());
+        assert!(unpack(&key, &sealed[0], &wire_aad("0123abcd", "g1", "host")).is_err());
+        assert!(unpack(&VaultKey::new().unwrap(), &sealed[0], &aad).is_err());
     }
 
     /// A message bigger than the relay passes on goes in parts, each small
@@ -436,14 +547,16 @@ mod tests {
     #[test]
     fn big_messages_go_in_parts() {
         let key = VaultKey::new().unwrap();
+        let mut seq = 0;
         let mut next = 0;
+        let aad = wire_aad("room1", "host", "*");
         // Random letters: nothing to pack, about a megabyte.
         let noise: String = (0..12_000).map(|_| VaultKey::new().unwrap().to_text()).collect();
         let data = json!({ "m": "welcome", "docs": { "main": noise } });
-        let sealed = pack(&key, &data, &mut next).unwrap();
+        let sealed = pack(&key, &data, &aad, &mut seq, &mut next).unwrap();
         assert!(sealed.len() > 2 && sealed.iter().all(|s| s.len() <= MOST), "{} parts", sealed.len());
         let mut parts = Parts::default();
-        let opened: Vec<Value> = sealed.iter().map(|s| unpack(&key, s).unwrap()).collect();
+        let opened: Vec<Value> = sealed.iter().map(|s| unpack(&key, s, &aad).unwrap()).collect();
         let mut order: Vec<usize> = (0..opened.len()).collect();
         order.reverse();
         let (last, rest) = order.split_last().unwrap();
@@ -451,8 +564,9 @@ mod tests {
             assert_eq!(parts.take("a", opened[*i].clone()), None, "not whole yet");
             assert_eq!(parts.take("b", opened[*i].clone()), None);
         }
-        assert_eq!(parts.take("a", opened[*last].clone()), Some(data.clone()));
-        assert_eq!(parts.take("b", opened[*last].clone()), Some(data));
+        let mut seen = HashMap::new();
+        assert_eq!(unwrap_seq(&mut seen, "a", false, parts.take("a", opened[*last].clone()).unwrap()), Some(data.clone()));
+        assert_eq!(unwrap_seq(&mut seen, "b", false, parts.take("b", opened[*last].clone()).unwrap()), Some(data));
         assert!(parts.waiting.is_empty());
         // A whole message passes straight through.
         assert_eq!(parts.take("a", json!({ "m": "hello" })), Some(json!({ "m": "hello" })));

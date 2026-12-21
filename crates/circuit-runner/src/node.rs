@@ -220,7 +220,7 @@ fn npm() -> Command {
 /// - axios: @mithron/deezer-music-metadata (the Deezer music source) asks for
 ///   ^0.27, and every axios 0.x has SSRF and credential-leak advisories. It
 ///   only calls axios.get(url, options) and reads .data, which 1.x does alike.
-pub const NPM_OVERRIDES: [(&str, &str); 1] = [("axios", "^1.21.0")];
+pub const NPM_OVERRIDES: [(&str, &str); 1] = [("axios", "^1.22.0")];
 
 /// The `overrides` of a package.json for [`NPM_OVERRIDES`].
 pub fn npm_overrides() -> serde_json::Value {

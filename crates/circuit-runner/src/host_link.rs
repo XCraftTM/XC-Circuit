@@ -16,6 +16,7 @@ use base64::Engine;
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
 use ring::hkdf;
+use ring::pbkdf2;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 
@@ -43,6 +44,17 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 /// The key the paired devices share. The host never has it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct VaultKey([u8; 32]);
+
+impl Drop for VaultKey {
+    fn drop(&mut self) {
+        // Zeroize key material in memory on drop.
+        for b in &mut self.0 {
+            // SAFETY: `b` is a valid, aligned mutable reference to a `u8`.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// Never printed: not in a log, not in a test's message.
 impl std::fmt::Debug for VaultKey {
@@ -102,12 +114,39 @@ impl VaultKey {
 
     /// Seals `plain` for the vault.
     pub fn seal(&self, plain: &[u8]) -> Result<String> {
-        seal_with(&self.0, plain)
+        seal_with(&self.0, plain, &[])
+    }
+
+    /// Seals `plain` with additional authenticated data (bound to sender/context).
+    pub fn seal_aad(&self, plain: &[u8], aad: &[u8]) -> Result<String> {
+        seal_with(&self.0, plain, aad)
     }
 
     /// Opens what a device with this key sealed.
     pub fn open(&self, sealed: &str) -> Result<Vec<u8>> {
-        open_with(&self.0, sealed).map_err(|_| anyhow!("These secrets were sealed with another key: this device isn't paired with the devices that stored them."))
+        self.open_aad(sealed, &[])
+    }
+
+    /// Opens what a device with this key sealed with matching `aad`.
+    pub fn open_aad(&self, sealed: &str, aad: &[u8]) -> Result<Vec<u8>> {
+        open_with(&self.0, sealed, aad).map_err(|_| anyhow!("These secrets were sealed with another key: this device isn't paired with the devices that stored them."))
+    }
+
+    /// Seals a project's secrets bound to its project id (v2 format), preventing
+    /// a compromised host from swapping encrypted blobs between projects.
+    pub fn seal_project(&self, project: &str, plain: &[u8]) -> Result<String> {
+        let aad = format!("xc-vault-v2:{project}");
+        Ok(format!("v2:{}", seal_with(&self.0, plain, aad.as_bytes())?))
+    }
+
+    /// Opens a project's secrets: verifies v2 project binding, or opens legacy
+    /// unprefixed v1 blobs for backwards compatibility.
+    pub fn open_project(&self, project: &str, sealed: &str) -> Result<Vec<u8>> {
+        if let Some(rest) = sealed.strip_prefix("v2:") {
+            let aad = format!("xc-vault-v2:{project}");
+            return self.open_aad(rest, aad.as_bytes());
+        }
+        self.open(sealed)
     }
 }
 
@@ -116,32 +155,57 @@ fn cipher(key: &[u8; 32]) -> Result<LessSafeKey> {
 }
 
 /// nonce ‖ sealed, as text.
-fn seal_with(key: &[u8; 32], plain: &[u8]) -> Result<String> {
+fn seal_with(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<String> {
     let nonce: [u8; 12] = random()?;
     let mut data = plain.to_vec();
-    cipher(key)?.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut data).map_err(|_| anyhow!("Sealing didn't work."))?;
+    cipher(key)?.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut data).map_err(|_| anyhow!("Sealing didn't work."))?;
     Ok(b64(&[nonce.as_slice(), &data].concat()))
 }
 
-fn open_with(key: &[u8; 32], sealed: &str) -> Result<Vec<u8>> {
+fn open_with(key: &[u8; 32], sealed: &str, aad: &[u8]) -> Result<Vec<u8>> {
     let mut data = un64(sealed)?;
     if data.len() < 12 + 16 {
         bail!("too short");
     }
     let nonce: [u8; 12] = data[..12].try_into().expect("12 bytes");
     let mut body = data.split_off(12);
-    let plain = cipher(key)?.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut body).map_err(|_| anyhow!("wrong key"))?.len();
+    let plain = cipher(key)?.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut body).map_err(|_| anyhow!("wrong key"))?.len();
     body.truncate(plain);
     Ok(body)
 }
 
-/// The key two devices agree on: what X25519 gives them, with the half of
-/// the pairing code only they know mixed in.
-fn agreed(shared: &[u8], secret: &str) -> Result<[u8; 32]> {
+/// Legacy v1 pairing key derivation (kept for unwrapping keys from older apps).
+fn agreed_v1(shared: &[u8], secret: &str) -> Result<[u8; 32]> {
     let tidy: String = secret.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
     let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"xc-circuit pairing v1");
     let mut key = [0u8; 32];
     salt.extract(&[shared, tidy.as_bytes()].concat()).expand(&[b"vault key"], hkdf::HKDF_SHA256).and_then(|okm| okm.fill(&mut key)).map_err(|_| anyhow!("The keys couldn't be worked out."))?;
+    Ok(key)
+}
+
+/// v2 pairing key derivation: stretches the short pairing code with PBKDF2-HMAC-SHA256
+/// bound to both X25519 public keys, then mixes with the X25519 shared secret via HKDF.
+/// Raises offline MITM brute-force cost dramatically while keeping zero new dependencies.
+fn agreed_v2(shared: &[u8], secret: &str, receiver_pub: &[u8], sender_pub: &[u8]) -> Result<[u8; 32]> {
+    let tidy: String = secret.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+    let mut salt_bytes = Vec::with_capacity(24 + receiver_pub.len() + sender_pub.len());
+    salt_bytes.extend_from_slice(b"xc-circuit pairing v2:");
+    salt_bytes.extend_from_slice(receiver_pub);
+    salt_bytes.extend_from_slice(sender_pub);
+    let mut stretched = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(150_000).expect("non-zero"),
+        &salt_bytes,
+        tidy.as_bytes(),
+        &mut stretched,
+    );
+    let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, &salt_bytes);
+    let mut key = [0u8; 32];
+    salt.extract(&[shared, &stretched].concat())
+        .expand(&[b"vault key v2"], hkdf::HKDF_SHA256)
+        .and_then(|okm| okm.fill(&mut key))
+        .map_err(|_| anyhow!("The keys couldn't be worked out."))?;
     Ok(key)
 }
 
@@ -160,27 +224,40 @@ impl Half {
     }
 
     /// The vault key another device wrapped for this one with [`wrap`].
+    /// Accepts both hardened v2 (`v2:…`) and legacy v1 wrapped keys.
     pub fn unwrap(self, wrapped: &str, secret: &str) -> Result<VaultKey> {
-        let data = un64(wrapped)?;
+        let (is_v2, payload) = match wrapped.trim().strip_prefix("v2:") {
+            Some(rest) => (true, rest),
+            None => (false, wrapped),
+        };
+        let data = un64(payload)?;
         if data.len() < 32 {
             bail!("That isn't a wrapped key.");
         }
         let (theirs, sealed) = data.split_at(32);
-        let key = agreement::agree_ephemeral(self.private, &UnparsedPublicKey::new(&agreement::X25519, theirs), |shared| agreed(shared, secret)).map_err(|_| anyhow!("The keys couldn't be worked out."))??;
-        let plain = open_with(&key, &b64(sealed)).map_err(|_| anyhow!("The key didn't open: is the code typed right? Pair again with a new code."))?;
+        let mine_pub = un64(&self.public)?;
+        let key = agreement::agree_ephemeral(self.private, &UnparsedPublicKey::new(&agreement::X25519, theirs), |shared| {
+            if is_v2 { agreed_v2(shared, secret, &mine_pub, theirs) } else { agreed_v1(shared, secret) }
+        })
+        .map_err(|_| anyhow!("The keys couldn't be worked out."))??;
+        let aad = if is_v2 { b"xc-wrap-v2".as_slice() } else { &[] };
+        let plain = open_with(&key, &b64(sealed), aad).map_err(|_| anyhow!("The key didn't open: is the code typed right? Pair again with a new code."))?;
         Ok(VaultKey(plain.try_into().map_err(|_| anyhow!("That isn't a vault key."))?))
     }
 }
 
 /// Wraps the vault key for the device whose half is `their_public`, with
-/// the part of the pairing code that was never sent.
+/// the part of the pairing code that was never sent (hardened v2 format).
 pub fn wrap(key: &VaultKey, their_public: &str, secret: &str) -> Result<String> {
     let mine = EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new()).map_err(|_| anyhow!("The system gave no random numbers."))?;
     let public = mine.compute_public_key().map_err(|_| anyhow!("The key couldn't be made."))?;
     let theirs = un64(their_public)?;
-    let wrap_key = agreement::agree_ephemeral(mine, &UnparsedPublicKey::new(&agreement::X25519, &theirs), |shared| agreed(shared, secret)).map_err(|_| anyhow!("The other device's key isn't one."))??;
-    let sealed = un64(&seal_with(&wrap_key, &key.0)?)?;
-    Ok(b64(&[public.as_ref(), &sealed].concat()))
+    let wrap_key = agreement::agree_ephemeral(mine, &UnparsedPublicKey::new(&agreement::X25519, &theirs), |shared| {
+        agreed_v2(shared, secret, &theirs, public.as_ref())
+    })
+    .map_err(|_| anyhow!("The other device's key isn't one."))??;
+    let sealed = un64(&seal_with(&wrap_key, &key.0, b"xc-wrap-v2")?)?;
+    Ok(format!("v2:{}", b64(&[public.as_ref(), &sealed].concat())))
 }
 
 /// The half of a pairing code that stays between the two devices:

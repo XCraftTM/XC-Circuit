@@ -59,22 +59,71 @@ pub const SECRET_MIN: usize = 8;
 /// cut short (a block's outputs on a wire).
 const KNOWN_BY: usize = 12;
 
-/// Replaces every secret in `text`, or what is shown of one from its start,
-/// with [`HIDDEN`].
-pub fn hide_in(text: &mut String, secrets: &[String]) {
-    for secret in secrets.iter().filter(|s| s.len() >= SECRET_MIN) {
-        let start_len = secret.char_indices().nth(KNOWN_BY).map_or(secret.len(), |(i, _)| i);
-        let mut from = 0;
-        while let Some(at) = text[from..].find(&secret[..start_len]) {
-            let start = from + at;
-            // As far as it goes on like the secret, to the end of a character.
-            let mut end = start + text[start..].bytes().zip(secret.bytes()).take_while(|(a, b)| a == b).count();
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.replace_range(start..end, HIDDEN);
-            from = start + HIDDEN.len();
+fn hide_one(text: &mut String, needle: &str) {
+    if needle.len() < SECRET_MIN {
+        return;
+    }
+    let start_len = needle.char_indices().nth(KNOWN_BY).map_or(needle.len(), |(i, _)| i);
+    let mut from = 0;
+    while let Some(at) = text[from..].find(&needle[..start_len]) {
+        let start = from + at;
+        // As far as it goes on like the secret, to the end of a character.
+        let mut end = start + text[start..].bytes().zip(needle.bytes()).take_while(|(a, b)| a == b).count();
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
+        text.replace_range(start..end, HIDDEN);
+        from = start + HIDDEN.len();
+    }
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Replaces every secret in `text` (plain, JSON-escaped, or URL-encoded), or
+/// what is shown of one from its start, with [`HIDDEN`].
+pub fn hide_in(text: &mut String, secrets: &[String]) {
+    let mut forms: Vec<String> = Vec::new();
+    for secret in secrets.iter().filter(|s| s.len() >= SECRET_MIN) {
+        forms.push(secret.clone());
+        if let Ok(json_str) = serde_json::to_string(secret) {
+            let escaped = &json_str[1..json_str.len() - 1];
+            if escaped != secret {
+                forms.push(escaped.to_string());
+            }
+        }
+        let encoded = percent_encode(secret);
+        if encoded != *secret {
+            let lower = encoded.to_ascii_lowercase();
+            if lower != encoded {
+                forms.push(lower);
+            }
+            forms.push(encoded);
+        }
+    }
+    forms.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    forms.dedup();
+    // Pass 1: exact full matches first (longest first) so an escaped variant
+    // sharing a 12-char prefix never partially clips the raw secret.
+    for form in &forms {
+        if text.contains(form.as_str()) {
+            *text = text.replace(form.as_str(), HIDDEN);
+        }
+    }
+    // Pass 2: truncated (>=12-char) prefixes.
+    for form in &forms {
+        hide_one(text, form);
     }
 }
 
@@ -159,5 +208,11 @@ mod tests {
         let mut plain = BotEvent::Plain(format!("printed {token}"));
         plain.hide(&secrets);
         assert!(matches!(&plain, BotEvent::Plain(t) if t == "printed [hidden secret]"));
+
+        // JSON-escaped and URL-encoded forms are also redacted.
+        let special = "sec\"ret\\pass#1234";
+        let mut escaped = format!("json: sec\\\"ret\\\\pass#1234 and url: {}", percent_encode(special));
+        hide_in(&mut escaped, &[special.to_string()]);
+        assert_eq!(escaped, "json: [hidden secret] and url: [hidden secret]");
     }
 }

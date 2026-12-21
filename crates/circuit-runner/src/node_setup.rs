@@ -231,7 +231,7 @@ fn download_release_file(version: &str, file: &str, dir: &Path, log: &mut dyn Fn
     let mut resp = ureq::get(&url).call().with_context(|| format!("couldn't download {url}"))?;
     let total = resp.body().content_length();
     let mut reader = resp.body_mut().as_reader().take(MAX_DOWNLOAD);
-    let mut bytes = Vec::with_capacity(total.unwrap_or(0) as usize);
+    let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(MAX_DOWNLOAD).min(16 * 1024 * 1024) as usize);
     let mut chunk = vec![0u8; 256 * 1024];
     let mut last_report = 0u64;
     loop {
