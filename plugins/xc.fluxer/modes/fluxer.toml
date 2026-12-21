@@ -157,4 +157,4 @@ prefix = { type = "text", group = "Messages", label = "Text command prefix", def
 
 # npm packages the runtime library needs, installed before Run and listed in exports.
 [dependencies]
-"@fluxerjs/core" = "^3.3.0"
+"@fluxerjs/core" = "^3.5.0"

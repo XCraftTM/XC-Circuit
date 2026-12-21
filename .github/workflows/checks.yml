@@ -156,7 +156,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/db-deps"
           cd "$RUNNER_TEMP/db-deps"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund mysql2@^3.24.6 pg@^8.23.1 mongodb@^7.8.0 @napi-rs/canvas@^1.1.0 ssh2@^1.17.0 better-discord-transcripts@2.0.0 sharp@0.34.5 discord.js@^14.28.0
+          npm install --no-audit --no-fund mysql2@^3.27.0 pg@^8.23.1 mongodb@^7.10.1 @napi-rs/canvas@^1.2.1 ssh2@^1.17.0 better-discord-transcripts@2.0.0 sharp@0.34.5 discord.js@^14.28.1
       - name: Database tests
         env:
           XC_TEST_DEPS: ${{ runner.temp }}/db-deps

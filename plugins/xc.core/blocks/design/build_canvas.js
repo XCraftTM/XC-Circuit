@@ -260,7 +260,7 @@ module.exports = {
     preview: "canvas",
   },
   requires: {
-    dependencies: { "@napi-rs/canvas": "^1.1.0" },
+    dependencies: { "@napi-rs/canvas": "^1.2.1" },
     assets: Object.values(FONT_FILES),
   },
   fields: {

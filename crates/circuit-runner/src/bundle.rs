@@ -18,7 +18,7 @@ pub struct Bundle {
 
 /// npm packages for the kinds of database in Bot › Settings › Databases
 /// (SQLite is built into Node.js).
-pub const DATABASE_DRIVERS: [(&str, &str, &str); 3] = [("mariadb", "mysql2", "^3.24.6"), ("postgres", "pg", "^8.23.1"), ("mongodb", "mongodb", "^7.8.0")];
+pub const DATABASE_DRIVERS: [(&str, &str, &str); 3] = [("mariadb", "mysql2", "^3.27.0"), ("postgres", "pg", "^8.23.1"), ("mongodb", "mongodb", "^7.10.1")];
 
 /// The npm packages the project's databases need.
 pub fn database_dependencies(settings: &Map<String, Value>) -> IndexMap<String, String> {

@@ -217,4 +217,4 @@ prefix = { type = "text", group = "Messages", label = "Text command prefix", def
 
 # npm packages the runtime libraries need, installed before Run and listed in exports.
 [dependencies]
-"discord.js" = "^14.28.0"
+"discord.js" = "^14.28.1"
