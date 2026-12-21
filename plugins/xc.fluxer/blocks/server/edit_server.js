@@ -28,7 +28,8 @@ module.exports = {
     server: { type: "fluxer.server", description: "The changed server." },
   },
   async run({ fields: f, ctx }) {
-    if (!f.server) throw new Error("Connect the server");
+    const server = await ctx.fluxer.server(f.server);
+    if (typeof server.edit !== "function") throw new Error("Connect a valid server");
     const options = {};
     const name = String(f.name ?? "").trim();
     if (name) options.name = name.slice(0, 100);
@@ -36,8 +37,13 @@ module.exports = {
     if (icon) options.icon = icon;
     const banner = await ctx.fluxer.imageData(f.banner);
     if (banner) options.banner = banner;
-    if (f.systemChannel) options.systemChannelId = String(f.systemChannel.id ?? ctx.fluxer.id(f.systemChannel, "channel"));
-    if (!Object.keys(options).length) return { server: f.server };
-    return { server: await f.server.edit(options) };
+    const hasSys = f.systemChannel != null && (typeof f.systemChannel === "object" || String(f.systemChannel).trim() !== "");
+    if (hasSys) {
+      const chId = ctx.fluxer.id(f.systemChannel, "channel");
+      if (!chId) throw new Error("System channel isn't a valid channel or channel id");
+      options.systemChannelId = chId;
+    }
+    if (!Object.keys(options).length) return { server };
+    return { server: await server.edit(options) };
   },
 };

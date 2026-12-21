@@ -19,6 +19,8 @@ module.exports = {
     data: { type: "any", pin: true, description: "A value to send along." },
   },
   run({ fields, ctx }) {
-    ctx.signal.emit(fields.name, fields.data);
+    const name = String(fields.name ?? "").trim();
+    if (!name) throw new Error("Emit Signal needs a signal name");
+    ctx.signal.emit(name, fields.data);
   },
 };

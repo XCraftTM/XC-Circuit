@@ -11,13 +11,21 @@ const ARCHIVE_KINDS = {
 };
 
 function parseTagsInput(raw) {
-  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw)) return raw.slice(0, 20);
   const text = String(raw ?? "").trim();
   if (!text) return [];
-  if (text.startsWith("[")) {
-    const parsed = JSON.parse(text);
-    if (!Array.isArray(parsed)) throw new Error("Tags JSON must be a list");
-    return parsed.slice(0, 20);
+  if (text.startsWith("[") && text.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .slice(0, 20)
+          .map((t) => (typeof t === "string" ? { name: t.trim().slice(0, 50) } : t))
+          .filter((t) => t && typeof t === "object" && String(t.name ?? "").trim());
+      }
+    } catch {
+      // Plain tag names starting with "[" (e.g. "[Bug]") are treated as text below.
+    }
   }
   return text
     .split(/[\r\n,]+/)
@@ -104,30 +112,32 @@ module.exports = {
     count: { type: "number", description: "How many." },
   },
   async run({ fields: f, ctx }) {
+    const asArray = ctx.fluxer.asArray || ((v) => (Array.isArray(v) ? v : v && typeof v.values === "function" ? [...v.values()] : []));
     if (f.action === "activeThreads") {
       const server = await ctx.fluxer.server(f.server);
       if (typeof server.fetchActiveThreads !== "function") throw new Error("Server doesn't support listing active threads");
       const res = await server.fetchActiveThreads();
-      const threads = Array.isArray(res?.threads) ? res.threads : [];
-      return { tags: [], threads, names: threads.map((t) => t.name ?? ""), count: threads.length };
+      const threads = asArray(res?.threads ?? res);
+      return { tags: [], threads, names: threads.map((t) => String(t?.name ?? "")), count: threads.length };
     }
     const channel = await ctx.fluxer.channel(f.channel);
     if (f.action === "archivedThreads") {
       if (!channel.threads || typeof channel.threads.fetchArchived !== "function") throw new Error("This channel has no archived threads");
-      const limit = Math.max(2, Math.min(100, Math.round(Number(f.limit) || 50)));
+      const limit = ctx.fluxer.clampInt ? ctx.fluxer.clampInt(f.limit, 50, 2, 100) : Math.max(2, Math.min(100, Math.floor(Number.isFinite(Number(f.limit)) ? Number(f.limit) : 50)));
       const res = await channel.threads.fetchArchived({ type: f.archiveType === "private" ? "private" : "public", limit });
-      const threads = Array.isArray(res?.threads) ? res.threads : [];
-      return { tags: [], threads, names: threads.map((t) => t.name ?? ""), count: threads.length };
+      const threads = asArray(res?.threads ?? res);
+      return { tags: [], threads, names: threads.map((t) => String(t?.name ?? "")), count: threads.length };
     }
     if (f.action === "setTags") {
       if (typeof channel.setAvailableTags !== "function") throw new Error("Connect a forum or media channel");
       const tagsInput = parseTagsInput(f.tags);
       const reason = String(f.reason ?? "").trim() || undefined;
       const updated = await channel.setAvailableTags(tagsInput, reason);
-      const tags = Array.isArray(updated?.availableTags) ? updated.availableTags : tagsInput;
-      return { tags, threads: [], names: tags.map((t) => t.name ?? ""), count: tags.length };
+      const tags = asArray(updated?.availableTags).length || updated?.availableTags ? asArray(updated?.availableTags) : tagsInput;
+      return { tags, threads: [], names: tags.map((t) => String(t?.name ?? "")), count: tags.length };
     }
-    const tags = Array.isArray(channel.availableTags) ? channel.availableTags : [];
-    return { tags, threads: [], names: tags.map((t) => t.name ?? ""), count: tags.length };
+    if (f.action !== "listTags") throw new Error(`Unknown forum tags action "${f.action}"`);
+    const tags = asArray(channel.availableTags);
+    return { tags, threads: [], names: tags.map((t) => String(t?.name ?? "")), count: tags.length };
   },
 };

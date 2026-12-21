@@ -16,29 +16,46 @@ function span(s) {
     total += Number(m[1]) * unit;
     rest = rest.replace(m[0], "");
   }
-  return total > 0 && rest.trim() === "" ? total : null;
+  return Number.isFinite(total) && total > 0 && rest.trim() === "" ? total : null;
 }
 
-/** "18:30", "9", "6pm", "6:30 pm": [hours, minutes], or null. */
+/** "18:30", "9", "6pm", "6:30 pm": [hours, minutes, seconds], or null. */
 function clock(s) {
   const m = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*(am|pm)?$/.exec(s.trim());
   if (!m || (m[2] === undefined && !m[4])) return null;
   let h = Number(m[1]);
   const min = Number(m[2] || 0);
-  if (m[4] === "pm" && h < 12) h += 12;
-  if (m[4] === "am" && h === 12) h = 0;
-  return h < 24 && min < 60 ? [h, min, Number(m[3] || 0)] : null;
+  const sec = Number(m[3] || 0);
+  if (m[4]) {
+    if (h < 1 || h > 12) return null;
+    if (m[4] === "pm" && h < 12) h += 12;
+    if (m[4] === "am" && h === 12) h = 0;
+  }
+  return h < 24 && min < 60 && sec < 60 ? [h, min, sec] : null;
 }
+
+const validDate = (d) => (d instanceof Date && !Number.isNaN(d.getTime()) ? d : null);
 
 /** A date from what was typed; null when it can't be read. `now` is for tests. */
 function read(input, order = "dmy", now = new Date()) {
-  if (input instanceof Date) return Number.isNaN(input.getTime()) ? null : input;
-  if (typeof input === "number") return new Date(input < 1e11 ? input * 1000 : input);
-  let s = String(input ?? "").trim().toLowerCase();
+  return validDate(readRaw(input, order, now));
+}
+
+function readRaw(input, order, now) {
+  if (input instanceof Date) return validDate(input);
+  if (typeof input === "number") {
+    if (!Number.isFinite(input)) return null;
+    return new Date(Math.abs(input) < 1e11 ? input * 1000 : input);
+  }
+  if (typeof input === "boolean" || input == null) return null;
+  let s = String(input).trim().toLowerCase();
   if (!s) return null;
   const discord = /^<t:(-?\d+)(?::[a-z])?>$/i.exec(s);
   if (discord) return new Date(Number(discord[1]) * 1000);
-  if (/^-?\d{9,13}$/.test(s)) return new Date(s.length > 11 ? Number(s) : Number(s) * 1000);
+  if (/^-?\d{9,13}$/.test(s)) {
+    const n = Number(s);
+    return new Date(Math.abs(n) < 1e11 ? n * 1000 : n);
+  }
   if (s === "now") return new Date(now);
   const inMatch = /^in\s+(.+)$/.exec(s);
   const later = span(inMatch ? inMatch[1] : s);
@@ -56,8 +73,9 @@ function read(input, order = "dmy", now = new Date()) {
     return d;
   }
   // A time alone: today, or tomorrow when it has passed.
-  const t = clock(s);
-  if (t) {
+  if (/^\d{1,2}(?::\d{1,2}){1,2}\s*(?:am|pm)?$|^\d{1,2}\s*(?:am|pm)$/.test(s)) {
+    const t = clock(s);
+    if (!t) return null;
     const d = new Date(now);
     d.setHours(t[0], t[1], t[2], 0);
     if (d < now) d.setDate(d.getDate() + 1);
@@ -65,8 +83,7 @@ function read(input, order = "dmy", now = new Date()) {
   }
   // ISO with its time zone (2026-12-24T18:00:00Z, …+01:00): it says when exactly.
   if (/^\d{4}-\d{2}-\d{2}t\d{2}:\d{2}(:\d{2}(\.\d+)?)?(z|[+-]\d{2}:?\d{2})$/.test(s)) {
-    const iso = new Date(String(input).trim());
-    return Number.isNaN(iso.getTime()) ? null : iso;
+    return validDate(new Date(String(input).trim()));
   }
   // A date, then maybe a time.
   s = s.replace(/t(\d)/, " $1").replace(/\s+at\s+/, " ");
@@ -81,8 +98,7 @@ function read(input, order = "dmy", now = new Date()) {
     y = m[3] ? (m[3].length === 2 ? "20" + m[3] : m[3]) : String(now.getFullYear());
   } else {
     // Anything else JavaScript understands (with a time zone, such as ISO with Z).
-    const any = new Date(String(input).trim());
-    return Number.isNaN(any.getTime()) ? null : any;
+    return validDate(new Date(String(input).trim()));
   }
   const out = new Date(Number(y), Number(mo) - 1, Number(d), time[0], time[1], time[2], 0);
   return out.getMonth() === Number(mo) - 1 && out.getDate() === Number(d) ? out : null;

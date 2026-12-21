@@ -21,6 +21,8 @@ module.exports = {
     data: { type: "any", description: "The value sent with the signal." },
   },
   listen(ctx, emit) {
-    ctx.runtime.onSignal(ctx.fields.name, (data) => emit({ data }));
+    const name = String(ctx.fields.name ?? "").trim();
+    if (!name) throw new Error("On Signal needs a signal name");
+    ctx.runtime.onSignal(name, (data) => emit({ data }));
   },
 };

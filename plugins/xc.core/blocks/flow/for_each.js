@@ -1,3 +1,16 @@
+function asList(v, ctx) {
+  if (typeof ctx?.util?.asList === "function") return ctx.util.asList(v);
+  if (v == null) return [];
+  if (Array.isArray(v)) return v;
+  if (v instanceof Map || (typeof v === "object" && typeof v.values === "function" && typeof v.entries === "function" && typeof v.get === "function")) {
+    return [...v.values()];
+  }
+  if (v instanceof Set) return [...v];
+  if (typeof v === "string") return [v];
+  if (typeof v[Symbol.iterator] === "function") return [...v];
+  return [v];
+}
+
 module.exports = {
   id: "core.for_each",
   kind: "action",
@@ -27,9 +40,11 @@ module.exports = {
     return { outputs: { item: { type: circuit.types.elementOf(connected.list), description: "The current item." } } };
   },
   async run({ fields, ctx }) {
-    for (const [index, item] of (fields.list || []).entries()) {
-      await ctx.next("each", { item, index });
+    const items = asList(fields.list, ctx);
+    for (let index = 0; index < items.length; index++) {
+      if (ctx.abortSignal?.aborted) return;
+      await ctx.next("each", { item: items[index], index });
     }
-    await ctx.next("done");
+    if (!ctx.abortSignal?.aborted) await ctx.next("done");
   },
 };

@@ -22,8 +22,17 @@ module.exports = {
     nickname: { type: "text", default: "", description: "The new nickname (up to 32 characters). Empty removes it." },
   },
   async run({ fields }) {
-    if (!fields.member?.edit) throw new Error("Connect a member");
+    const m = fields.member;
+    const isMember =
+      m &&
+      typeof m === "object" &&
+      typeof m.edit === "function" &&
+      (m.roles !== undefined || m.user !== undefined || m.nick !== undefined || /^_?(Partial)?GuildMember$/.test(m.constructor?.name || "")) &&
+      typeof m.isTextBased !== "function" &&
+      typeof m.fetchRoles !== "function" &&
+      m.author === undefined;
+    if (!isMember) throw new Error("Connect a member");
     const nick = String(fields.nickname ?? "").trim().slice(0, 32);
-    await fields.member.edit({ nick: nick || null });
+    await m.edit({ nick: nick || null });
   },
 };

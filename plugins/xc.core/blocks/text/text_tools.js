@@ -46,9 +46,17 @@ module.exports = {
     return { outputs: { result: { type, label, description: `${label} of the text.` } } };
   },
   run({ fields }) {
-    const t = String(fields.text ?? "");
-    const w = String(fields.with ?? "");
-    const result = {
+    const safeStr = (v) => {
+      if (v == null) return "";
+      try {
+        return String(v);
+      } catch {
+        return "";
+      }
+    };
+    const t = safeStr(fields.text);
+    const w = safeStr(fields.with);
+    const handlers = {
       upper: () => t.toUpperCase(),
       lower: () => t.toLowerCase(),
       trim: () => t.trim(),
@@ -56,13 +64,27 @@ module.exports = {
       contains: () => t.includes(w),
       starts: () => t.startsWith(w),
       ends: () => t.endsWith(w),
-      replace: () => t.split(w).join(String(fields.replacement ?? "")),
+      replace: () => (w === "" ? t : t.split(w).join(safeStr(fields.replacement))),
       split: () => t.split(w || ","),
       words: () => t.split(/\s+/).filter(Boolean),
-      slice: () => t.slice(0, Number(w) || 0),
+      slice: () => {
+        const n = Number(w);
+        return t.slice(0, Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0);
+      },
       number: () => Number(t.replace(/[^\d.-]/g, "")) || 0,
-      regex: () => new RegExp(w).test(t),
-    }[fields.tool]();
-    return { result };
+      regex: () => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(w);
+        const [source, flags] = m ? [m[1], m[2]] : [w, ""];
+        try {
+          return new RegExp(source, flags).test(t);
+        } catch (e) {
+          throw new Error(`Invalid pattern "${w}": ${e.message}`);
+        }
+      },
+    };
+    if (!Object.prototype.hasOwnProperty.call(handlers, fields.tool)) {
+      throw new Error(`Unknown text tool "${fields.tool}"`);
+    }
+    return { result: handlers[fields.tool]() };
   },
 };

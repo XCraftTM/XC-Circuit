@@ -27,17 +27,25 @@ module.exports = {
     newest: { type: "object?", description: "The newest entry." },
   },
   async run({ fields: f, ctx }) {
-    if (!f.server) throw new Error("Connect the server");
-    const userId = f.by ? ctx.fluxer.id(f.by, "user") : undefined;
-    const payload = await f.server.fetchAuditLogs({ limit: Math.min(100, Math.max(1, Math.floor(f.limit || 10))), userId: userId || undefined });
-    const entries = (payload?.entries || []).map((e) => ({
-      id: e.id,
-      action: Number(e.action_type ?? e.actionType ?? 0),
-      userId: String(e.user_id ?? e.userId ?? ""),
-      targetId: String(e.target_id ?? e.targetId ?? ""),
-      reason: String(e.reason ?? ""),
-      changes: e.changes ?? [],
-    }));
+    const server = await ctx.fluxer.server(f.server);
+    if (typeof server.fetchAuditLogs !== "function") throw new Error("Connect a valid server");
+    const hasBy = f.by != null && (typeof f.by === "object" || String(f.by).trim() !== "");
+    const userId = hasBy ? ctx.fluxer.id(f.by, "user") : undefined;
+    if (hasBy && !userId) throw new Error("By isn't a valid user, member or user id");
+    const limit = ctx.fluxer.clampInt ? ctx.fluxer.clampInt(f.limit, 10, 1, 100) : Math.min(100, Math.max(1, Math.floor(Number.isFinite(Number(f.limit)) ? Number(f.limit) : 10)));
+    const payload = await server.fetchAuditLogs({ limit, userId: userId || undefined });
+    const rawEntries = ctx.fluxer.asArray ? ctx.fluxer.asArray(payload?.entries ?? payload) : Array.isArray(payload?.entries) ? payload.entries : [];
+    const entries = rawEntries.filter(Boolean).map((e) => {
+      const action = Number(e.action_type ?? e.actionType ?? 0);
+      return {
+        id: e.id,
+        action: Number.isFinite(action) ? action : 0,
+        userId: String(e.user_id ?? e.userId ?? ""),
+        targetId: String(e.target_id ?? e.targetId ?? ""),
+        reason: String(e.reason ?? ""),
+        changes: e.changes ?? [],
+      };
+    });
     return { entries, newest: entries[0] ?? null };
   },
 };

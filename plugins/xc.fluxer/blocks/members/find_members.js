@@ -28,16 +28,33 @@ module.exports = {
     count: { type: "number", description: "How many matched (in all, not just the ones given)." },
   },
   async run({ fields: f, ctx }) {
-    if (!f.server) throw new Error("Connect the server");
-    const roleId = f.role ? ctx.fluxer.id(f.role, "role") : null;
-    const options = { limit: Math.min(1000, Math.max(1, Math.floor(f.limit || 100))) };
+    const server = await ctx.fluxer.server(f.server);
+    if (!server.members || typeof server.members.search !== "function") {
+      throw new Error("Member search isn't available on this server");
+    }
+    const hasRole = f.role != null && (typeof f.role === "object" || String(f.role).trim() !== "");
+    const roleId = hasRole ? ctx.fluxer.id(f.role, "role") : null;
+    if (hasRole && !roleId) throw new Error("Role isn't a valid role or role id");
+    const limit = ctx.fluxer.clampInt ? ctx.fluxer.clampInt(f.limit, 100, 1, 1000) : Math.min(1000, Math.max(1, Math.floor(Number.isFinite(Number(f.limit)) ? Number(f.limit) : 100)));
+    const options = { limit };
     const name = String(f.name ?? "").trim();
     if (name) options.query = name;
     if (roleId) options.roleIds = [roleId];
     if (f.bots !== "any") options.isBot = f.bots === "bots";
-    const result = await f.server.members.search(options);
-    const hits = result?.members ?? [];
-    const found = hits.map((m) => ({ userId: m.userId, username: m.username, globalName: m.globalName ?? null, nickname: m.nickname ?? null }));
-    return { members: hits.map((m) => m.member).filter(Boolean), found, ids: found.map((m) => String(m.userId)), count: Number(result?.total ?? found.length) };
+    const result = await server.members.search(options);
+    const hits = ctx.fluxer.asArray ? ctx.fluxer.asArray(result?.members) : Array.isArray(result?.members) ? result.members : [];
+    const found = hits.map((m) => ({
+      userId: m?.userId,
+      username: m?.username ?? "",
+      globalName: m?.globalName ?? null,
+      nickname: m?.nickname ?? m?.nick ?? null,
+    }));
+    const total = Number(result?.total);
+    return {
+      members: hits.map((m) => m?.member).filter(Boolean),
+      found,
+      ids: found.map((m) => String(m.userId ?? "")),
+      count: Number.isFinite(total) ? total : found.length,
+    };
   },
 };

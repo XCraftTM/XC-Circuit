@@ -53,31 +53,49 @@ module.exports = {
     },
   },
   async run({ fields, ctx }) {
-    const reason = String(fields.reason ?? "").trim() || undefined;
+    const reason = (typeof fields.reason === "object" ? "" : String(fields.reason ?? "")).trim() || undefined;
     const who = fields.who;
-    const isMember = who && typeof who === "object" && who.roles && who.guild;
-    const server = fields.server ?? (isMember ? who.guild : null);
+    const isPartial = Boolean(who && typeof who === "object" && (who.partial || /^_?PartialGuildMember$/.test(who.constructor?.name || "")));
+    const isMember = Boolean(who && typeof who === "object" && who.roles && (who.guild || who.guildId) && !isPartial);
+    const serverCandidate = fields.server ?? (who && typeof who === "object" ? who.guild ?? who.guildId : null);
     const userId = ctx.fluxer.id(who, "user");
     if (!userId) throw new Error("Connect who, or type their id");
-    if (!server) throw new Error("Connect the server too, when Who is a user or an id");
-    const minutes = Math.max(1, Number(fields.minutes) || 1);
-    const deleteMessageDays = Math.min(7, Math.max(0, Math.round(Number(fields.deleteDays) || 0))) || undefined;
+    if (!serverCandidate) throw new Error("Connect the server too, when Who is a user or an id");
+    const server = await ctx.fluxer.server(serverCandidate);
+    const rawMin = typeof fields.minutes === "object" ? NaN : Number(fields.minutes);
+    const minutes = Number.isFinite(rawMin) && rawMin > 0 ? Math.max(1, rawMin) : 1;
+    const rawDays = fields.deleteDays === "" || fields.deleteDays == null || typeof fields.deleteDays === "object" ? NaN : Number(fields.deleteDays);
+    const deleteMessageDays = Number.isFinite(rawDays) ? Math.min(7, Math.max(0, Math.round(rawDays))) || undefined : undefined;
+    const resolveMember = async () => {
+      if (isMember) return who;
+      if (typeof server.fetchMember !== "function") throw new Error("Connect a valid server");
+      const m = await server.fetchMember(userId);
+      if (!m) throw new Error(`No member found with the id "${userId}" in this server`);
+      return m;
+    };
     switch (fields.action) {
       case "ban":
+        if (typeof server.ban !== "function") throw new Error("Connect a valid server");
         return void (await server.ban(userId, { reason, deleteMessageDays }));
       case "tempban":
+        if (typeof server.ban !== "function") throw new Error("Connect a valid server");
         return void (await server.ban(userId, { reason, deleteMessageDays, banDurationSeconds: Math.round(minutes * 60) }));
       case "unban":
+        if (typeof server.unban !== "function") throw new Error("Connect a valid server");
         return void (await server.unban(userId, reason));
       case "timeout":
       case "untimeout": {
-        const member = isMember ? who : await server.fetchMember(userId);
+        const member = await resolveMember();
+        if (typeof member.timeout !== "function") throw new Error("Can't time out this member");
         return void (await member.timeout(fields.action === "timeout" ? minutes * 60_000 : null, reason));
       }
-      default: {
-        const member = isMember ? who : await server.fetchMember(userId);
-        await member.kick(reason);
+      case "kick": {
+        const member = await resolveMember();
+        if (typeof member.kick !== "function") throw new Error("Can't kick this member");
+        return void (await member.kick(reason));
       }
+      default:
+        throw new Error(`Unknown moderation action "${fields.action}"`);
     }
   },
 };

@@ -34,17 +34,35 @@ module.exports = {
     return { outputs: { result: { type, description: "The result." } } };
   },
   run({ fields: f }) {
-    const flags = f.ignoreCase ? "i" : "";
+    const mode = f.mode || "first";
+    if (!Object.prototype.hasOwnProperty.call(MODES, mode)) {
+      throw new Error(`Unknown regex mode "${mode}"`);
+    }
+    const flags = (f.ignoreCase ? "i" : "") + (mode === "all" || mode === "replace" ? "g" : "");
+    const pat = String(f.pattern ?? "");
     const text = String(f.text ?? "");
-    const re = new RegExp(String(f.pattern), flags);
+    let re;
+    try {
+      re = new RegExp(pat, flags);
+    } catch (e) {
+      throw new Error(`Invalid regex "${pat}": ${e.message}`);
+    }
+    if (mode === "all") {
+      const matches = [...text.matchAll(re)];
+      const first = matches[0] || null;
+      return {
+        result: matches.map((m) => m[0]),
+        groups: first ? first.slice(1).map((g) => g ?? "") : [],
+        matched: Boolean(first),
+      };
+    }
     const first = re.exec(text);
     const groups = first ? first.slice(1).map((g) => g ?? "") : [];
-    const result = {
-      test: () => Boolean(first),
-      first: () => (first ? first[0] : ""),
-      all: () => [...text.matchAll(new RegExp(String(f.pattern), flags + "g"))].map((m) => m[0]),
-      replace: () => text.replace(new RegExp(String(f.pattern), flags + "g"), String(f.replacement ?? "")),
-    }[f.mode]();
-    return { result, groups, matched: Boolean(first) };
+    const matched = Boolean(first);
+    if (mode === "replace") {
+      re.lastIndex = 0;
+      return { result: text.replace(re, String(f.replacement ?? "")), groups, matched };
+    }
+    return { result: mode === "test" ? matched : first ? first[0] : "", groups, matched };
   },
 };

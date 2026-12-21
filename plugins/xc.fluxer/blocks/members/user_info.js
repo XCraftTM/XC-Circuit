@@ -27,16 +27,28 @@ module.exports = {
     mention: { type: "text", description: "<@id>, which pings them in a message." },
   },
   run({ fields }) {
-    const u = fields.user?.user ?? fields.user;
-    if (!u) throw new Error("Connect the user");
+    const raw = fields.user;
+    if (!raw || typeof raw !== "object") throw new Error("Connect the user");
+    const u = raw.user && typeof raw.user === "object" ? raw.user : raw;
+    if (
+      typeof u.isTextBased === "function" ||
+      typeof u.fetchRoles === "function" ||
+      u.author !== undefined ||
+      u.hoist !== undefined ||
+      u.mentionable !== undefined ||
+      u.token !== undefined
+    ) {
+      throw new Error("Connect a user or member");
+    }
+    const id = u.id != null ? String(u.id) : "";
     return {
-      username: u.username ?? "",
-      name: u.globalName || u.username || "",
-      id: u.id,
+      username: String(u.username ?? ""),
+      name: String(u.globalName || u.username || ""),
+      id,
       avatar: u.displayAvatarURL?.() ?? "",
       bot: Boolean(u.bot),
       createdAt: u.createdAt ?? null,
-      mention: `<@${u.id}>`,
+      mention: id ? `<@${id}>` : "",
     };
   },
 };

@@ -347,6 +347,239 @@ const message = (content, extra = {}) => ({
   assert.strictEqual(run("fluxer.mention", { target: channel("c1") }).text, "<#c1>");
   assert.strictEqual(run("fluxer.mention", { target: { id: "r1", guildId: "g1", position: 1 } }).text, "<@&r1>");
   assert.strictEqual(run("fluxer.mention", { target: "123", kind: "role" }).text, "<@&123>");
+  assert.throws(() => run("fluxer.mention", { target: "Room 42, seat 7" }), /valid id/);
+
+  // ---- Regression tests: fluxer.js hardening & P0/P1 block fixes -----------
+  // 1. Exported helpers on module.exports and ctx.fluxer
+  for (const name of ["asArray", "parseEmoji", "clampInt", "sleep"]) {
+    assert.strictEqual(typeof library[name], "function", `module.exports.${name}`);
+    assert.strictEqual(typeof fluxer[name], "function", `ctx.fluxer.${name}`);
+  }
+  assert.deepStrictEqual(library.asArray(new Map([["a", 1], ["b", 2]])), [1, 2]);
+  assert.deepStrictEqual(library.asArray(new Set(["x", "y"])), ["x", "y"]);
+  assert.strictEqual(library.parseEmoji("<a:dance:42>"), "a:dance:42");
+  assert.strictEqual(library.parseEmoji("<:wave:7>"), "wave:7");
+  assert.strictEqual(library.clampInt("abc", 10, 1, 100), 10);
+  assert.strictEqual(library.clampInt("", 10, 1, 100), 10);
+  assert.strictEqual(library.clampInt(0, 10, 0, 7), 0);
+  assert.strictEqual(library.clampInt(500, 10, 1, 100), 100);
+  {
+    const ac = new AbortController();
+    const p = library.sleep(5000, ac.signal);
+    ac.abort(new Error("stop"));
+    await assert.rejects(p, /stop/);
+  }
+
+  // 2. parseCommand Unicode safety (Turkish İ lowercases to 2 UTF-16 code units)
+  assert.deepStrictEqual(lib.parseCommand("!\u0130nfo arg1 arg2", "!"), {
+    command: "\u0130nfo".toLowerCase(),
+    args: ["arg1", "arg2"],
+    rest: "arg1 arg2",
+  });
+
+  // 3. embed() Discord parity: color 0, range check, anchored URLs, trimming, field slicing
+  {
+    const black = lib.embed({ color: 0, title: "Black", description: "   ", fields: [{ name: "   ", value: "v".repeat(1200) }, { name: "n".repeat(300), value: "  " }] });
+    assert.strictEqual(black.color, 0);
+    assert.strictEqual(black.description, null);
+    assert.strictEqual(black.fields[0].name, "\u200b");
+    assert.strictEqual(black.fields[0].value.length, 1024);
+    assert.strictEqual(black.fields[1].name.length, 256);
+    assert.strictEqual(black.fields[1].value, "\u200b");
+    assert.throws(() => lib.embed({ color: -1 }), /valid color/);
+    assert.throws(() => lib.embed({ color: 0x1000000 }), /valid color/);
+    assert.throws(() => lib.embed({ title: "T", image: "https://example.com bad" }), /Embed Image URL/);
+    assert.throws(() => lib.embed({ title: "T", url: "attachment://a.png" }), /Embed Title link/);
+  }
+
+  // 4. explainError handles both status and statusCode 403
+  assert.match(lib.explainError({ status: 403 }, all["fluxer.bulk_delete"], {}), /Manage Messages/);
+  assert.match(lib.explainError({ statusCode: 403 }, all["fluxer.bulk_delete"], {}), /Manage Messages/);
+
+  // 5. imageData guards: SSRF, non-image content-type, >10 MB cap, valid image
+  await assert.rejects(lib.imageData("http://127.0.0.1/secret.png"), /private network/);
+  await assert.rejects(lib.imageData("http://localhost/secret.png"), /private network/);
+  await assert.rejects(
+    lib.imageData("https://example.com/err.html", {
+      fetch: async () => ({ ok: true, status: 200, headers: new Headers({ "content-type": "text/html" }), arrayBuffer: async () => Buffer.from("<html>") }),
+    }),
+    /didn't return an image/,
+  );
+  await assert.rejects(
+    lib.imageData("https://example.com/big.png", {
+      maxBytes: 16,
+      fetch: async () => ({ ok: true, status: 200, headers: new Headers({ "content-type": "image/png", "content-length": "100" }), arrayBuffer: async () => Buffer.alloc(100) }),
+    }),
+    /too large/,
+  );
+  {
+    const uri = await lib.imageData("https://example.com/ok.png", {
+      fetch: async () => ({ ok: true, status: 200, headers: new Headers({ "content-type": "image/png; charset=binary" }), arrayBuffer: async () => Buffer.from([1, 2, 3]) }),
+    });
+    assert.strictEqual(uri, "data:image/png;base64,AQID");
+  }
+
+  // 6. start() races ready against error, close and timeout, cleaning up listeners
+  {
+    const cErr = new EventEmitter();
+    cErr.login = async () => setTimeout(() => cErr.emit("error", new Error("ws fail")), 10);
+    await assert.rejects(library.start({ secret: () => "tok", log: { success() {} } }, { client: cErr }), /ws fail/);
+    assert.strictEqual(cErr.listenerCount("ready") + cErr.listenerCount("error") + cErr.listenerCount("close"), 0);
+
+    const cClose = new EventEmitter();
+    cClose.login = async () => setTimeout(() => cClose.emit("close", 4004), 10);
+    await assert.rejects(library.start({ secret: () => "tok", log: { success() {} } }, { client: cClose }), /closed the connection.*4004/);
+    assert.strictEqual(cClose.listenerCount("ready") + cClose.listenerCount("close"), 0);
+
+    const cTimeout = new EventEmitter();
+    cTimeout.login = async () => {};
+    await assert.rejects(library.start({ secret: () => "tok", log: { success() {} } }, { client: cTimeout }, { startupTimeoutMs: 30 }), /Timed out/);
+    assert.strictEqual(cTimeout.listenerCount("ready") + cTimeout.listenerCount("error"), 0);
+  }
+
+  // 7. Strict null-checked resolvers: channel(), user(), member(), server()
+  {
+    const nullClient = new EventEmitter();
+    nullClient.channels = { resolve: async () => null };
+    nullClient.users = { resolve: async () => null };
+    nullClient.guilds = new Map();
+    nullClient.guilds.resolve = async () => null;
+    const strictApi = lib.makeApi(nullClient, () => "!");
+    await assert.rejects(strictApi.channel(user("1")), /not a user/);
+    await assert.rejects(strictApi.channel(message("hi")), /not a message/);
+    await assert.rejects(strictApi.channel(server), /not a server/);
+    await assert.rejects(strictApi.channel({ id: "r1", color: 0, position: 1, hoist: false, edit: async () => {} }), /not a role/);
+    await assert.rejects(strictApi.channel(member("2")), /not a member/);
+    await assert.rejects(strictApi.channel({ id: "w1", token: "tok", send: async () => {} }), /not a webhook/);
+    await assert.rejects(strictApi.channel("999"), /No channel found/);
+    await assert.rejects(strictApi.user("999"), /No user found/);
+    await assert.rejects(strictApi.server("999"), /No server found/);
+    await assert.rejects(strictApi.member("999", { fetchMember: async () => null }), /No member found/);
+    await assert.rejects(strictApi.member("999", {}), /valid server/);
+    const hydrated = await strictApi.member({ id: "5", partial: true, fetch: async () => member("5") });
+    assert.strictEqual(hydrated.id, "5");
+  }
+
+  // 8. Events: case-insensitive on_message, channelTypes/channelIds, async resolveChannel, multi-char prefix, partial bot edit, animated reaction
+  {
+    const ci = listen("fluxer.on_message", { contains: "HELLO" });
+    client.emit("messageCreate", message("hello WORLD"));
+    assert.strictEqual(ci.length, 1, "on_message contains is case-insensitive");
+
+    const uncached = listen("fluxer.on_message", { contains: "uncached" });
+    client.emit("messageCreate", {
+      id: "mu1",
+      content: "uncached msg",
+      author: user("7"),
+      member: null,
+      channel: null,
+      guild: null,
+      channelId: "900",
+      guildId: "g1",
+      resolveChannel: async () => channel("900"),
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(uncached.length, 1);
+    assert.strictEqual(uncached[0].channel?.id, "900");
+    assert.strictEqual(uncached[0].server, server);
+
+    const forumParent = { id: "f1", type: 15, name: "help-forum" };
+    const threadInForum = { id: "th1", type: 11, parentId: "f1", parent: forumParent, isTextBased: () => true };
+    const textChan = { id: "c1", type: 0, isTextBased: () => true };
+    const dmChan = { id: "dm1", type: 1, isTextBased: () => true };
+    const onlyForumAndDm = listen("fluxer.on_message", { channelTypes: ["forum", "dm"] });
+    client.emit("messageCreate", message("in text", { channel: textChan, channelId: "c1" }));
+    client.emit("messageCreate", message("in dm", { channel: dmChan, channelId: "dm1", guild: null, guildId: null }));
+    client.emit("messageCreate", message("in forum thread", { channel: threadInForum, channelId: "th1" }));
+    assert.deepStrictEqual(onlyForumAndDm.map((m) => m.content), ["in dm", "in forum thread"], "channelTypes filter");
+
+    const onlyIds = listen("fluxer.on_message", { channelIds: "<#c1>, c2\nc3" });
+    client.emit("messageCreate", message("hit 1", { channel: textChan, channelId: "c1" }));
+    client.emit("messageCreate", message("miss", { channel: dmChan, channelId: "dm1", guild: null, guildId: null }));
+    client.emit("messageCreate", message("hit 2", { channel: { id: "c3", type: 0, isTextBased: () => true }, channelId: "c3" }));
+    assert.deepStrictEqual(onlyIds.map((m) => m.content), ["hit 1", "hit 2"], "channelIds filter");
+
+    const multiPrefixApi = lib.makeApi(client, () => ">>");
+    const multiCmds = [];
+    all["fluxer.on_text_command"].listen({ fields: { ...defaults("fluxer.on_text_command"), command: ">>ping" }, fluxer: multiPrefixApi }, (o) => multiCmds.push(o));
+    client.emit("messageCreate", message(">>ping now"));
+    assert.strictEqual(multiCmds.length, 1, "strips configured multi-char prefix");
+
+    const partialEdits = listen("fluxer.on_message_change", { when: "edit", ignoreBots: true });
+    client.emit(
+      "messageUpdate",
+      { id: "mp1", content: "old", author: null },
+      { id: "mp1", partial: true, author: null, fetch: async () => ({ id: "mp1", partial: false, content: "new", author: user("9", { bot: true }), channelId: "c1", guildId: "g1" }) },
+    );
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(partialEdits.length, 0, "re-checks ignoreBots after partial fetch");
+
+    const animReact = listen("fluxer.on_reaction", { emoji: "<a:party:99>" });
+    client.emit("messageReactionAdd", { emoji: { name: "party", id: "99", animated: true }, userId: "3", messageId: "m1", channelId: "c1", message: { id: "m1", guildId: "g1" }, user: user("3") });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(animReact.length, 1);
+    assert.strictEqual(animReact[0].serverId, "g1");
+    assert.strictEqual(animReact[0].server, server);
+  }
+
+  // 9. send_message file hardening, build_embed author/footer-only, message_action emoji & unknown action, set_nickname, change_role reason, moderate, find_server flows, bot_info REST catch
+  {
+    const u8 = new Uint8Array([1, 2, 3, 4]);
+    const sentU8 = await run("fluxer.send_message", { mode: "send", text: "", channel: "900", files: [u8, { attachment: u8, name: "a.bin" }, "https://cdn.example/%E0%A4%A.png"] });
+    assert.ok(Buffer.isBuffer(sentU8.message.payload.files[0].data));
+    assert.strictEqual(sentU8.message.payload.files[1].name, "a.bin");
+    assert.strictEqual(sentU8.message.payload.files[2].name, "%E0%A4%A.png");
+    await assert.rejects(run("fluxer.send_message", { mode: "send", text: "", channel: "900", files: [user("1")] }), /Files expects a file/);
+    await assert.rejects(run("fluxer.send_message", { mode: "send", text: "", channel: "900", files: ["/etc/passwd"] }), /Files expects a file/);
+    await assert.rejects(run("fluxer.send_message", { mode: "send", text: "   ", channel: "900", files: [] }), /received no files/);
+    await assert.rejects(run("fluxer.send_message", { mode: "send", text: "hi", channel: { id: "cat1", type: 4 } }), /can't be sent/);
+
+    const authorOnly = run("fluxer.build_embed", { embed: { author: { name: "Bot" } } }).embed;
+    assert.strictEqual(authorOnly.author.name, "Bot");
+    const footerOnly = run("fluxer.build_embed", { embed: { footer: { text: "Foot" } } }).embed;
+    assert.strictEqual(footerOnly.footer.text, "Foot");
+
+    calls.length = 0;
+    await run("fluxer.message_action", { message: message("x"), action: "react", emoji: "<a:dance:42>" });
+    await run("fluxer.message_action", { message: message("x"), action: "unreact", emoji: "<:wave:7>" });
+    assert.deepStrictEqual(calls, [["react", "a:dance:42"], ["unreact", "wave:7"]]);
+    await assert.rejects(run("fluxer.message_action", { message: message("x"), action: "bogus" }), /Unknown message action/);
+
+    await assert.rejects(run("fluxer.set_nickname", { member: channel("c1"), nickname: "x" }), /Connect a member/);
+    await assert.rejects(run("fluxer.set_nickname", { member: { id: "r1", color: 0, position: 1, edit: async () => {} }, nickname: "x" }), /Connect a member/);
+
+    const reasonCalls = [];
+    const mReason = {
+      id: "8",
+      roles: { has: () => false, add: async (r, why) => reasonCalls.push(["add", r, why]), remove: async (r, why) => reasonCalls.push(["remove", r, why]) },
+    };
+    await run("fluxer.change_role", { member: mReason, action: "add", role: "11", reason: "promoted" });
+    assert.deepStrictEqual(reasonCalls, [["add", "11", "promoted"]]);
+
+    await assert.rejects(run("fluxer.moderate", { action: "bogus", who: member("2") }), /Unknown moderation action/);
+
+    const cacheMember = { id: "9", user: user("9"), guild: server, roles: { cache: new Map([["r1", {}], ["r2", {}]]) } };
+    assert.deepStrictEqual(run("fluxer.member_info", { member: cacheMember }).roles, ["r1", "r2"]);
+    assert.strictEqual(run("fluxer.server_info", { server: { id: "g2", name: "Approx", approximateMemberCount: 77 } }).members, 77);
+
+    // find_server pick: "server" and missing flow compatibility
+    assert.strictEqual(all["fluxer.find_server"].fields.server.pick, "server");
+    const fsFlows = [];
+    await all["fluxer.find_server"].run({
+      fields: { server: "missing" },
+      ctx: { fluxer, wired: (f) => f === "missing", next: async (f, o) => fsFlows.push([f, o]) },
+    });
+    assert.deepStrictEqual([fsFlows[0][0], fsFlows[0][1].found], ["missing", false]);
+
+    // bot_info REST ping error falls back to 0 instead of throwing
+    const wsOrig = client.ws;
+    const restOrig = client.rest;
+    client.ws = undefined;
+    client.rest = { get: async () => { throw new Error("network down"); } };
+    assert.strictEqual((await run("fluxer.bot_info", {})).ping, 0);
+    client.ws = wsOrig;
+    client.rest = restOrig;
+  }
 
   // Events give their Discord/Fluxer objects (interaction, user, member,
   // channel, message, server …) first, plain values (texts, ids, lists) after.

@@ -67,6 +67,9 @@ module.exports = {
     return { set: { database: { choices: databases(project) } } };
   },
   async run({ fields, ctx }) {
+    const raw = fields.sql;
+    const text = typeof raw === "string" ? raw : raw && Array.isArray(raw.strings) ? raw.strings.join("") : "";
+    if (!text.trim()) throw new Error("SQL Query needs an SQL statement");
     const r = await ctx.db(which(fields)).query(fields.sql);
     return { rows: r.rows, first: r.rows[0], count: r.rows.length || r.affected, id: r.id };
   },

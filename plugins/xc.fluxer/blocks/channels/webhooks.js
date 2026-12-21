@@ -35,22 +35,27 @@ module.exports = {
     webhooks: { type: "list<fluxer.webhook>", description: "For lists: the webhooks." },
   },
   async run({ fields: f, ctx }) {
+    const asArray = ctx.fluxer.asArray || ((v) => (Array.isArray(v) ? v : v && typeof v.values === "function" ? [...v.values()] : []));
     if (f.action === "delete") {
-      if (!f.webhook) throw new Error("Connect the webhook");
+      if (!f.webhook || typeof f.webhook.delete !== "function") throw new Error("Connect the webhook");
       await f.webhook.delete();
       return { webhook: null, key: "", webhooks: [] };
     }
     if (f.action === "list") {
       if (f.where === "server") {
         const server = await ctx.fluxer.server(f.server ?? f.channel);
-        return { webhook: null, key: "", webhooks: await server.fetchWebhooks() };
+        if (typeof server.fetchWebhooks !== "function") throw new Error("Connect a valid server");
+        return { webhook: null, key: "", webhooks: asArray(await server.fetchWebhooks()) };
       }
       const channel = await ctx.fluxer.channel(f.channel);
-      return { webhook: null, key: "", webhooks: await channel.fetchWebhooks() };
+      if (typeof channel.fetchWebhooks !== "function") throw new Error("This channel can't have webhooks");
+      return { webhook: null, key: "", webhooks: asArray(await channel.fetchWebhooks()) };
     }
+    if (f.action !== "create") throw new Error(`Unknown webhook action "${f.action}"`);
     const channel = await ctx.fluxer.channel(f.channel);
+    if (typeof channel.createWebhook !== "function") throw new Error("Webhooks can only be created in text channels");
     const name = String(f.name ?? "").trim() || "Webhook";
     const webhook = await channel.createWebhook({ name: name.slice(0, 80), avatar: (await ctx.fluxer.imageData(f.avatar)) ?? null });
-    return { webhook, key: webhook.token ? `${webhook.id}/${webhook.token}` : "", webhooks: [] };
+    return { webhook, key: webhook?.token ? `${webhook.id}/${webhook.token}` : "", webhooks: [] };
   },
 };

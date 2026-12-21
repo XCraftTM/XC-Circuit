@@ -35,11 +35,13 @@ module.exports = {
     names: { type: "list<text>", description: "Their names." },
     count: { type: "number", description: "How many." },
   },
-  async run({ fields: f }) {
-    if (!f.server) throw new Error("Connect the server");
-    let channels = [...(await f.server.fetchChannels())];
-    if (f.kind !== "all") channels = channels.filter((c) => Number(c.type) === Number(f.kind));
-    channels.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
-    return { channels, names: channels.map((c) => c.name ?? ""), count: channels.length };
+  async run({ fields: f, ctx }) {
+    const server = await ctx.fluxer.server(f.server);
+    if (typeof server.fetchChannels !== "function") throw new Error("Connect a valid server");
+    const fetched = await server.fetchChannels();
+    let channels = ctx.fluxer.asArray ? ctx.fluxer.asArray(fetched) : [...(fetched?.values?.() ?? fetched ?? [])];
+    if (f.kind !== "all") channels = channels.filter((c) => Number(c?.type) === Number(f.kind));
+    channels = [...channels].sort((a, b) => (a?.position ?? 0) - (b?.position ?? 0));
+    return { channels, names: channels.map((c) => c?.name ?? ""), count: channels.length };
   },
 };

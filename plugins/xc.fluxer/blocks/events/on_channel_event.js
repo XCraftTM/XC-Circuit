@@ -27,7 +27,16 @@ module.exports = {
   },
   listen(ctx, emit) {
     const client = ctx.fluxer.client;
-    const out = (channel, before = null) => emit({ channel, before, name: channel?.name ?? "", server: channel?.guild ?? client.guilds?.get?.(channel?.guildId) ?? null });
+    const out = (channel, before = null) => {
+      if (!channel) return;
+      const gid = channel?.guildId ?? channel?.guild_id ?? before?.guildId;
+      emit({
+        channel,
+        before,
+        name: String(channel?.name ?? ""),
+        server: channel?.guild ?? before?.guild ?? (gid != null ? (client.guilds?.get?.(String(gid)) ?? null) : null),
+      });
+    };
     if (ctx.fields.when === "update") client.on("channelUpdate", (before, channel) => out(channel, before));
     else client.on(ctx.fields.when === "delete" ? "channelDelete" : "channelCreate", (channel) => out(channel));
   },

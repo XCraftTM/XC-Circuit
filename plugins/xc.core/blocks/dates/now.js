@@ -18,21 +18,46 @@ const UNIT_MS = { ms: 1, s: 1000, sec: 1000, second: 1000, seconds: 1000, m: 600
 
 /** "1d 2h", "-30m", "90s", "+1 week"; a plain number counts as minutes. Empty: 0. */
 function amount(text) {
-  const s = String(text ?? "").trim().toLowerCase();
+  if (text == null || text === "") return 0;
+  if (typeof text === "boolean") throw new Error(`"${text}" isn't an amount of time such as 1d 2h or -30m`);
+  const s = String(text).trim().toLowerCase();
   if (!s) return 0;
   const sign = s.startsWith("-") ? -1 : 1;
   const body = s.replace(/^[+-]\s*/, "");
-  if (/^\d+(\.\d+)?$/.test(body)) return sign * Number(body) * 60000;
+  if (!body) throw new Error(`"${text}" isn't an amount of time such as 1d 2h or -30m`);
+  if (/^\d+(\.\d+)?$/.test(body)) {
+    const ms = sign * Number(body) * 60000;
+    if (!Number.isFinite(ms)) throw new Error(`"${text}" is too large for an amount of time`);
+    return ms;
+  }
   let total = 0;
+  let pos = 0;
   let found = false;
   for (const m of body.matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/g)) {
+    if (body.slice(pos, m.index).trim() !== "") {
+      throw new Error(`"${text}" isn't an amount of time such as 1d 2h or -30m`);
+    }
     const unit = UNIT_MS[m[2]];
     if (!unit) throw new Error(`Unknown time unit "${m[2]}" in Add (use s, m, h, d or w)`);
     total += Number(m[1]) * unit;
+    pos = m.index + m[0].length;
     found = true;
   }
-  if (!found) throw new Error(`"${text}" isn't an amount of time such as 1d 2h or -30m`);
-  return sign * total;
+  if (!found || body.slice(pos).trim() !== "") {
+    throw new Error(`"${text}" isn't an amount of time such as 1d 2h or -30m`);
+  }
+  const ms = sign * total;
+  if (!Number.isFinite(ms)) throw new Error(`"${text}" is too large for an amount of time`);
+  return ms;
+}
+
+function intlError(e, timeZone, language) {
+  if (e instanceof RangeError) {
+    if (timeZone && /time\s*zone/i.test(e.message)) return new Error(`Unknown time zone "${timeZone}" (use one such as Europe/Berlin or UTC)`);
+    if (language) return new Error(`Invalid language "${language}" (use one such as en or de)`);
+    return new Error(`Could not format date: ${e.message}`);
+  }
+  return e;
 }
 
 /** The parts of a date as seen in a time zone (empty: the bot's own). */
@@ -94,25 +119,48 @@ module.exports = {
     unix: { type: "number", description: "Unix seconds (for <t:…> timestamps and other services)." },
   },
   run({ fields: f }) {
-    const start = f.date == null || f.date === "" ? Date.now() : new Date(f.date).getTime();
-    if (Number.isNaN(start)) throw new Error(`"${f.date}" isn't a date`);
-    const d = new Date(start + amount(f.add) + (Number(f.addMinutes) || 0) * 60000);
+    let start;
+    if (f.date == null || f.date === "") {
+      start = Date.now();
+    } else if (f.date instanceof Date) {
+      start = f.date.getTime();
+    } else if (typeof f.date === "number") {
+      start = Number.isFinite(f.date) ? f.date : NaN;
+    } else if (typeof f.date === "bigint") {
+      start = Number(f.date);
+    } else if (typeof f.date === "boolean") {
+      start = NaN;
+    } else if (typeof f.date === "string" && /^-?\d+(?:\.\d+)?$/.test(f.date.trim())) {
+      start = Number(f.date.trim());
+    } else {
+      start = new Date(f.date).getTime();
+    }
+    if (!Number.isFinite(start)) throw new Error(`"${f.date}" isn't a date`);
+    const rawAddMin = f.addMinutes == null || f.addMinutes === "" ? 0 : Number(f.addMinutes);
+    if (!Number.isFinite(rawAddMin)) throw new Error(`Add minutes must be a finite number, not "${f.addMinutes}"`);
+    const d = new Date(start + amount(f.add) + rawAddMin * 60000);
+    if (Number.isNaN(d.getTime())) throw new Error("That date is outside the range JavaScript can handle");
     const unix = Math.floor(d.getTime() / 1000);
     const tz = String(f.timeZone || "").trim() || undefined;
     const lang = String(f.language || "").trim() || undefined;
     const local = (o) => d.toLocaleString(lang, { ...o, ...(tz ? { timeZone: tz } : {}) });
     const format = f.format || "datetime";
-    const text = format.startsWith("discord_")
-      ? `<t:${unix}:${format.slice(8)}>`
-      : {
-          date: () => local({ year: "numeric", month: "2-digit", day: "2-digit" }),
-          iso: () => d.toISOString(),
-          time: () => local({ hour: "2-digit", minute: "2-digit" }),
-          datetime: () => local({ year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
-          custom: () => pattern(d, f.pattern, tz, lang),
-          relative: () => `<t:${unix}:R>`,
-          unix: () => String(unix),
-        }[format]?.() ?? d.toISOString();
+    let text;
+    try {
+      text = format.startsWith("discord_")
+        ? `<t:${unix}:${format.slice(8)}>`
+        : {
+            date: () => local({ year: "numeric", month: "2-digit", day: "2-digit" }),
+            iso: () => d.toISOString(),
+            time: () => local({ hour: "2-digit", minute: "2-digit" }),
+            datetime: () => local({ year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+            custom: () => pattern(d, f.pattern, tz, lang),
+            relative: () => `<t:${unix}:R>`,
+            unix: () => String(unix),
+          }[format]?.() ?? d.toISOString();
+    } catch (e) {
+      throw intlError(e, tz, lang);
+    }
     return { date: d, text, unix };
   },
 };

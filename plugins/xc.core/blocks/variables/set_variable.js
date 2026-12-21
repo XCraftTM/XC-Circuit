@@ -23,6 +23,12 @@ module.exports = {
     value: { type: "any", pin: true, description: "The value to remember." },
   },
   run({ fields, ctx }) {
-    ctx.vars[fields.scope].set(fields.name, fields.value);
+    const scope = fields.scope || "run";
+    if (!Object.prototype.hasOwnProperty.call(SCOPES, scope) || !ctx.vars?.[scope]) {
+      throw new Error(`Unknown variable scope "${scope}"`);
+    }
+    const name = fields.name == null ? "" : String(fields.name).trim();
+    if (!name) throw new Error("Set Variable needs a variable name");
+    ctx.vars[scope].set(name, fields.value);
   },
 };

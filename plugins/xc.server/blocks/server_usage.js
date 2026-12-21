@@ -15,17 +15,22 @@ function givenAllowed(ctx) {
 /** The SSH login: the one of Bot › Settings › Server tools, or the one the block gives. */
 function sshLogin(ctx, fields, given) {
   const text = (v) => (v === undefined || v === null ? "" : String(v));
+  const checkPort = (raw) => {
+    const port = raw == null || raw === "" ? 22 : Number(raw);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid SSH port "${raw}" (must be 1 to 65535)`);
+    return port;
+  };
   if (given) {
     givenAllowed(ctx);
     const host = text(fields.host).trim();
     if (!host) throw new Error("The block gives no SSH host.");
-    return { host, port: Number(fields.port) || 22, user: text(fields.user).trim(), password: text(fields.password) || undefined, key: text(fields.key) || undefined };
+    return { host, port: checkPort(fields.port), user: text(fields.user).trim(), password: text(fields.password) || undefined, key: text(fields.key) || undefined };
   }
   const host = text(ctx.runtime.setting("sshHost")).trim();
   if (!host) throw new Error("No SSH server yet: Bot › Settings › Server tools › SSH");
   return {
     host,
-    port: Number(ctx.runtime.setting("sshPort")) || 22,
+    port: checkPort(ctx.runtime.setting("sshPort")),
     user: text(ctx.runtime.setting("sshUser")).trim(),
     password: ctx.runtime.secret("sshPassword") || undefined,
     key: ctx.runtime.secret("sshKey") || undefined,
@@ -39,6 +44,7 @@ function sshLogin(ctx, fields, given) {
  */
 async function sshRun(ctx, login, cmd, timeoutMs) {
   const { Client } = ctx.require("ssh2");
+  const { StringDecoder } = require("string_decoder");
   const { host, port, key, password } = login;
   const known = ctx.store.ns("xc.server");
   const remembered = await known.get(`hostkey:${host}:${port}`);
@@ -47,26 +53,46 @@ async function sshRun(ctx, login, cmd, timeoutMs) {
     const c = new Client();
     let out = "";
     let err = "";
-    const done = (fn, v) => {
+    let settled = false;
+    const done = (fn, v, destroy = false) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      c.end();
+      try {
+        if (destroy) c.destroy();
+        else c.end();
+      } catch {}
       fn(v);
     };
-    const timer = setTimeout(() => done(reject, new Error(`${host} didn't finish in ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+    const timer = setTimeout(() => done(reject, new Error(`${host} didn't finish in ${Math.round(timeoutMs / 1000)} s`), true), timeoutMs);
     c.on("ready", async () => {
-      if (!remembered && seen) await known.set(`hostkey:${host}:${port}`, seen);
-      c.exec(cmd, (e, stream) => {
-        if (e) return done(reject, e);
-        stream.on("data", (d) => (out = (out + d).slice(-1_000_000)));
-        stream.stderr.on("data", (d) => (err = (err + d).slice(-1_000_000)));
-        stream.on("close", (code) => done(resolve, { out, err, code: code ?? 0 }));
-      });
+      try {
+        if (settled) return;
+        if (!remembered && seen) await known.set(`hostkey:${host}:${port}`, seen);
+        if (settled) return;
+        const outDec = new StringDecoder("utf8");
+        const errDec = new StringDecoder("utf8");
+        c.exec(cmd, (e, stream) => {
+          if (e) return done(reject, e, true);
+          stream.on("data", (d) => (out = (out + outDec.write(d)).slice(-1_000_000)));
+          stream.stderr.on("data", (d) => (err = (err + errDec.write(d)).slice(-1_000_000)));
+          stream.on("error", (se) => done(reject, se, true));
+          stream.on("close", (code) => {
+            out = (out + outDec.end()).slice(-1_000_000);
+            err = (err + errDec.end()).slice(-1_000_000);
+            done(resolve, { out, err, code: code ?? 0 });
+          });
+        });
+      } catch (e) {
+        done(reject, e, true);
+      }
     });
     c.on("error", (e) => {
       const text =
         e.level === "client-authentication" ? "the user name, password or key is wrong" : e.code === "ECONNREFUSED" ? `nothing answers on port ${port}` : e.code === "ENOTFOUND" ? "the host wasn't found" : e.message;
-      done(reject, new Error(`SSH to ${host}: ${text}`));
+      done(reject, new Error(`SSH to ${host}: ${text}`), true);
     });
+    c.on("close", () => done(reject, new Error(`SSH to ${host}: connection closed before finishing`), true));
     c.connect({
       host,
       port,
@@ -74,7 +100,7 @@ async function sshRun(ctx, login, cmd, timeoutMs) {
       password: key ? undefined : password,
       privateKey: key || undefined,
       passphrase: key ? password : undefined,
-      readyTimeout: 15000,
+      readyTimeout: Math.min(15000, timeoutMs),
       hostHash: "sha256",
       hostVerifier: (hash) => {
         seen = hash;
@@ -100,39 +126,87 @@ function summary(u) {
 async function here(dataDir) {
   const os = require("os");
   const fs = require("fs");
+  const path = require("path");
   const times = () => os.cpus().map((c) => c.times).reduce((a, t) => ({ idle: a.idle + t.idle, all: a.all + t.user + t.nice + t.sys + t.idle + t.irq }), { idle: 0, all: 0 });
   const a = times();
   await new Promise((r) => setTimeout(r, 500));
   const b = times();
   const busy = b.all - a.all > 0 ? 1 - (b.idle - a.idle) / (b.all - a.all) : 0;
   // The disk the data folder is on (or will be: the nearest folder that's there).
-  let dir = dataDir;
-  while (!fs.existsSync(dir) && require("path").dirname(dir) !== dir) dir = require("path").dirname(dir);
-  const disk = fs.statfsSync(dir);
-  const diskTotal = disk.blocks * disk.bsize;
-  const diskFree = disk.bavail * disk.bsize;
+  let diskTotal = 0;
+  let diskFree = 0;
+  if (typeof fs.statfsSync === "function") {
+    try {
+      let dir = dataDir || process.cwd();
+      while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+      const disk = fs.statfsSync(dir);
+      diskTotal = disk.blocks * disk.bsize;
+      diskFree = disk.bavail * disk.bsize;
+    } catch {}
+  }
   const memoryTotal = os.totalmem();
   const memoryUsed = memoryTotal - os.freemem();
-  return { cpu: Math.round(busy * 1000) / 10, memoryUsed, memoryTotal, diskUsed: diskTotal - diskFree, diskTotal, uptime: Math.round(os.uptime()) };
+  return { cpu: Math.round(busy * 1000) / 10, memoryUsed, memoryTotal, diskUsed: Math.max(0, diskTotal - diskFree), diskTotal, uptime: Math.round(os.uptime()) };
 }
 
 /** The same over SSH, from /proc, free and df (Linux). */
 const SSH_COMMAND = "head -1 /proc/stat; sleep 0.5; head -1 /proc/stat; free -b | grep -i '^mem'; df -B1 -P / | tail -1; cat /proc/uptime";
 
 function parseSsh(out) {
-  const lines = out.trim().split("\n");
+  const lines = String(out ?? "")
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 5) {
+    throw new Error("Could not read server usage from SSH output (expected GNU/Linux /proc/stat, free and df output)");
+  }
+  let idx = 0;
+  if (!/^cpu\s/.test(lines[0])) {
+    const found = lines.findIndex((l, i) => /^cpu\s/.test(l) && i + 4 < lines.length && /^cpu\s/.test(lines[i + 1]));
+    if (found === -1) {
+      throw new Error("Could not read server usage from SSH output (expected GNU/Linux /proc/stat, free and df output)");
+    }
+    idx = found;
+  }
+  const slice = lines.slice(idx, idx + 5);
+  if (slice.length < 5 || !/^cpu\s/.test(slice[0]) || !/^cpu\s/.test(slice[1])) {
+    throw new Error("Could not read CPU usage from SSH output (expected Linux /proc/stat)");
+  }
   const cpu = (l) => {
-    const n = l.trim().split(/\s+/).slice(1).map(Number);
-    return { idle: n[3] + (n[4] || 0), all: n.reduce((s, x) => s + (x || 0), 0) };
+    const n = l.split(/\s+/).slice(1).map(Number);
+    if (n.length < 4 || n.some((x) => !Number.isFinite(x))) return null;
+    return { idle: n[3] + (n[4] || 0), all: n.reduce((s, x) => s + x, 0) };
   };
-  const [a, b] = [cpu(lines[0]), cpu(lines[1])];
+  const [a, b] = [cpu(slice[0]), cpu(slice[1])];
+  if (!a || !b) throw new Error("Could not read CPU numbers from SSH output");
   const busy = b.all - a.all > 0 ? 1 - (b.idle - a.idle) / (b.all - a.all) : 0;
-  const mem = lines[2].trim().split(/\s+/).map(Number);
+  const mem = slice[2].split(/\s+/).map(Number);
   // free: total used free shared buff/cache available; "used" by what's left available.
   const memoryTotal = mem[1];
   const memoryUsed = Number.isFinite(mem[6]) ? memoryTotal - mem[6] : mem[2];
-  const df = lines[3].trim().split(/\s+/);
-  return { cpu: Math.round(busy * 1000) / 10, memoryUsed, memoryTotal, diskUsed: Number(df[2]), diskTotal: Number(df[1]), uptime: Math.round(Number(lines[4].split(/\s+/)[0])) };
+  const df = slice[3].split(/\s+/);
+  const diskTotal = Number(df[1]);
+  const diskUsed = Number(df[2]);
+  const uptime = Math.round(Number(slice[4].split(/\s+/)[0]));
+  if (
+    !Number.isFinite(busy) ||
+    !Number.isFinite(memoryTotal) ||
+    !Number.isFinite(memoryUsed) ||
+    !Number.isFinite(diskTotal) ||
+    !Number.isFinite(diskUsed) ||
+    !Number.isFinite(uptime)
+  ) {
+    throw new Error("Could not read memory, disk or uptime from SSH output (non-GNU Linux such as Alpine/BusyBox or unexpected MOTD output)");
+  }
+  return {
+    cpu: Math.max(0, Math.min(100, Math.round(busy * 1000) / 10)),
+    memoryUsed: Math.max(0, memoryUsed),
+    memoryTotal: Math.max(0, memoryTotal),
+    diskUsed: Math.max(0, diskUsed),
+    diskTotal: Math.max(0, diskTotal),
+    uptime: Math.max(0, uptime),
+  };
 }
 
 module.exports = {

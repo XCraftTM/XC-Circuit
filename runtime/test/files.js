@@ -113,6 +113,63 @@ const exited = new Promise((r) => child.on("exit", r));
   assert.ok(!fs.existsSync(path.join(os.tmpdir(), "xc-outside.txt")), "nothing was written outside");
   assert.ok(!fs.existsSync(path.join(dir, "data", "files", "big.bin")));
   assert.strictEqual(fs.readFileSync(path.join(dir, "data", "files", "pics", "cat one.png"), "utf8"), "PNGDATA");
+
+  // Hardening regression tests for files/*.js.
+  const writeFile = require(blocks["core.write_file"].file);
+  const readFile = require(blocks["core.read_file"].file);
+  const listFiles = require(blocks["core.list_files"].file);
+  const fileAction = require(blocks["core.file_action"].file);
+  const downloadFile = require(blocks["core.download_file"].file);
+  const fCtx = {
+    runtime: { dataDir: path.join(dir, "data") },
+    authored: () => true,
+    util: {
+      fetch: async () => ({ res: { ok: true, status: 200 }, body: Buffer.from("OK") }),
+    },
+  };
+
+  // Write File: bytes mode rejects null cleanly; BigInt & circular JSON/CSV serialize safely.
+  await assert.rejects(() => writeFile.run({ fields: { path: "bad.bin", as: "bytes", content: null }, ctx: fCtx }), /needs bytes/i);
+  const circ = { id: 9n };
+  circ.self = circ;
+  await writeFile.run({ fields: { path: "safe.json", as: "json", content: circ }, ctx: fCtx });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, "data", "files", "safe.json"), "utf8")), { id: "9", self: "[Circular]" });
+  await writeFile.run({ fields: { path: "safe.csv", as: "csv", content: [{ id: 9n, obj: circ }] }, ctx: fCtx });
+  assert.ok(fs.readFileSync(path.join(dir, "data", "files", "safe.csv"), "utf8").includes("9"));
+
+  // File Action: copy/move to root ("") is refused.
+  await assert.rejects(() => fileAction.run({ fields: { action: "move", path: "safe.json", to: "" }, ctx: fCtx }), /destination/i);
+  await assert.rejects(() => fileAction.run({ fields: { action: "copy", path: "safe.json", to: "." }, ctx: fCtx }), /destination/i);
+
+  // Download File: %2e%2e filename renamed to "download", malformed percent encoding doesn't throw URIError.
+  const dlDot = await downloadFile.run({ fields: { from: "https://cdn.example/%2e%2e", path: "downloads/" }, ctx: fCtx });
+  assert.strictEqual(dlDot.name, "download");
+  const dlBadPct = await downloadFile.run({ fields: { from: "https://cdn.example/%E0%A4%A.txt", path: "downloads/" }, ctx: fCtx });
+  assert.strictEqual(dlBadPct.name, "%E0%A4%A.txt");
+
+  // List Files: repeated `*` in glob pattern collapsed safely.
+  const listed = await listFiles.run({ fields: { folder: "", match: "*********.json", deep: false }, ctx: fCtx });
+  assert.ok(listed.files.some((f) => f.name === "safe.json"));
+
+  // Symlink / directory junction escape out of data/files is blocked across file blocks.
+  const outsideDir = path.join(dir, "outside-secret");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "secret.txt"), "top-secret");
+  const escapeLink = path.join(dir, "data", "files", "escape");
+  let linked = false;
+  try {
+    fs.symlinkSync(outsideDir, escapeLink, process.platform === "win32" ? "junction" : "dir");
+    linked = true;
+  } catch {}
+  if (linked) {
+    await assert.rejects(() => readFile.run({ fields: { path: "escape/secret.txt" }, ctx: fCtx }), /outside the bot's files folder/);
+    await assert.rejects(() => writeFile.run({ fields: { path: "escape/pwn.txt", content: "no" }, ctx: fCtx }), /outside the bot's files folder/);
+    await assert.rejects(() => fileAction.run({ fields: { action: "exists", path: "escape/secret.txt" }, ctx: fCtx }), /outside the bot's files folder/);
+    await assert.rejects(() => listFiles.run({ fields: { folder: "escape" }, ctx: fCtx }), /outside the bot's files folder/);
+    await assert.rejects(() => downloadFile.run({ fields: { from: "https://cdn.example/a.txt", path: "escape/" }, ctx: fCtx }), /outside the bot's files folder/);
+    assert.ok(!fs.existsSync(path.join(outsideDir, "pwn.txt")), "symlink escape did not write outside");
+  }
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("files test passed");
   process.exit(0);

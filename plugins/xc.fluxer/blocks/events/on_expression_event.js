@@ -31,8 +31,14 @@ module.exports = {
     emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
     const stickers = ctx.fields.kind === "stickers";
     ctx.fluxer.client.on(stickers ? "guildStickersUpdate" : "guildEmojisUpdate", (p) => {
-      const list = (stickers ? p?.stickers : p?.emojis) || [];
-      emit({ serverId: String(p?.guildId ?? p?.guild_id ?? ""), list, names: list.map((e) => e?.name ?? "") });
+      if (!p) return;
+      const raw = stickers ? p?.stickers : p?.emojis;
+      const list = typeof ctx.fluxer.asArray === "function" ? ctx.fluxer.asArray(raw) : Array.isArray(raw) ? raw : [];
+      emit({
+        serverId: String(p?.guildId ?? p?.guild_id ?? p?.guild?.id ?? ""),
+        list,
+        names: list.map((e) => String(e?.name ?? "")),
+      });
     });
   },
 };

@@ -30,13 +30,30 @@ module.exports = {
   },
   async run({ fields, ctx }) {
     const member = fields.member;
-    if (!member?.roles) throw new Error("Connect a member");
+    if (!member || !member.roles) throw new Error("Connect a member");
     const roleId = ctx.fluxer.id(fields.role, "role");
     if (!roleId) throw new Error("Connect the role or type its id");
-    const has = member.roles.has(roleId);
+    if (!["add", "remove", "toggle"].includes(fields.action)) {
+      throw new Error(`Unknown role action "${fields.action}"`);
+    }
+    const has =
+      typeof member.roles.has === "function"
+        ? Boolean(member.roles.has(roleId))
+        : member.roles.cache && typeof member.roles.cache.has === "function"
+          ? Boolean(member.roles.cache.has(roleId))
+          : Array.isArray(member.roles.roleIds)
+            ? member.roles.roleIds.map(String).includes(roleId)
+            : false;
     const give = fields.action === "toggle" ? !has : fields.action !== "remove";
-    if (give && !has) await member.roles.add(roleId);
-    if (!give && has) await member.roles.remove(roleId);
+    const reason = String(fields.reason ?? "").trim() || undefined;
+    if (give && !has) {
+      if (typeof member.roles.add !== "function") throw new Error("Can't give roles to this member");
+      await (reason !== undefined ? member.roles.add(roleId, reason) : member.roles.add(roleId));
+    }
+    if (!give && has) {
+      if (typeof member.roles.remove !== "function") throw new Error("Can't take roles from this member");
+      await (reason !== undefined ? member.roles.remove(roleId, reason) : member.roles.remove(roleId));
+    }
     return { has: give };
   },
 };

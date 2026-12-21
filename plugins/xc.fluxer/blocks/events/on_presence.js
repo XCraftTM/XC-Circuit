@@ -27,11 +27,13 @@ module.exports = {
     const send = emit;
     emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
     ctx.fluxer.client.on("presenceUpdate", (p) => {
-      const first = (p?.activities || [])[0];
+      if (!p) return;
+      const activities = typeof ctx.fluxer.asArray === "function" ? ctx.fluxer.asArray(p.activities) : Array.isArray(p.activities) ? p.activities : [];
+      const first = activities[0];
       emit({
         userId: String(p?.user?.id ?? p?.userId ?? p?.user_id ?? ""),
         status: String(p?.status ?? ""),
-        activity: String(first?.state ?? first?.name ?? ""),
+        activity: String(first?.state ?? first?.name ?? p?.customStatus?.text ?? p?.custom_status?.text ?? ""),
         serverId: String(p?.guildId ?? p?.guild_id ?? ""),
       });
     });

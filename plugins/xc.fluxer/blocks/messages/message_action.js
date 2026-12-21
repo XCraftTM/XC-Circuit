@@ -47,27 +47,39 @@ module.exports = {
     },
     reason: { type: "text", default: "", advanced: true, show: { action: ["delete"] }, description: "Why, for the server's audit log." },
   },
-  async run({ fields }) {
+  async run({ fields, ctx }) {
     const m = fields.message;
-    if (!m) throw new Error("Connect the message");
-    const emoji = String(fields.emoji ?? "").trim();
+    if (!m || typeof m !== "object") throw new Error("Connect the message");
+    const rawEmoji = (typeof fields.emoji === "object" ? "" : String(fields.emoji ?? "")).trim();
+    const emoji = ctx?.fluxer?.parseEmoji
+      ? ctx.fluxer.parseEmoji(rawEmoji)
+      : rawEmoji.replace(/^<(a?):([^:\s<>]+):(\d+)>$/, (_, a, n, id) => (a ? `a:${n}:${id}` : `${n}:${id}`));
     if (["react", "unreact"].includes(fields.action) && !emoji) throw new Error("Type the emoji");
+    const reason = (typeof fields.reason === "object" ? "" : String(fields.reason ?? "")).trim() || undefined;
     switch (fields.action) {
       case "react":
+        if (typeof m.react !== "function") throw new Error("Can't add a reaction to this message");
         return void (await m.react(emoji));
       case "unreact":
+        if (typeof m.removeReaction !== "function") throw new Error("Can't remove a reaction from this message");
         return void (await m.removeReaction(emoji));
       case "clearReactions":
+        if (typeof m.removeAllReactions !== "function") throw new Error("Can't clear reactions on this message");
         return void (await m.removeAllReactions());
       case "pin":
+        if (typeof m.pin !== "function") throw new Error("This message can't be pinned");
         return void (await m.pin());
       case "unpin":
+        if (typeof m.unpin !== "function") throw new Error("This message can't be unpinned");
         return void (await m.unpin());
       case "crosspost":
         if (typeof m.crosspost !== "function") throw new Error("This message can't be crossposted");
         return void (await m.crosspost());
+      case "delete":
+        if (typeof m.delete !== "function") throw new Error("This message can't be deleted");
+        return void (await m.delete(reason));
       default:
-        await m.delete(fields.reason || undefined);
+        throw new Error(`Unknown message action "${fields.action}"`);
     }
   },
 };

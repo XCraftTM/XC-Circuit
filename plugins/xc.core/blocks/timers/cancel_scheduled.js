@@ -27,9 +27,11 @@ module.exports = {
     count: { type: "number", description: "How many were removed: 0 when there was none." },
   },
   async run({ fields, ctx }) {
-    const which = fields.by === "id" ? { id: fields.id } : fields.by === "name" ? { name: fields.name } : { key: fields.key };
-    const value = Object.values(which)[0];
-    if (value == null || String(value).trim() === "") throw new Error(`Cancel Scheduled needs ${Object.keys(which)[0] === "id" ? "an id" : `a ${Object.keys(which)[0]}`}`);
-    return { count: await ctx.timers.cancel(which) };
+    const by = fields.by || "key";
+    if (!Object.prototype.hasOwnProperty.call(BY, by)) throw new Error(`Unknown cancel mode "${by}"`);
+    const raw = by === "id" ? fields.id : by === "name" ? fields.name : fields.key;
+    const trimmed = raw == null ? "" : String(raw).trim();
+    if (!trimmed) throw new Error(`Cancel Scheduled needs ${by === "id" ? "an id" : `a ${by}`}`);
+    return { count: await ctx.timers.cancel({ [by]: trimmed }) };
   },
 };

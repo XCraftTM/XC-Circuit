@@ -28,11 +28,20 @@ module.exports = {
     serverId: { type: "text", label: "Server id", description: "The server the thread is in." },
   },
   listen(ctx, emit) {
-    // The server itself, found in the bot's servers by its id.
-    const send = emit;
-    emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
     const client = ctx.fluxer.client;
-    const out = (thread, before = null) => emit({ thread, before, name: thread?.name ?? "", parentId: String(thread?.parentId ?? ""), serverId: String(thread?.guildId ?? thread?.guild?.id ?? "") });
+    const out = (thread, before = null) => {
+      if (!thread) return;
+      const serverId = String(thread?.guildId ?? thread?.guild_id ?? thread?.guild?.id ?? before?.guildId ?? "");
+      const server = thread?.guild ?? before?.guild ?? (serverId ? (client.guilds?.get?.(serverId) ?? null) : null);
+      emit({
+        thread,
+        before,
+        server,
+        name: String(thread?.name ?? ""),
+        parentId: String(thread?.parentId ?? thread?.parent_id ?? ""),
+        serverId,
+      });
+    };
     if (ctx.fields.when === "update") client.on("threadUpdate", (before, thread) => out(thread, before));
     else client.on(ctx.fields.when === "delete" ? "threadDelete" : "threadCreate", (thread) => out(thread));
   },

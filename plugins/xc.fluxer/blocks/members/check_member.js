@@ -48,13 +48,22 @@ module.exports = {
   },
   run({ fields, ctx }) {
     const member = fields.member;
-    if (!member?.roles) throw new Error("Connect a member");
+    if (!member || !member.roles) throw new Error("Connect a member");
     if (fields.check === "permission") {
       const p = member.permissions;
-      return { result: Boolean(p?.has("Administrator") || p?.has(fields.permission)) };
+      return { result: Boolean(typeof p?.has === "function" && (p.has("Administrator") || p.has(fields.permission))) };
     }
+    if (fields.check !== "role") throw new Error(`Unknown member check "${fields.check}"`);
     const roleId = ctx.fluxer.id(fields.role, "role");
     if (!roleId) throw new Error("Connect the role or type its id");
-    return { result: member.roles.has(roleId) };
+    const has =
+      typeof member.roles.has === "function"
+        ? Boolean(member.roles.has(roleId))
+        : member.roles.cache && typeof member.roles.cache.has === "function"
+          ? Boolean(member.roles.cache.has(roleId))
+          : Array.isArray(member.roles.roleIds)
+            ? member.roles.roleIds.map(String).includes(roleId)
+            : false;
+    return { result: has };
   },
 };

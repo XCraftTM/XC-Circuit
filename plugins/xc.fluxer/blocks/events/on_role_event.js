@@ -27,13 +27,27 @@ module.exports = {
   },
   listen(ctx, emit) {
     const client = ctx.fluxer.client;
-    const server = (guildId) => client.guilds?.get?.(guildId) ?? null;
+    const server = (guildId, role) => role?.guild ?? (guildId != null ? (client.guilds?.get?.(String(guildId)) ?? null) : null);
     if (ctx.fields.when === "update") {
-      client.on("guildRoleUpdate", (before, role) => emit({ role, before: before ?? null, roleId: role.id, server: server(role.guildId) }));
+      client.on("guildRoleUpdate", (before, role) => {
+        if (!role) return;
+        emit({ role, before: before ?? null, roleId: String(role.id ?? ""), server: server(role.guildId ?? before?.guildId, role) });
+      });
     } else if (ctx.fields.when === "delete") {
-      client.on("guildRoleDelete", (role, guildId, roleId) => emit({ role: role ?? null, before: null, roleId: String(roleId ?? role?.id ?? ""), server: server(guildId) }));
+      client.on("guildRoleDelete", (role, guildId, roleId) => {
+        if (role && guildId === undefined && roleId === undefined && ("role_id" in role || "roleId" in role)) {
+          const gid = role.guildId ?? role.guild_id;
+          const rid = role.roleId ?? role.role_id ?? role.role?.id;
+          emit({ role: role.role ?? null, before: null, roleId: String(rid ?? ""), server: server(gid, role.role) });
+          return;
+        }
+        emit({ role: role ?? null, before: null, roleId: String(roleId ?? role?.id ?? ""), server: server(guildId ?? role?.guildId, role) });
+      });
     } else {
-      client.on("guildRoleCreate", (role) => emit({ role, before: null, roleId: role.id, server: server(role.guildId) }));
+      client.on("guildRoleCreate", (role) => {
+        if (!role) return;
+        emit({ role, before: null, roleId: String(role.id ?? ""), server: server(role.guildId, role) });
+      });
     }
   },
 };

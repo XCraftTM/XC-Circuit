@@ -17,6 +17,79 @@ const TOOLS = {
   slice: ["First N items", true, "list"],
 };
 
+function asList(v, ctx) {
+  if (typeof ctx?.util?.asList === "function") return ctx.util.asList(v);
+  if (v == null) return [];
+  if (Array.isArray(v)) return v;
+  if (v instanceof Map || (typeof v === "object" && typeof v.values === "function" && typeof v.entries === "function" && typeof v.get === "function")) {
+    return [...v.values()];
+  }
+  if (v instanceof Set) return [...v];
+  if (typeof v === "string") return [v];
+  if (typeof v[Symbol.iterator] === "function") return [...v];
+  return [v];
+}
+
+function safeStr(v) {
+  if (v == null) return "";
+  try {
+    return String(v);
+  } catch {
+    return "";
+  }
+}
+
+function shuffleList(items, ctx) {
+  if (typeof ctx?.util?.shuffle === "function") return ctx.util.shuffle(items);
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function equals(a, b, ctx) {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null) return a === b;
+  if (typeof a === "boolean" || typeof b === "boolean") return a === b;
+  if (typeof ctx?.util?.compare === "function") {
+    try {
+      return ctx.util.compare(a, "eq", b);
+    } catch {
+      return false;
+    }
+  }
+  const idOf = (v) => (v && typeof v === "object" && !Array.isArray(v) && typeof v.id === "string" ? v.id : v);
+  const x = idOf(a);
+  const y = idOf(b);
+  if (Object.is(x, y)) return true;
+  if ((typeof x === "number" || (typeof x === "string" && x.trim() !== "")) && (typeof y === "number" || (typeof y === "string" && y.trim() !== ""))) {
+    const nx = Number(x);
+    const ny = Number(y);
+    if (Number.isFinite(nx) && Number.isFinite(ny) && Math.abs(nx) <= Number.MAX_SAFE_INTEGER && Math.abs(ny) <= Number.MAX_SAFE_INTEGER) {
+      return nx === ny;
+    }
+  }
+  return false;
+}
+
+function parseIntArg(v, label) {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean" || typeof v === "object") {
+    throw new Error(`${label} must be a whole number`);
+  }
+  const n = Number(v);
+  if (!Number.isInteger(n)) throw new Error(`${label} must be a whole number, not "${v}"`);
+  return n;
+}
+
+function sortList(items) {
+  if (items.every((x) => typeof x === "number" && Number.isFinite(x))) {
+    return [...items].sort((a, b) => a - b);
+  }
+  return [...items].sort((a, b) => safeStr(a).localeCompare(safeStr(b)));
+}
+
 module.exports = {
   id: "core.list_tools",
   kind: "value",
@@ -50,25 +123,31 @@ module.exports = {
     return { outputs: { result: { type, label, description: `${label} of the list.` } } };
   },
   run({ fields: { list, tool, other }, ctx }) {
-    const l = Array.isArray(list) ? list : list == null ? [] : [...list];
-    const n = Number(other);
-    const result = {
+    const l = asList(list, ctx);
+    const handlers = {
       length: () => l.length,
       first: () => l[0],
       last: () => l[l.length - 1],
-      at: () => l.at(n),
-      contains: () => l.some((x) => x == other),
-      indexOf: () => l.findIndex((x) => x == other),
+      at: () => l.at(parseIntArg(other, "Position")),
+      contains: () => l.some((x) => equals(x, other, ctx)),
+      indexOf: () => l.findIndex((x) => equals(x, other, ctx)),
       add: () => [...l, other],
-      remove: () => l.filter((x) => x != other),
-      join: () => l.map((x) => String(x ?? "")).join(other ?? ", "),
+      remove: () => l.filter((x) => !equals(x, other, ctx)),
+      join: () => l.map((x) => safeStr(x)).join(other === undefined || other === null ? ", " : safeStr(other)),
       reverse: () => [...l].reverse(),
-      sort: () => [...l].sort((a, b) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b)))),
+      sort: () => sortList(l),
       unique: () => [...new Set(l)],
-      random: () => l[Math.floor(Math.random() * l.length)],
-      shuffle: () => ctx.util.shuffle(l),
-      slice: () => l.slice(0, n),
-    }[tool]();
-    return { result };
+      random: () => (l.length ? l[Math.floor(Math.random() * l.length)] : undefined),
+      shuffle: () => shuffleList(l, ctx),
+      slice: () => {
+        const count = parseIntArg(other, "Count");
+        if (count < 0) throw new Error(`Count must be 0 or more, not "${other}"`);
+        return l.slice(0, count);
+      },
+    };
+    if (!Object.prototype.hasOwnProperty.call(handlers, tool)) {
+      throw new Error(`Unknown list tool "${tool}"`);
+    }
+    return { result: handlers[tool]() };
   },
 };

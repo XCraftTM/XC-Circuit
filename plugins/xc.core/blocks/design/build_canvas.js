@@ -19,7 +19,12 @@ function registerFonts(ctx, GlobalFonts) {
   fontsReady = true;
 }
 
-const num = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+const num = (v, fallback = 0) => {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return fallback;
+  if (typeof v === "string" && v.trim() === "") return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
 
 /** A colour as the canvas takes it: #RRGGBB(AA), a CSS colour, or a number (a role's colour). */
 function colour(v, fallback = "#000000") {
@@ -138,6 +143,7 @@ const LAYERS = {
     const src = String(fill(l.src) ?? "").trim();
     if (!src) return;
     const img = await picture(src, loadImage, { ...pictures, fromPeople: String(l.src ?? "").includes("${") });
+    if (!(img.width > 0 && img.height > 0 && l.w > 0 && l.h > 0)) return;
     const shape = l.shape === "circle" ? "circle" : "rect";
     const radius = l.shape === "rounded" ? num(l.radius, 16) : 0;
     g.save();

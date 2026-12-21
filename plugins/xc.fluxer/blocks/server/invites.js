@@ -34,17 +34,30 @@ module.exports = {
     inviter: { type: "fluxer.user?", description: "For look-ups: who made it." },
   },
   async run({ fields: f, ctx }) {
-    const shape = (i) => ({ code: i.code, uses: i.uses ?? 0, maxUses: i.maxUses ?? 0, inviter: i.inviter ?? null, inviterId: i.inviter?.id ?? null, expiresAt: i.expiresAt ?? null, channelId: i.channelSnapshot?.id ?? null });
+    const asArray = ctx.fluxer.asArray || ((v) => (Array.isArray(v) ? v : v && typeof v.values === "function" ? [...v.values()] : []));
+    const shape = (i) => ({
+      code: i?.code ?? "",
+      uses: i?.uses ?? 0,
+      maxUses: i?.maxUses ?? 0,
+      inviter: i?.inviter ?? null,
+      inviterId: i?.inviter?.id ?? null,
+      expiresAt: i?.expiresAt ?? null,
+      channelId: i?.channelSnapshot?.id ?? i?.channelId ?? null,
+    });
     if (f.action === "list") {
       const source = f.where === "channel" ? await ctx.fluxer.channel(f.channel) : await ctx.fluxer.server(f.server ?? f.channel);
-      return { invites: (await source.fetchInvites()).map(shape), invite: null, uses: 0, inviter: null };
+      if (typeof source.fetchInvites !== "function") throw new Error("Invites can't be listed for this target");
+      return { invites: asArray(await source.fetchInvites()).map(shape), invite: null, uses: 0, inviter: null };
     }
-    const code = String(f.code ?? "").trim().split("/").pop();
+    if (f.action !== "info" && f.action !== "delete") throw new Error(`Unknown invites action "${f.action}"`);
+    const code = (typeof f.code === "object" ? "" : String(f.code ?? "")).trim().split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop();
     if (!code) throw new Error("Give the invite's code");
     const server = await ctx.fluxer.server(f.server);
+    if (typeof server.fetchInvite !== "function") throw new Error("Connect a valid server");
     const invite = await server.fetchInvite(code);
     if (!invite) throw new Error(`No invite ${code}`);
     if (f.action === "delete") {
+      if (typeof invite.delete !== "function") throw new Error("This invite can't be deleted");
       await invite.delete();
       return { invites: [], invite: null, uses: 0, inviter: null };
     }

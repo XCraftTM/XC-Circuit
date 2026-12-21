@@ -20,6 +20,13 @@ module.exports = {
     details: { type: "object", description: "Error code, workspace, block id and stack trace." },
   },
   listen(ctx, emit) {
-    ctx.runtime.onError((e) => emit(e));
+    ctx.runtime.onError((e) => {
+      const details = e?.details ?? {};
+      emit({
+        message: String(e?.message ?? details.message ?? ""),
+        block: String(e?.block ?? details.block ?? ""),
+        details,
+      });
+    });
   },
 };

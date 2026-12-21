@@ -132,12 +132,20 @@ module.exports = {
       if (!topic) throw new Error("Give the new stage topic");
       const stage = await resolveStage(channel);
       if (!stage) throw new Error("This stage isn't live");
-      const updated = typeof stage.setTopic === "function" ? await stage.setTopic(topic, reason) : await stage.edit({ topic, reason });
+      const updated =
+        typeof stage.setTopic === "function"
+          ? await stage.setTopic(topic, reason)
+          : typeof stage.edit === "function"
+            ? await stage.edit({ topic, reason })
+            : (() => {
+                throw new Error("Can't change this stage's topic");
+              })();
       return { live: true, topic: updated?.topic ?? topic, ...counts, stage: updated ?? stage };
     }
     if (f.action === "end") {
       const stage = await resolveStage(channel);
       if (!stage) return { live: false, topic: "", ...counts, stage: null };
+      if (typeof stage.delete !== "function") throw new Error("Can't end this stage");
       await stage.delete({ disconnectAll: Boolean(f.disconnectAll), reason });
       return { live: false, topic: "", ...counts, stage: null };
     }
@@ -152,8 +160,10 @@ module.exports = {
       await channel.inviteToSpeak(userId);
     } else if (f.action === "moveToAudience") {
       if (typeof channel.moveToAudience !== "function") throw new Error("Connect a stage channel");
-      const userId = ctx.fluxer.id(f.who, "user");
-      await channel.moveToAudience(userId || undefined);
+      const hasWho = f.who != null && (typeof f.who === "object" || String(f.who).trim() !== "");
+      const userId = hasWho ? ctx.fluxer.id(f.who, "user") : undefined;
+      if (hasWho && !userId) throw new Error("Who isn't a valid member or user id");
+      await channel.moveToAudience(userId);
     } else if (f.action === "becomeSpeaker") {
       if (typeof channel.setSuppressed !== "function") throw new Error("Connect a stage channel");
       await channel.setSuppressed(false);

@@ -27,6 +27,12 @@ module.exports = {
     value: { type: "any", description: "The value, or the fallback." },
   },
   run({ fields, ctx }) {
-    return { value: ctx.vars[fields.scope].get(fields.name, fields.fallback) };
+    const scope = fields.scope || "run";
+    if (!Object.prototype.hasOwnProperty.call(SCOPES, scope) || !ctx.vars?.[scope]) {
+      throw new Error(`Unknown variable scope "${scope}"`);
+    }
+    const name = fields.name == null ? "" : String(fields.name).trim();
+    if (!name) throw new Error("Get Variable needs a variable name");
+    return { value: ctx.vars[scope].get(name, fields.fallback) };
   },
 };

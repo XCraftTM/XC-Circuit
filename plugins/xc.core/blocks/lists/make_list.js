@@ -23,10 +23,12 @@ module.exports = {
     list: { type: "list<any>", description: "The list." },
   },
   run({ fields }) {
-    const typed = String(fields.lines || "")
+    const raw = fields.items;
+    const items = Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === "" ? [] : [raw];
+    const typed = String(fields.lines ?? "")
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
-    return { list: [...(fields.items || []).filter((v) => v !== undefined), ...typed] };
+    return { list: [...items.filter((v) => v !== undefined), ...typed] };
   },
 };

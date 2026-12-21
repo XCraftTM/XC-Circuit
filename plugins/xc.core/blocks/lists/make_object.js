@@ -1,4 +1,11 @@
-const keysOf = (text) => String(text || "").split(/\r?\n|,/).map((s) => s.trim()).filter((s) => /^[A-Za-z_$][\w$]*$/.test(s));
+const FORBIDDEN = new Set(["__proto__", "constructor", "prototype", "keys"]);
+const keysOf = (text) =>
+  [...new Set(
+    String(text || "")
+      .split(/\r?\n|,/)
+      .map((s) => s.trim())
+      .filter((s) => /^[A-Za-z_$][\w$]*$/.test(s) && !FORBIDDEN.has(s)),
+  )];
 
 module.exports = {
   id: "core.make_object",
@@ -30,7 +37,9 @@ module.exports = {
   },
   run({ fields }) {
     const object = {};
-    for (const k of keysOf(fields.keys)) object[k] = fields[k];
+    for (const k of keysOf(fields.keys)) {
+      Object.defineProperty(object, k, { value: fields[k], writable: true, enumerable: true, configurable: true });
+    }
     return { object };
   },
 };

@@ -28,8 +28,15 @@ module.exports = {
   listen(ctx, emit) {
     const event = ctx.fields.when === "unban" ? "guildBanRemove" : "guildBanAdd";
     ctx.fluxer.client.on(event, (ban) => {
-      const server = ctx.fluxer.client.guilds?.get?.(ban.guildId) ?? null;
-      emit({ user: ban.user, server, reason: ban.reason ?? "", until: ban.expiresAt ?? null });
+      if (!ban) return;
+      const gid = ban.guildId ?? ban.guild_id ?? ban.guild?.id;
+      const server = ban.guild ?? (gid != null ? (ctx.fluxer.client.guilds?.get?.(String(gid)) ?? null) : null);
+      emit({
+        user: ban.user ?? null,
+        server,
+        reason: String(ban.reason ?? ""),
+        until: ban.expiresAt ?? ban.expires_at ?? null,
+      });
     });
   },
 };

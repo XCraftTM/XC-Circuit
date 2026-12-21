@@ -1,18 +1,93 @@
+const fs = require("fs");
+const path = require("path");
+
 const MODES = { send: "Send to channel", reply: "Reply to message", edit: "Edit message", dm: "Direct message" };
+const BAD_FILE_MSG = "Files expects a file (from Build Canvas, Read/Write/Download File, a web URL, or message attachments)";
+
+function safeNameOf(s) {
+  const raw = String(s ?? "").split(/[?#]/)[0].split(/[\\/]/).pop() || "";
+  if (!raw) return "file";
+  try {
+    return decodeURIComponent(raw) || "file";
+  } catch {
+    return raw || "file";
+  }
+}
+
+function readDataFile(filePath, ctx) {
+  const dataDir = ctx?.runtime?.dataDir;
+  if (!dataDir) {
+    throw new Error(`${BAD_FILE_MSG}: "${filePath}" isn't a web address (https://…)`);
+  }
+  const base = (() => {
+    const resolved = path.resolve(dataDir);
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  })();
+  const candidate = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(base, filePath);
+  let real;
+  try {
+    real = fs.realpathSync(candidate);
+  } catch {
+    const relCheck = path.relative(base, candidate);
+    if (!relCheck || relCheck === ".." || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
+      throw new Error(`${BAD_FILE_MSG}: local files may only come from the bot's data folder`);
+    }
+    throw new Error(`Couldn't read file "${safeNameOf(filePath)}": file not found`);
+  }
+  const rel = path.relative(base, real);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`${BAD_FILE_MSG}: local files may only come from the bot's data folder`);
+  }
+  return { name: safeNameOf(real), data: fs.readFileSync(real) };
+}
 
 /**
- * A file as @fluxerjs/core takes it: a drawn picture ({ attachment, name },
- * from Build Canvas), a web address, a file path, or an attachment of
- * another message.
+ * A file as @fluxerjs/core takes it: a Buffer/Uint8Array, a drawn picture
+ * ({ attachment, name } from Build Canvas), a valid https?:// web address,
+ * a message Attachment, or a file inside the bot's data folder.
  */
-function fileOf(f) {
-  const nameOf = (s) => decodeURIComponent(String(s).split(/[?#]/)[0].split(/[\\/]/).pop() || "") || "file";
-  if (f && Buffer.isBuffer(f.attachment)) return { name: f.name || "file", data: f.attachment };
+function normalizeFile(f, ctx) {
+  if (typeof f === "string") {
+    const s = f.trim();
+    if (!s) return null;
+    if (/^https?:\/\/\S+$/i.test(s)) return { name: safeNameOf(s), url: s };
+    return readDataFile(s, ctx);
+  }
   if (Buffer.isBuffer(f)) return { name: "file", data: f };
-  if (f && typeof f === "object" && f.url) return { name: f.filename || f.name || nameOf(f.url), url: f.url };
-  const s = String(f ?? "").trim();
-  if (/^https?:\/\//i.test(s)) return { name: nameOf(s), url: s };
-  return { name: nameOf(s), data: require("fs").readFileSync(s) };
+  if (f instanceof Uint8Array) return { name: "file", data: Buffer.from(f.buffer, f.byteOffset, f.byteLength) };
+  if (f && typeof f === "object") {
+    if (Buffer.isBuffer(f.attachment)) return { name: String(f.name || f.filename || "file"), data: f.attachment };
+    if (f.attachment instanceof Uint8Array) {
+      return { name: String(f.name || f.filename || "file"), data: Buffer.from(f.attachment.buffer, f.attachment.byteOffset, f.attachment.byteLength) };
+    }
+    if (typeof f.attachment === "string") {
+      const inner = normalizeFile(f.attachment, ctx);
+      if (!inner) return null;
+      return { ...inner, name: String(f.name || f.filename || inner.name) };
+    }
+    if (Buffer.isBuffer(f.data)) return { name: String(f.name || f.filename || "file"), data: f.data };
+    if (f.data instanceof Uint8Array) {
+      return { name: String(f.name || f.filename || "file"), data: Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength) };
+    }
+    const ctor = f.constructor?.name;
+    const isAttachmentLike =
+      ctor === "Attachment" ||
+      ctor === "AttachmentBuilder" ||
+      ((!ctor || ctor === "Object") && typeof f.url === "string" && ("size" in f || "contentType" in f || "filename" in f || "proxyURL" in f || "proxyUrl" in f || "name" in f));
+    if (isAttachmentLike && typeof f.url === "string") {
+      const url = f.url.trim();
+      if (!/^https?:\/\/\S+$/i.test(url)) throw new Error(`${BAD_FILE_MSG}: "${url}" isn't a valid web address`);
+      return { name: String(f.filename || f.name || safeNameOf(url)), url };
+    }
+    if (ctor && ctor !== "Object") {
+      throw new Error(`${BAD_FILE_MSG}, not a ${ctor}.`);
+    }
+  }
+  throw new Error(`${BAD_FILE_MSG}.`);
 }
 
 module.exports = {
@@ -61,30 +136,71 @@ module.exports = {
     return { add, hide: mode === "edit" ? ["files"] : [] };
   },
   async run({ fields, ctx }) {
+    const mode = fields.mode || "reply";
     const embeds = [fields.embeds].flat().filter(Boolean);
-    const files = [fields.files].flat(2).filter(Boolean).map(fileOf);
-    const content = String(fields.text ?? "");
-    if (!content.trim() && !embeds.length && !files.length && fields.mode !== "edit") throw new Error("Nothing to send: add text, an embed or a file");
-    const payload = { content: content || undefined, embeds: embeds.length ? embeds : undefined, files: files.length ? files : undefined };
+    const files = mode === "edit" ? [] : [fields.files].flat(3).filter((f) => f != null && f !== "").map((f) => normalizeFile(f, ctx)).filter(Boolean);
+    const rawText =
+      fields.text == null
+        ? ""
+        : typeof fields.text === "string"
+          ? fields.text
+          : typeof fields.text === "object"
+            ? (() => {
+                try {
+                  return String(fields.text);
+                } catch {
+                  return "";
+                }
+              })()
+            : String(fields.text);
+    const content = rawText.trim() ? rawText : undefined;
+    if (!content && !embeds.length && !files.length && mode !== "edit") {
+      throw new Error(
+        Array.isArray(fields.files)
+          ? "Nothing to send: the Files input received no files (check that the block connected to Files ran and produced a file), and Text and Embeds are empty."
+          : "Nothing to send: add text, an embed or a file",
+      );
+    }
+    const payload = { content, embeds: embeds.length ? embeds : undefined, files: files.length ? files : undefined };
     let sent;
-    switch (fields.mode) {
-      case "send":
-        sent = await (await ctx.fluxer.channel(fields.channel)).send(payload);
+    switch (mode) {
+      case "send": {
+        const ch = await ctx.fluxer.channel(fields.channel);
+        if (typeof ch.send !== "function") {
+          throw new Error("Messages can't be sent to that channel (a category or forum channel takes none)");
+        }
+        sent = await ch.send(payload);
         break;
-      case "dm":
-        sent = await (await ctx.fluxer.user(fields.user)).send(payload);
+      }
+      case "dm": {
+        const u = await ctx.fluxer.user(fields.user);
+        if (typeof u.send !== "function") {
+          throw new Error("Can't send a direct message to that user");
+        }
+        sent = await u.send(payload);
         break;
+      }
       case "edit":
-        if (!fields.message) throw new Error("Connect the message to edit");
-        sent = await fields.message.edit({ content, embeds });
+        if (!fields.message || typeof fields.message.edit !== "function") throw new Error("Connect the message to edit");
+        sent = await fields.message.edit({ content: rawText, embeds });
+        break;
+      case "reply":
+        if (!fields.message || typeof fields.message.reply !== "function") throw new Error("Connect the message to reply to");
+        sent = await fields.message.reply(payload, { ping: fields.pingAuthor !== false });
         break;
       default:
-        if (!fields.message) throw new Error("Connect the message to reply to");
-        sent = await fields.message.reply(payload, { ping: fields.pingAuthor !== false });
+        throw new Error(`Unknown send mode "${mode}"`);
     }
-    const seconds = Number(fields.deleteAfter) || 0;
-    if (seconds > 0 && sent) {
-      setTimeout(() => sent.delete().catch(() => {}), seconds * 1000).unref?.();
+    const seconds = Number(fields.deleteAfter);
+    if (Number.isFinite(seconds) && seconds > 0 && sent && typeof sent.delete === "function") {
+      const sleepFn = ctx.fluxer.sleep;
+      if (typeof sleepFn === "function") {
+        sleepFn(seconds * 1000, ctx.abortSignal, { unref: true })
+          .then(() => sent.delete().catch(() => {}))
+          .catch(() => {});
+      } else {
+        setTimeout(() => sent.delete().catch(() => {}), Math.min(seconds * 1000, 2_147_483_647)).unref?.();
+      }
     }
     return { message: sent };
   },

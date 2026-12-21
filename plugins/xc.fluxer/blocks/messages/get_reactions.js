@@ -28,14 +28,17 @@ module.exports = {
     count: { type: "number", description: "How many." },
     random: { type: "fluxer.user?", description: "One of them by chance (a giveaway winner)." },
   },
-  async run({ fields: f }) {
-    if (!f.message) throw new Error("Connect the message");
+  async run({ fields: f, ctx }) {
+    if (!f.message || typeof f.message.fetchReactionUsers !== "function") throw new Error("Connect the message");
     const raw = String(f.emoji ?? "").trim();
     if (!raw) throw new Error("Give the emoji");
-    const custom = /^<a?:(\w+):(\d+)>$/.exec(raw);
-    const emoji = custom ? `${custom[1]}:${custom[2]}` : raw;
-    let users = await f.message.fetchReactionUsers(emoji, { limit: Math.min(100, Math.max(1, Math.floor(f.limit || 100))) });
-    if (f.ignoreBots) users = users.filter((u) => !u.bot);
+    const emoji = ctx?.fluxer?.parseEmoji
+      ? ctx.fluxer.parseEmoji(raw)
+      : raw.replace(/^<(a?):([^:\s<>]+):(\d+)>$/, (_, a, n, id) => (a ? `a:${n}:${id}` : `${n}:${id}`));
+    const limit = ctx?.fluxer?.clampInt ? ctx.fluxer.clampInt(f.limit, 100, 1, 100) : Math.min(100, Math.max(1, Math.floor(Number.isFinite(Number(f.limit)) ? Number(f.limit) : 100)));
+    const fetched = await f.message.fetchReactionUsers(emoji, { limit });
+    let users = ctx?.fluxer?.asArray ? ctx.fluxer.asArray(fetched) : [...(fetched?.values?.() ?? fetched ?? [])];
+    if (f.ignoreBots) users = users.filter((u) => !u?.bot);
     return { users, count: users.length, random: users.length ? users[Math.floor(Math.random() * users.length)] : null };
   },
 };

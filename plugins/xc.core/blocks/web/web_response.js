@@ -23,6 +23,9 @@ module.exports = {
   run({ fields, ctx }) {
     const respond = ctx.event && ctx.event.__respond;
     if (typeof respond !== "function") throw new Error("Web Response only works in a flow started by Web Request Received");
-    respond(Math.floor(fields.status || 200), fields.body, fields.contentType || undefined);
+    const rawStatus = Number(fields.status);
+    const status = Number.isFinite(rawStatus) ? Math.max(100, Math.min(599, Math.floor(rawStatus))) : 200;
+    const cleanType = fields.contentType ? String(fields.contentType).replace(/[\r\n\0]+/g, " ").trim() : "";
+    respond(status, fields.body, cleanType || undefined);
   },
 };

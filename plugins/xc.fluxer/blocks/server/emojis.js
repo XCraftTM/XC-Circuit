@@ -49,32 +49,44 @@ module.exports = {
     text: { type: "text", description: "For added emojis: the emoji to put in a message (<:name:id>)." },
   },
   async run({ fields: f, ctx }) {
-    if (!f.server) throw new Error("Connect the server");
+    const server = await ctx.fluxer.server(f.server);
+    const asArray = ctx.fluxer.asArray || ((v) => (Array.isArray(v) ? v : v && typeof v.values === "function" ? [...v.values()] : []));
     const stickers = /Sticker/.test(f.action);
     const reason = String(f.reason ?? "").trim() || undefined;
     const name = String(f.name ?? "").trim();
-    const fetchAll = () => (stickers ? f.server.fetchStickers() : f.server.fetchEmojis());
-    const shape = (e) => ({ id: e.id, name: e.name, url: typeof e.url === "function" ? e.url() : e.url, animated: Boolean(e.animated) });
+    const fetchAll = async () => {
+      const fn = stickers ? server.fetchStickers : server.fetchEmojis;
+      if (typeof fn !== "function") throw new Error("Connect a valid server");
+      return asArray(await fn.call(server));
+    };
+    const shape = (e) => ({ id: e?.id, name: String(e?.name ?? ""), url: typeof e?.url === "function" ? e.url() : e?.url, animated: Boolean(e?.animated) });
     if (f.action === "listEmojis" || f.action === "listStickers") {
       const list = (await fetchAll()).map(shape);
       return { list, names: list.map((e) => e.name), item: null, text: "" };
     }
     if (f.action === "deleteEmoji" || f.action === "deleteSticker") {
       if (!name) throw new Error("Give the name or id to delete");
-      const found = (await fetchAll()).find((e) => e.id === name || e.name === name);
+      const low = name.toLowerCase();
+      const found = (await fetchAll()).find((e) => e && (String(e.id) === name || String(e.name ?? "").toLowerCase() === low));
       if (!found) throw new Error(`No ${stickers ? "sticker" : "emoji"} named ${name}`);
+      if (typeof found.delete !== "function") throw new Error(`Couldn't delete ${stickers ? "sticker" : "emoji"} ${name}`);
       await found.delete(reason);
       return { list: [], names: [], item: null, text: "" };
+    }
+    if (f.action !== "createEmoji" && f.action !== "createSticker") {
+      throw new Error(`Unknown action "${f.action}"`);
     }
     if (!name) throw new Error("Give it a name");
     const image = await ctx.fluxer.imageData(f.image);
     if (!image) throw new Error("Give a link to the image");
     if (stickers) {
+      if (typeof server.createSticker !== "function") throw new Error("Connect a valid server");
       const tags = String(f.tags ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-      const sticker = await f.server.createSticker({ name, image, description: String(f.description ?? "").trim() || null, tags, reason });
+      const sticker = await server.createSticker({ name, image, description: String(f.description ?? "").trim() || null, tags, reason });
       return { list: [], names: [], item: sticker, text: "" };
     }
-    const emoji = await f.server.createEmoji({ name, image, reason });
+    if (typeof server.createEmoji !== "function") throw new Error("Connect a valid server");
+    const emoji = await server.createEmoji({ name, image, reason });
     return { list: [], names: [], item: emoji, text: `<${emoji.animated ? "a" : ""}:${emoji.name}:${emoji.id}>` };
   },
 };

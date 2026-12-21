@@ -37,20 +37,23 @@ module.exports = {
   },
   listen(ctx, emit) {
     const client = ctx.fluxer.client;
-    const resolveChannel = (stage) => stage?.channel ?? client.channels?.get?.(stage?.channelId) ?? null;
-    const resolveGuild = (stage) => stage?.guild ?? client.guilds?.get?.(stage?.guildId) ?? null;
+    const getChannel = (id) => (id != null ? (client.channels?.get?.(String(id)) ?? client.channels?.cache?.get?.(String(id)) ?? null) : null);
+    const getGuild = (id) => (id != null ? (client.guilds?.get?.(String(id)) ?? null) : null);
+    const resolveChannel = (stage) => stage?.channel ?? getChannel(stage?.channelId ?? stage?.channel_id);
+    const resolveGuild = (stage) => stage?.guild ?? getGuild(stage?.guildId ?? stage?.guild_id);
     const emitStage = (stage, before = null) => {
+      if (!stage) return;
       const channel = resolveChannel(stage);
       const c = channel?.counts;
       emit({
         channel,
         server: resolveGuild(stage),
-        topic: stage?.topic ?? "",
-        beforeTopic: before?.topic ?? "",
-        listeners: Number(c?.listenerCount ?? 0),
-        speakers: Number(c?.speakerCount ?? 0),
-        requests: Number(c?.requestCount ?? 0),
-        stage: stage ?? null,
+        topic: String(stage?.topic ?? ""),
+        beforeTopic: String(before?.topic ?? ""),
+        listeners: Number(c?.listenerCount ?? c?.listener_count ?? 0) || 0,
+        speakers: Number(c?.speakerCount ?? c?.speaker_count ?? 0) || 0,
+        requests: Number(c?.requestCount ?? c?.request_count ?? 0) || 0,
+        stage,
       });
     };
 
@@ -60,17 +63,18 @@ module.exports = {
       client.on("stageInstanceDelete", (stage) => emitStage(stage));
     } else if (ctx.fields.when === "counts") {
       client.on("stageCountsUpdate", (payload) => {
-        const channel = client.channels?.get?.(payload?.channelId) ?? null;
-        const server = client.guilds?.get?.(payload?.guildId) ?? null;
+        if (!payload) return;
+        const channel = getChannel(payload?.channelId ?? payload?.channel_id);
+        const server = getGuild(payload?.guildId ?? payload?.guild_id);
         const stage = channel?.stageInstance ?? null;
         emit({
           channel,
           server,
-          topic: stage?.topic ?? "",
+          topic: String(stage?.topic ?? ""),
           beforeTopic: "",
-          listeners: Number(payload?.listenerCount ?? 0),
-          speakers: Number(payload?.speakerCount ?? 0),
-          requests: Number(payload?.requestCount ?? 0),
+          listeners: Number(payload?.listenerCount ?? payload?.listener_count ?? 0) || 0,
+          speakers: Number(payload?.speakerCount ?? payload?.speaker_count ?? 0) || 0,
+          requests: Number(payload?.requestCount ?? payload?.request_count ?? 0) || 0,
           stage,
         });
       });

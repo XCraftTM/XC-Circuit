@@ -1,3 +1,26 @@
+function safeStringify(v, space) {
+  if (v === undefined) return "";
+  const stack = [];
+  try {
+    const out = JSON.stringify(
+      v,
+      function (_key, val) {
+        if (typeof val === "bigint") return val.toString();
+        if (val !== null && typeof val === "object") {
+          while (stack.length && stack[stack.length - 1] !== this) stack.pop();
+          if (stack.includes(val)) return "[Circular]";
+          stack.push(val);
+        }
+        return val;
+      },
+      space,
+    );
+    return out === undefined ? "" : out;
+  } catch (e) {
+    throw new Error(`Could not turn that value into JSON: ${e.message}`);
+  }
+}
+
 module.exports = {
   id: "core.json",
   kind: "value",
@@ -27,7 +50,14 @@ module.exports = {
     return { outputs: { result: { type: values.direction === "stringify" ? "text" : "any", description: "The result." } } };
   },
   run({ fields }) {
-    if (fields.direction === "stringify") return { result: JSON.stringify(fields.input, null, fields.pretty ? 2 : 0) };
-    return { result: typeof fields.input === "string" ? JSON.parse(fields.input) : fields.input };
+    if (fields.direction === "stringify") {
+      return { result: safeStringify(fields.input, fields.pretty ? 2 : 0) };
+    }
+    if (typeof fields.input !== "string") return { result: fields.input };
+    try {
+      return { result: JSON.parse(fields.input) };
+    } catch (e) {
+      throw new Error(`Invalid JSON: ${e.message}`);
+    }
   },
 };

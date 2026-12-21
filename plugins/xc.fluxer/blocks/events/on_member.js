@@ -26,10 +26,14 @@ module.exports = {
     server: { type: "fluxer.server", description: "The server." },
   },
   listen(ctx, emit) {
+    const client = ctx.fluxer.client;
     const event = ctx.fields.when === "leave" ? "guildMemberRemove" : "guildMemberAdd";
-    ctx.fluxer.client.on(event, (member) => {
-      if (ctx.fields.ignoreBots && member.user?.bot) return;
-      emit({ member, user: member.user, server: member.guild });
+    client.on(event, (member) => {
+      if (!member) return;
+      const user = member.user ?? (member.id != null ? (client.users?.get?.(String(member.id)) ?? null) : null);
+      if (ctx.fields.ignoreBots && user?.bot) return;
+      const server = member.guild ?? (member.guildId != null ? (client.guilds?.get?.(String(member.guildId)) ?? null) : null);
+      emit({ member, user, server });
     });
   },
 };

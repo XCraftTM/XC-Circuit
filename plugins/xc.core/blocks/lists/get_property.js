@@ -1,3 +1,5 @@
+const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
+
 module.exports = {
   id: "core.get_property",
   kind: "value",
@@ -30,7 +32,10 @@ module.exports = {
   },
   run({ fields }) {
     let v = fields.object;
-    for (const k of String(fields.path || "").split(".").filter(Boolean)) v = v == null ? undefined : v[k];
+    for (const k of String(fields.path ?? "").split(".").map((s) => s.trim()).filter(Boolean)) {
+      if (FORBIDDEN.has(k)) return { value: undefined };
+      v = v == null ? undefined : v[k];
+    }
     return { value: v };
   },
 };

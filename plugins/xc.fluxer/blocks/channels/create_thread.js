@@ -33,19 +33,21 @@ module.exports = {
     thread: { type: "fluxer.thread", description: "The new thread." },
   },
   async run({ fields: f, ctx }) {
-    const name = String(f.name ?? "").trim().slice(0, 100) || "Thread";
-    const autoArchiveDuration = Number(f.archive) || 1440;
+    const name = (typeof f.name === "object" ? "" : String(f.name ?? "")).trim().slice(0, 100) || "Thread";
+    const parsedArchive = typeof f.archive === "object" ? NaN : Number(f.archive);
+    const autoArchiveDuration = [60, 1440, 4320, 10080].includes(parsedArchive) ? parsedArchive : 1440;
     if (f.from === "message") {
-      if (!f.message) throw new Error("Connect the message");
+      if (!f.message || typeof f.message.startThread !== "function") throw new Error("Connect the message to start a thread on");
       return { thread: await f.message.startThread({ name, autoArchiveDuration }) };
     }
     const channel = await ctx.fluxer.channel(f.channel);
     if (!channel.threads) throw new Error("This channel can't have threads");
     if (f.from === "forum") {
-      const text = String(f.text ?? "").trim();
+      if (typeof channel.threads.createPost !== "function") throw new Error("Connect a forum or media channel to create a post");
+      const text = (typeof f.text === "object" ? "" : String(f.text ?? "")).trim();
       if (!text) throw new Error("A forum post needs a first message");
-      const appliedTags = String(f.tags ?? "")
-        .split(/[,\s]+/)
+      const rawTags = Array.isArray(f.tags) ? f.tags.map((s) => (typeof s === "object" ? "" : String(s ?? ""))) : (typeof f.tags === "object" ? "" : String(f.tags ?? "")).split(/[,\s]+/);
+      const appliedTags = rawTags
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 5);
@@ -53,6 +55,10 @@ module.exports = {
       if (appliedTags.length) opts.appliedTags = appliedTags;
       return { thread: await channel.threads.createPost(opts) };
     }
-    return { thread: await channel.threads.create({ name, autoArchiveDuration }) };
+    if (f.from === "channel") {
+      if (typeof channel.threads.create !== "function") throw new Error("This channel can't have threads");
+      return { thread: await channel.threads.create({ name, autoArchiveDuration }) };
+    }
+    throw new Error(`Unknown thread source "${f.from}"`);
   },
 };

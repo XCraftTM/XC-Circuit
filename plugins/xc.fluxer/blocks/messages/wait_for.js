@@ -33,41 +33,84 @@ module.exports = {
   },
   async run({ fields: f, ctx }) {
     const client = ctx.fluxer.client;
-    const fromId = f.from ? ctx.fluxer.id(f.from, "user") : null;
-    const ms = Math.min(900, Math.max(1, Number(f.seconds) || 60)) * 1000;
+    const hasFrom = f.from != null && (typeof f.from === "object" || String(f.from).trim() !== "");
+    const fromId = hasFrom ? ctx.fluxer.id(f.from, "user") : null;
+    if (hasFrom && !fromId) throw new Error("From isn't a valid user, member or user id");
+    const rawSec = typeof f.seconds === "object" ? NaN : Number(f.seconds);
+    const ms = Math.min(900, Number.isFinite(rawSec) && rawSec > 0 ? rawSec : 60) * 1000;
     let channelId = null;
     let messageId = null;
     if (f.kind === "reaction") {
-      if (!f.message) throw new Error("Connect the message");
+      if (!f.message || f.message.id == null) throw new Error("Connect the message");
       messageId = String(f.message.id);
     } else {
-      channelId = String((await ctx.fluxer.channel(f.channel)).id);
+      const ch = await ctx.fluxer.channel(f.channel);
+      if (ch.id == null) throw new Error("Connect a valid channel");
+      channelId = String(ch.id);
     }
-    const want = String(f.emoji ?? "").trim();
-    const contains = String(f.contains ?? "").toLowerCase();
-    const got = await new Promise((resolve) => {
-      let timer;
+    const want = (typeof f.emoji === "object" ? "" : String(f.emoji ?? "")).trim();
+    const contains = (typeof f.contains === "object" ? "" : String(f.contains ?? "")).toLowerCase();
+    const eventName = f.kind === "reaction" ? "messageReactionAdd" : "messageCreate";
+    const matchesEmoji = (e) => {
+      if (!want) return true;
+      if (typeof ctx.fluxer.matchEmoji === "function") return ctx.fluxer.matchEmoji(want, e);
+      const name = e?.name != null ? String(e.name) : "";
+      const eid = e?.id != null ? String(e.id) : "";
+      return want === name || (eid !== "" && (want === eid || want === `${name}:${eid}` || want === `a:${name}:${eid}` || want === `<:${name}:${eid}>` || want === `<a:${name}:${eid}>`));
+    };
+    const signal = ctx.abortSignal;
+    if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+
+    const got = await new Promise((resolve, reject) => {
+      let timer = null;
+      let settled = false;
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (typeof client.off === "function") client.off(eventName, handler);
+        else if (typeof client.removeListener === "function") client.removeListener(eventName, handler);
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
       const done = (value) => {
-        clearTimeout(timer);
-        client.off(f.kind === "reaction" ? "messageReactionAdd" : "messageCreate", handler);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(value);
       };
-      const handler = async (x) => {
-        if (f.kind === "reaction") {
-          if (String(x.messageId) !== messageId) return;
-          const e = x.emoji || {};
-          if (want && want !== e.name && want !== `<:${e.name}:${e.id}>` && want !== String(e.id)) return;
-          const user = x.user ?? (await client.users.resolve(x.userId).catch(() => null));
-          if (fromId ? String(x.userId) !== fromId : user?.bot) return;
-          done({ answer: null, content: e.id ? `<${e.animated ? "a" : ""}:${e.name}:${e.id}>` : e.name, user });
-        } else {
-          if (String(x.channelId) !== channelId) return;
-          if (fromId ? String(x.author?.id) !== fromId : x.author?.bot) return;
-          if (contains && !String(x.content ?? "").toLowerCase().includes(contains)) return;
-          done({ answer: x, content: x.content ?? "", user: x.author ?? null });
-        }
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(signal.reason ?? new Error("Aborted"));
       };
-      client.on(f.kind === "reaction" ? "messageReactionAdd" : "messageCreate", handler);
+      const handler = async (x) => {
+        try {
+          if (!x || settled) return;
+          if (f.kind === "reaction") {
+            if (String(x.messageId ?? x.message_id ?? "") !== messageId) return;
+            const e = x.emoji || {};
+            if (!matchesEmoji(e)) return;
+            const uid = x.userId ?? x.user_id;
+            const user =
+              x.user ??
+              (uid != null && typeof client.users?.resolve === "function"
+                ? await client.users.resolve(String(uid)).catch(() => null)
+                : null);
+            if (fromId ? String(uid ?? user?.id ?? "") !== fromId : user?.bot) return;
+            const name = e.name != null ? String(e.name) : "";
+            done({ answer: null, content: e.id != null ? `<${e.animated ? "a" : ""}:${name}:${e.id}>` : name, user: user ?? null });
+          } else {
+            if (String(x.channelId ?? x.channel?.id ?? "") !== channelId) return;
+            if (fromId ? String(x.author?.id ?? "") !== fromId : x.author?.bot) return;
+            if (contains && !String(x.content ?? "").toLowerCase().includes(contains)) return;
+            done({ answer: x, content: String(x.content ?? ""), user: x.author ?? null });
+          }
+        } catch {}
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      client.on(eventName, handler);
       timer = setTimeout(() => done(null), ms);
     });
     if (!got) {

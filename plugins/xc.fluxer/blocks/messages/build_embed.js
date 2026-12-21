@@ -30,8 +30,8 @@ module.exports = {
   },
   run({ fields, ctx }) {
     const embed = ctx.fluxer.embed(fields.embed, (s) => ctx.fill(s, fields));
-    if (!embed.title && !embed.description && !embed.fields && !embed.image && !embed.thumbnail) {
-      throw new Error("The embed is empty: give it a title, text, a field or a picture");
+    if (!embed.title && !embed.description && !embed.fields && !embed.image && !embed.thumbnail && !embed.author && !embed.footer) {
+      throw new Error("The embed is empty: give it a title, text, a field, an author, a footer or a picture");
     }
     return { embed };
   },

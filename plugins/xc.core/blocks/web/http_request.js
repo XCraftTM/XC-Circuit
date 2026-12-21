@@ -1,5 +1,23 @@
 const METHODS = { GET: "GET", POST: "POST", PUT: "PUT", PATCH: "PATCH", DELETE: "DELETE" };
 
+function safeJson(v) {
+  const stack = [];
+  try {
+    const out = JSON.stringify(v, function (_key, val) {
+      if (typeof val === "bigint") return val.toString();
+      if (val !== null && typeof val === "object") {
+        while (stack.length && stack[stack.length - 1] !== this) stack.pop();
+        if (stack.includes(val)) return "[Circular]";
+        stack.push(val);
+      }
+      return val;
+    });
+    return out === undefined ? "null" : out;
+  } catch (e) {
+    throw new Error(`Could not turn the request body into JSON: ${e.message}`);
+  }
+}
+
 module.exports = {
   id: "core.http_request",
   kind: "action",
@@ -31,25 +49,44 @@ module.exports = {
     data: { type: "any", description: "The answer: an object when it is JSON, otherwise text." },
   },
   async run({ fields, ctx }) {
+    const url = String(fields.url ?? "").trim();
+    if (!url) throw new Error("Web Request needs a URL");
+    const method = Object.prototype.hasOwnProperty.call(METHODS, fields.method) ? fields.method : "GET";
     const headers = {};
     for (const line of String(fields.headers || "").split(/\r?\n/)) {
       const i = line.indexOf(":");
-      if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      if (i > 0) {
+        const name = line.slice(0, i).trim().replace(/[\r\n\0]+/g, "");
+        const val = line.slice(i + 1).trim().replace(/[\r\n\0]+/g, " ");
+        if (name && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) headers[name] = val;
+      }
     }
-    const init = { method: fields.method, headers, signal: AbortSignal.timeout((fields.timeoutSeconds || 15) * 1000) };
-    if (["POST", "PUT", "PATCH"].includes(fields.method) && fields.body !== undefined) {
-      init.body = typeof fields.body === "string" ? fields.body : JSON.stringify(fields.body);
-      headers["Content-Type"] ??= "application/json";
+    const rawTimeout = Number(fields.timeoutSeconds);
+    const timeoutSec = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(3600, Math.max(1, rawTimeout)) : 15;
+    const timeoutSignal = AbortSignal.timeout(timeoutSec * 1000);
+    const signal = ctx.abortSignal && typeof AbortSignal.any === "function" ? AbortSignal.any([timeoutSignal, ctx.abortSignal]) : timeoutSignal;
+    const init = { method, headers, signal };
+    if (["POST", "PUT", "PATCH"].includes(method) && fields.body !== undefined) {
+      init.body = typeof fields.body === "string" ? fields.body : safeJson(fields.body);
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+        headers["Content-Type"] = "application/json";
+      }
     }
     // An address the author typed goes anywhere; one from ${…} or a wire only to the public web.
-    const publicOnly = !ctx.authored("url") && !fields.privateOk;
-    const { res, body } = await ctx.util.fetch(fields.url, init, { publicOnly, maxBytes: (Number(fields.maxMb) || 10) * 1024 * 1024 });
+    const publicOnly = typeof ctx.authored === "function" ? !ctx.authored("url") && !fields.privateOk : !fields.privateOk;
+    const rawMax = Number(fields.maxMb);
+    const maxMb = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(500, Math.max(1, rawMax)) : 10;
+    const { res, body } = await ctx.util.fetch(url, init, { publicOnly, maxBytes: maxMb * 1024 * 1024 });
     const text = body.toString("utf8");
     let data = text;
     try {
       data = JSON.parse(text);
     } catch {}
-    if (!res.ok) throw Object.assign(new Error(`${fields.method} ${fields.url} answered ${res.status}`), { code: res.status });
+    if (!res.ok) {
+      const snippet = text.replace(/\s+/g, " ").trim().slice(0, 200);
+      const msg = `${method} ${url} answered ${res.status}${snippet ? `: ${snippet}` : ""}`;
+      throw Object.assign(new Error(msg), { code: res.status });
+    }
     return { status: res.status, data };
   },
 };

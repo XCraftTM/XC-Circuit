@@ -38,7 +38,11 @@ module.exports = {
     const fn = new AsyncFunction("inputs", "ctx", "require", String(fields.code || ""));
     const out = await fn(inputs, ctx, ctx.require || require);
     const names = namesOf(fields.outputs, OWN);
-    if (out && typeof out === "object" && !Array.isArray(out)) return out;
+    if (out && typeof out === "object" && !Array.isArray(out)) {
+      const proto = Object.getPrototypeOf(out);
+      const isPlain = proto === Object.prototype || proto === null;
+      if (isPlain || names.some((k) => k in out)) return out;
+    }
     return names.length ? { [names[0]]: out } : {};
   },
 };

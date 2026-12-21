@@ -24,6 +24,9 @@ module.exports = {
   },
   listen(ctx, emit) {
     // guildCreate fires only for servers joined after the login, not for the ones the bot was in already.
-    ctx.fluxer.client.on(ctx.fields.when === "leave" ? "guildDelete" : "guildCreate", (server) => emit({ server }));
+    ctx.fluxer.client.on(ctx.fields.when === "leave" ? "guildDelete" : "guildCreate", (server) => {
+      if (!server) return;
+      emit({ server });
+    });
   },
 };

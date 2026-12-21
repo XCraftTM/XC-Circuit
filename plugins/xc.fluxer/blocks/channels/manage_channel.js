@@ -54,30 +54,52 @@ module.exports = {
     channel: { type: "fluxer.channel?", description: "The created or changed channel." },
   },
   async run({ fields, ctx }) {
-    const name = String(fields.name ?? "").trim();
-    const topic = String(fields.topic ?? "").trim();
-    const parentId = ctx.fluxer.id(fields.parent, "channel");
+    const str = (v) => (v == null || typeof v === "object" ? "" : String(v)).trim();
+    const name = str(fields.name);
+    const topic = str(fields.topic);
+    const hasParent = fields.parent != null && (typeof fields.parent === "object" || String(fields.parent).trim() !== "");
+    const parentId = hasParent ? ctx.fluxer.id(fields.parent, "channel") : null;
+    if (hasParent && !parentId) throw new Error("Category isn't a valid channel or category id");
     if (fields.action === "create") {
-      if (!fields.server) throw new Error("Connect the server");
+      const server = await ctx.fluxer.server(fields.server);
+      if (typeof server.createChannel !== "function") throw new Error("Connect a valid server");
       if (!name) throw new Error("Give the channel a name");
       const type = Number(fields.kind) || 0;
       const create = { name, type, topic: topic || undefined, parentId: parentId || undefined };
-      const url = String(fields.url ?? "").trim();
-      if (type === 998 && url) create.url = url;
-      const channel = await fields.server.createChannel(create);
+      const url = str(fields.url);
+      if (type === 998 && url) {
+        if (!/^https?:\/\/\S+$/i.test(url)) throw new Error(`Link address isn't a valid web address (https://…): "${url}"`);
+        create.url = url;
+      }
+      const channel = await server.createChannel(create);
       return { channel };
     }
     const channel = await ctx.fluxer.channel(fields.channel);
     if (fields.action === "delete") {
+      if (typeof channel.delete !== "function") throw new Error("This channel can't be deleted");
       await channel.delete();
       return { channel: null };
     }
+    if (fields.action !== "edit") throw new Error(`Unknown channel action "${fields.action}"`);
     const changes = {};
     if (name) changes.name = name;
     if (topic) changes.topic = topic;
     if (parentId) changes.parentId = parentId;
-    let changed = Object.keys(changes).length ? await channel.edit(changes) : channel;
-    const slow = Math.round(Number(fields.slowmode));
+    let changed = channel;
+    if (Object.keys(changes).length) {
+      if (typeof channel.edit !== "function") throw new Error("This channel can't be edited");
+      changed = await channel.edit(changes);
+    }
+    const slowRaw = fields.slowmode;
+    const slowEmpty =
+      slowRaw === "" ||
+      slowRaw === null ||
+      slowRaw === undefined ||
+      typeof slowRaw === "object" ||
+      typeof slowRaw === "symbol" ||
+      (typeof slowRaw === "string" && !slowRaw.trim());
+    const slowNum = slowEmpty ? -1 : Number(slowRaw);
+    const slow = Number.isFinite(slowNum) ? Math.min(21600, Math.round(slowNum)) : -1;
     if (slow >= 0 && typeof channel.setSlowmode === "function") changed = await channel.setSlowmode(slow);
     return { channel: changed ?? channel };
   },

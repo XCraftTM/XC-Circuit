@@ -40,9 +40,14 @@ module.exports = {
     const take = fields.take || "values";
     let entries;
     if (v == null || v === "") return { list: [], count: 0 };
-    if (Array.isArray(v)) return { list: v, count: v.length };
-    if (v instanceof Map) entries = [...v.entries()];
-    else if (v instanceof Set || (iterable(v) && typeof v !== "string")) {
+    if (Array.isArray(v)) {
+      const copy = [...v];
+      return { list: copy, count: copy.length };
+    }
+    if (v instanceof Date) return { list: [v], count: 1 };
+    if (v instanceof Map || (typeof v === "object" && typeof v.entries === "function" && typeof v.get === "function" && typeof v.has === "function")) {
+      entries = [...v.entries()];
+    } else if (v instanceof Set || (iterable(v) && typeof v !== "string")) {
       const items = [...v];
       return { list: items, count: items.length };
     } else if (typeof v === "object") entries = Object.entries(v);

@@ -21,6 +21,10 @@ module.exports = {
     avatar: { type: "text", description: "Their avatar's link now." },
   },
   listen(ctx, emit) {
-    ctx.fluxer.client.on("userUpdate", (user) => emit({ user, username: user?.username ?? "", avatar: user?.displayAvatarURL?.() ?? "" }));
+    ctx.fluxer.client.on("userUpdate", (a, b) => {
+      const user = b ?? a;
+      if (!user) return;
+      emit({ user, username: String(user?.username ?? ""), avatar: user?.displayAvatarURL?.() ?? "" });
+    });
   },
 };

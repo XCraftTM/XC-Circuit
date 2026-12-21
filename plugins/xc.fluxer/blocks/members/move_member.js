@@ -27,7 +27,10 @@ module.exports = {
   },
   async run({ fields: f, ctx }) {
     const member = await ctx.fluxer.member(f.who, f.server);
-    const channelId = f.channel ? ctx.fluxer.id(f.channel, "channel") : null;
+    if (typeof member.move !== "function") throw new Error("Can't move this member in voice");
+    const hasChannel = f.channel != null && (typeof f.channel === "object" || String(f.channel).trim() !== "");
+    const channelId = hasChannel ? ctx.fluxer.id(f.channel, "channel") : null;
+    if (hasChannel && !channelId) throw new Error("Channel isn't a valid voice channel or channel id");
     await member.move(channelId);
     return { member };
   },

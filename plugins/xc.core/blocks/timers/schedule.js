@@ -1,29 +1,59 @@
 const WHEN = { in: "After a while", at: "At a time" };
 const UNIT_MS = { ms: 1, s: 1000, sec: 1000, second: 1000, seconds: 1000, m: 60000, min: 60000, mins: 60000, minute: 60000, minutes: 60000, h: 3600000, hr: 3600000, hrs: 3600000, hour: 3600000, hours: 3600000, d: 86400000, day: 86400000, days: 86400000, w: 604800000, week: 604800000, weeks: 604800000 };
 
+const MAX_DATE_MS = 8.64e15;
+
 /** "10m", "1h 30m", "3 days"; a plain number counts as seconds. */
 function duration(text) {
-  if (typeof text === "number") return text * 1000;
-  const s = String(text ?? "").trim().toLowerCase();
-  if (/^\d+(\.\d+)?$/.test(s)) return Number(s) * 1000;
+  if (typeof text === "number") {
+    if (!Number.isFinite(text) || text < 0) throw new Error(`"${text}" isn't a time such as 10m, 1h 30m or 3d`);
+    return text * 1000;
+  }
+  if (text == null || typeof text === "boolean") throw new Error(`"${text}" isn't a time such as 10m, 1h 30m or 3d`);
+  const s = String(text).trim().toLowerCase();
+  if (!s) throw new Error(`"${text}" isn't a time such as 10m, 1h 30m or 3d`);
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    const ms = Number(s) * 1000;
+    if (!Number.isFinite(ms)) throw new Error(`"${text}" is too large for a timer`);
+    return ms;
+  }
   let total = 0;
+  let pos = 0;
   let found = false;
   for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/g)) {
+    if (s.slice(pos, m.index).trim() !== "") throw new Error(`"${text}" isn't a time such as 10m, 1h 30m or 3d`);
     const unit = UNIT_MS[m[2]];
     if (!unit) throw new Error(`Unknown time unit "${m[2]}" (use s, m, h, d or w)`);
     total += Number(m[1]) * unit;
+    pos = m.index + m[0].length;
     found = true;
   }
-  if (!found) throw new Error(`"${text}" isn't a time such as 10m, 1h 30m or 3d`);
+  if (!found || s.slice(pos).trim() !== "" || !Number.isFinite(total)) throw new Error(`"${text}" isn't a time such as 10m, 1h 30m or 3d`);
   return total;
 }
 
-/** A date, a timestamp in ms, or text such as 2026-12-24 18:00. */
+/** A date, a timestamp in seconds or ms, or text such as 2026-12-24 18:00. */
 function moment(v) {
-  if (v instanceof Date) return v.getTime();
-  if (typeof v === "number" || /^\d{10,}$/.test(String(v ?? "").trim())) return Number(v);
-  const t = Date.parse(String(v ?? "").trim());
-  if (Number.isNaN(t)) throw new Error(`"${v}" isn't a time such as 2026-12-24 18:00`);
+  let t;
+  if (v instanceof Date) {
+    t = v.getTime();
+  } else if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new Error(`"${v}" isn't a time such as 2026-12-24 18:00`);
+    t = Math.abs(v) < 1e11 ? v * 1000 : v;
+  } else if (v == null || typeof v === "boolean") {
+    throw new Error(`"${v}" isn't a time such as 2026-12-24 18:00`);
+  } else {
+    const s = String(v).trim();
+    if (/^-?\d{9,13}$/.test(s)) {
+      const n = Number(s);
+      t = Math.abs(n) < 1e11 ? n * 1000 : n;
+    } else {
+      t = Date.parse(s);
+    }
+  }
+  if (!Number.isFinite(t) || Math.abs(t) > MAX_DATE_MS) {
+    throw new Error(`"${v}" isn't a valid time (must be a date within supported range)`);
+  }
   return t;
 }
 
@@ -59,7 +89,11 @@ module.exports = {
   },
   async run({ fields, ctx }) {
     const due = fields.when === "at" ? moment(fields.at) : Date.now() + duration(fields.wait);
-    const t = await ctx.timers.schedule({ name: fields.name, due, data: fields.data, key: String(fields.key || "").trim() || undefined });
+    if (!Number.isFinite(due) || Math.abs(due) > MAX_DATE_MS) {
+      throw new Error("Scheduled time is outside the range JavaScript can handle");
+    }
+    const name = String(fields.name ?? "").trim();
+    const t = await ctx.timers.schedule({ name, due, data: fields.data, key: String(fields.key || "").trim() || undefined });
     return { id: t.id, due: new Date(t.due), replaced: t.replaced };
   },
 };

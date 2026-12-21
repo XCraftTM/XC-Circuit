@@ -22,6 +22,9 @@ module.exports = {
     name: { type: "text", description: "Its name now." },
   },
   listen(ctx, emit) {
-    ctx.fluxer.client.on("guildUpdate", (before, server) => emit({ server, before: before ?? null, nameBefore: before?.name ?? "", name: server?.name ?? "" }));
+    ctx.fluxer.client.on("guildUpdate", (before, server) => {
+      if (!server) return;
+      emit({ server, before: before ?? null, nameBefore: String(before?.name ?? ""), name: String(server?.name ?? "") });
+    });
   },
 };

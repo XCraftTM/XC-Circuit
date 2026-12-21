@@ -4,12 +4,16 @@
  * library gives is used when there is one.
  */
 async function ping(c) {
-  const known = c.ws && c.ws.ping;
-  if (typeof known === "number" && known >= 0) return Math.round(known);
-  if (!c.rest || !c.user) return 0;
-  const start = performance.now();
-  await c.rest.get("/users/@me");
-  return Math.round(performance.now() - start);
+  const known = c?.ws && c.ws.ping;
+  if (typeof known === "number" && Number.isFinite(known) && known >= 0) return Math.round(known);
+  if (!c?.rest || typeof c.rest.get !== "function" || !c.user) return 0;
+  try {
+    const start = performance.now();
+    await c.rest.get("/users/@me");
+    return Math.round(performance.now() - start);
+  } catch {
+    return 0;
+  }
 }
 
 module.exports = {
@@ -36,11 +40,12 @@ module.exports = {
   },
   async run({ ctx }) {
     const c = ctx.fluxer.client;
+    const rawUp = Number(c?.uptime ?? 0);
     return {
-      bot: c.user ?? null,
-      servers: c.guilds?.size ?? 0,
+      bot: c?.user ?? null,
+      servers: c?.guilds?.size ?? 0,
       ping: await ping(c),
-      uptime: Math.round((c.uptime ?? 0) / 1000),
+      uptime: Number.isFinite(rawUp) && rawUp > 0 ? Math.round(rawUp / 1000) : 0,
     };
   },
 };

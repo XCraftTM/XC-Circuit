@@ -28,15 +28,17 @@ module.exports = {
   },
   run({ fields }) {
     const s = fields.server;
-    if (!s) throw new Error("Connect the server");
+    if (!s || typeof s !== "object" || s.username !== undefined || s.author !== undefined || typeof s.isTextBased === "function") {
+      throw new Error("Connect the server");
+    }
     return {
-      name: s.name ?? "",
-      id: s.id,
-      members: s.memberCount ?? 0,
-      ownerId: s.ownerId ?? "",
+      name: String(s.name ?? ""),
+      id: s.id != null ? String(s.id) : "",
+      members: s.memberCount ?? s.approximateMemberCount ?? 0,
+      ownerId: s.ownerId != null ? String(s.ownerId) : "",
       icon: s.iconURL?.() ?? "",
       createdAt: s.createdAt ?? null,
-      systemChannelId: s.systemChannelId ?? "",
+      systemChannelId: s.systemChannelId != null ? String(s.systemChannelId) : "",
     };
   },
 };

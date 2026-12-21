@@ -42,6 +42,11 @@ assert.strictEqual(run("dates/now.js", { date: xmas, format: "discord_F" }).text
 assert.strictEqual(run("dates/now.js", { date: xmas, format: "relative" }).text, `<t:${xmas.getTime() / 1000}:R>`);
 assert.strictEqual(o.unix, xmas.getTime() / 1000);
 assert.throws(() => run("dates/now.js", { add: "3 fortnights" }), /Unknown time unit/);
+assert.strictEqual(run("dates/now.js", { date: String(xmas.getTime()), format: "iso" }).text, xmas.toISOString(), "numeric ms string accepted");
+assert.throws(() => run("dates/now.js", { date: xmas, add: "1d -2h" }), /amount of time/);
+assert.throws(() => run("dates/now.js", { date: xmas, add: "1d garbage" }), /amount of time/);
+assert.throws(() => run("dates/now.js", { date: xmas, add: "999999999999w" }), /outside the range/);
+assert.throws(() => run("dates/now.js", { date: xmas, format: "custom", timeZone: "Mars/Olympus" }), (e) => e instanceof Error && !(e instanceof RangeError) && /Unknown time zone/.test(e.message));
 
 // ---- Read Date ----
 const read = (text, order) => run("dates/read_date.js", { text, order }).date;
@@ -54,6 +59,7 @@ assert.strictEqual(read("01/02/2027", "mdy").getTime(), local(2027, 1, 2), "mont
 assert.strictEqual(read("2026-12-24T18:00:00Z").getTime(), Date.UTC(2026, 11, 24, 18));
 assert.strictEqual(read("<t:1798131600:R>").getTime(), 1798131600000, "a Discord timestamp");
 assert.strictEqual(read("1798131600").getTime(), 1798131600000, "unix seconds");
+assert.strictEqual(read(-1798131600000).getTime(), -1798131600000, "negative ms timestamp preserved");
 const before = Date.now();
 const inTwo = read("in 2h").getTime() - before;
 assert.ok(inTwo >= 7200000 - 50 && inTwo <= 7200000 + 1000, "in 2h");
@@ -63,7 +69,11 @@ const t = new Date();
 t.setDate(t.getDate() + 1);
 assert.deepStrictEqual([tomorrow.getDate(), tomorrow.getHours(), tomorrow.getMinutes()], [t.getDate(), 9, 0]);
 assert.ok(read("18:30") > new Date(Date.now() - 1000), "a time alone is the next time it comes");
-for (const bad of ["", "soon", "31.02.2026", "25:00", "next blursday"]) assert.strictEqual(run("dates/read_date.js", { text: bad }).valid, false, bad);
+for (const bad of ["", "soon", "31.02.2026", "25:00", "next blursday", "12:30:60", "13pm", "0am", NaN, Infinity, 1e20, new Date(NaN), "in 999999999999w"]) {
+  const r = run("dates/read_date.js", { text: bad });
+  assert.strictEqual(r.valid, false, `invalid: ${String(bad)}`);
+  assert.strictEqual(r.date, null, `null date for invalid: ${String(bad)}`);
+}
 
 // ---- Time Between ----
 o = run("dates/time_between.js", { from: "2026-12-24T17:00:00Z", to: "2026-12-26T19:30:15Z" });
@@ -71,5 +81,24 @@ assert.deepStrictEqual([o.days, o.hours, o.minutes, o.text, o.past], [2, 50, 303
 assert.strictEqual(run("dates/time_between.js", { from: xmas, to: new Date(xmas.getTime() - 90000) }).past, true);
 o = run("dates/time_between.js", { from: { createdAt: new Date(Date.now() - 3 * 86400000) } });
 assert.strictEqual(o.days, 3, "a user counts from when the account was made; empty To is now");
+assert.throws(() => run("dates/time_between.js", { from: new Date(NaN) }), /isn't a date/);
+assert.throws(() => run("dates/time_between.js", { from: { createdAt: "nope" } }), /isn't a date/);
+assert.throws(() => run("dates/time_between.js", { from: true }), /isn't a date/);
+
+// ---- Duration ----
+assert.strictEqual(run("dates/duration.js", { direction: "parse", input: "1h 30m" }).ms, 5400000);
+assert.throws(() => run("dates/duration.js", { direction: "parse", input: "10m garbage" }), /isn't a duration/);
+assert.throws(() => run("dates/duration.js", { direction: "write", input: NaN }), /finite number/);
+assert.throws(() => run("dates/duration.js", { direction: "write", input: "abc" }), /finite number/);
+
+// ---- Text Tools & Regex ----
+assert.strictEqual(run("text/text_tools.js", { text: "😀a", tool: "replace", with: "", replacement: "X" }).result, "😀a", "empty replace is a no-op");
+assert.strictEqual(run("text/text_tools.js", { text: "hello", tool: "slice", with: "-3" }).result, "", "negative slice clamped to 0");
+assert.strictEqual(run("text/text_tools.js", { text: "Hello", tool: "regex", with: "/hello/i" }).result, true, "/pattern/flags supported");
+assert.throws(() => run("text/text_tools.js", { text: "hi", tool: "regex", with: "[unclosed" }), /Invalid pattern/);
+assert.throws(() => run("text/text_tools.js", { text: "hi", tool: "bogus" }), /Unknown text tool/);
+assert.strictEqual(run("text/regex.js", { text: "abc", pattern: null, mode: "test" }).matched, true);
+assert.throws(() => run("text/regex.js", { text: "abc", pattern: "[bad", mode: "first" }), /Invalid regex/);
+assert.throws(() => run("text/regex.js", { text: "abc", pattern: "a", mode: "bogus" }), /Unknown regex mode/);
 
 console.log("text and dates test passed");

@@ -1,12 +1,56 @@
-/** A path inside the bot's files folder (data/files); nothing outside it. */
+/** A path inside the bot's files folder (data/files); nothing outside it (including via symlinks). */
 function place(ctx, p) {
+  const fs = require("fs");
   const path = require("path");
-  const root = path.join(ctx.runtime.dataDir, "files");
+  const root = path.resolve(ctx.runtime.dataDir, "files");
   const raw = String(p ?? "").trim();
+  if (raw.includes("\0")) throw new Error(`"${p}" isn't a valid file path`);
   // A whole path on any system (/home/…, C:\…) is refused, not read as one inside the folder.
   if (path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw)) throw new Error(`"${p}" is a path on the computer: use one inside the bot's files folder, such as notes/today.txt`);
   const full = path.resolve(root, raw);
-  if (full !== root && !full.startsWith(root + path.sep)) throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+  const inside = (base, target) => norm(target) === norm(base) || norm(target).startsWith(norm(base) + path.sep);
+  if (!inside(root, full)) throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {}
+  const rel = path.relative(root, full);
+  if (rel) {
+    let cur = root;
+    for (const seg of rel.split(path.sep)) {
+      cur = path.join(cur, seg);
+      let lstat;
+      try {
+        lstat = fs.lstatSync(cur);
+      } catch (e) {
+        if (e.code === "ENOENT" || e.code === "ENOTDIR") break;
+        throw e;
+      }
+      if (lstat.isSymbolicLink()) {
+        let target;
+        try {
+          target = fs.realpathSync(cur);
+        } catch (e) {
+          if (e.code !== "ENOENT") throw e;
+          let hop = cur;
+          for (let i = 0; i < 16; i++) {
+            const linkTarget = fs.readlinkSync(hop);
+            const parentReal = fs.realpathSync(path.dirname(hop));
+            hop = path.resolve(parentReal, linkTarget);
+            if (!inside(realRoot, hop)) throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+            try {
+              if (!fs.lstatSync(hop).isSymbolicLink()) break;
+            } catch {
+              break;
+            }
+          }
+          target = hop;
+        }
+        if (!inside(realRoot, target)) throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+      }
+    }
+  }
   return full;
 }
 
@@ -44,15 +88,34 @@ module.exports = {
     const f = fields.from;
     const url = String((f && typeof f === "object" ? f.url || f.proxyURL : f) ?? "").trim();
     if (!/^https?:\/\//i.test(url)) throw new Error("Download File needs a web address (https://…) or an attachment");
-    const own = (f && typeof f === "object" && (f.name || f.filename)) || decodeURIComponent(new URL(url).pathname.split("/").pop() || "") || "download";
-    const name = String(own).replace(/[\\/:*?"<>|]/g, "_");
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error("Download File needs a valid web address (https://…)");
+    }
+    let own = f && typeof f === "object" && (f.name || f.filename);
+    if (!own) {
+      const seg = parsed.pathname.split("/").pop() || "";
+      try {
+        own = decodeURIComponent(seg);
+      } catch {
+        own = seg;
+      }
+    }
+    let name = String(own || "").replace(/[\\/:*?"<>|\0]/g, "_").trim();
+    if (!name || name === "." || name === "..") name = "download";
     const target = String(fields.path ?? "").trim();
     const full = place(ctx, !target || /[\\/]$/.test(target) ? `${target}${name}` : target);
-    const max = (Number(fields.maxMb) || 25) * 1024 * 1024;
+    const rawMax = Number(fields.maxMb);
+    const maxMb = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(500, Math.max(1, rawMax)) : 25;
+    const max = maxMb * 1024 * 1024;
     // An address the author typed goes anywhere; one from ${…} or a wire (an attachment, say) only to the public web.
-    const publicOnly = !ctx.authored("from") && !fields.privateOk;
-    const { res, body: bytes } = await ctx.util.fetch(url, { signal: AbortSignal.timeout(60000) }, { publicOnly, maxBytes: max });
-    if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+    const publicOnly = typeof ctx.authored === "function" ? !ctx.authored("from") && !fields.privateOk : !fields.privateOk;
+    const timeoutSignal = AbortSignal.timeout(60000);
+    const signal = ctx.abortSignal && typeof AbortSignal.any === "function" ? AbortSignal.any([timeoutSignal, ctx.abortSignal]) : timeoutSignal;
+    const { res, body: bytes } = await ctx.util.fetch(url, { signal }, { publicOnly, maxBytes: max });
+    if (!res.ok) throw new Error(`${parsed.host} answered ${res.status}`);
     await fs.mkdir(path.dirname(full), { recursive: true });
     await fs.writeFile(full, bytes);
     return { path: full, name: path.basename(full), size: bytes.length };

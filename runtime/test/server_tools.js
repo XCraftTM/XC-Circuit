@@ -303,6 +303,68 @@ const say = (message) => n("core.log", { message, level: "info" });
     await assert.rejects(require(blocks[id].file).run({ fields, ctx: toolsOnly }), /Servers given on a block are off/, id);
   }
 
+  // Hardening regression tests for Server Tools.
+  const allAllowed = { runtime: { setting: () => true, secret: () => "" } };
+  const mcBlock = require(blocks["server.minecraft_status"].file);
+  const rconBlock = require(blocks["server.rcon_command"].file);
+  const sshBlock = require(blocks["server.ssh_command"].file);
+  const dockerBlock = require(blocks["server.docker"].file);
+  const portBlock = require(blocks["server.port_check"].file);
+  const usageBlock = require(blocks["server.server_usage"].file);
+
+  // Minecraft: short Bedrock UDP packet (<35 bytes) doesn't crash Node.js; invalid port & private IP rejected.
+  const badBedrock = dgram.createSocket("udp4");
+  await new Promise((r) => badBedrock.bind(0, "127.0.0.1", r));
+  badBedrock.on("message", (_m, from) => badBedrock.send(Buffer.from([0x1c, 0, 1, 2]), from.port, from.address));
+  const mcShort = await mcBlock.run({ fields: { edition: "bedrock", address: `127.0.0.1:${badBedrock.address().port}`, seconds: 2 }, ctx: { authored: () => true } });
+  assert.strictEqual(mcShort.online, false);
+  assert.ok(mcShort.error.includes("Bedrock"), mcShort.error);
+  badBedrock.close();
+  await assert.rejects(() => mcBlock.run({ fields: { edition: "java", address: "127.0.0.1:70000" }, ctx: { authored: () => true } }), /invalid port/i);
+  await assert.rejects(() => mcBlock.run({ fields: { edition: "java", address: "127.0.0.1:25565", privateOk: false }, ctx: { authored: () => false } }), /private network/i);
+
+  // RCON: malicious negative size (-4) rejects cleanly instead of 100% CPU hang; invalid port rejects.
+  const badRconSrv = net.createServer((s) => {
+    s.once("data", () => {
+      const bad = Buffer.alloc(12);
+      bad.writeInt32LE(-4, 0);
+      s.write(bad);
+    });
+  });
+  const badRconPort = await listen(badRconSrv);
+  await assert.rejects(
+    () => rconBlock.run({ fields: { command: "list", server: "given", host: "127.0.0.1", port: badRconPort, password: "pw", seconds: 2 }, ctx: allAllowed }),
+    /isn't valid RCON/,
+  );
+  badRconSrv.close();
+  await assert.rejects(() => rconBlock.run({ fields: { command: "list", server: "given", host: "127.0.0.1", port: 70000 }, ctx: allAllowed }), /Invalid RCON port/);
+
+  // SSH: refuses ${…} inside single or double quotes (prevents shell injection) and strips NUL bytes.
+  assert.throws(() => sshBlock.command({ strings: ['echo "', '"'], values: ["$(id)"] }), /Don't put quotes/);
+  assert.throws(() => sshBlock.command({ strings: ["echo '", "'"], values: ["x"] }), /Don't put quotes/);
+  assert.strictEqual(sshBlock.command({ strings: ["echo ", ""], values: ["a\0b"] }), "echo 'ab'");
+  assert.throws(() => sshBlock.sshLogin(allAllowed, { host: "127.0.0.1", port: 99999 }, true), /Invalid SSH port/);
+
+  // Docker: rejects path traversal container names and requires tcp:// for server: "given".
+  for (const badName of ["..", ".", "../images", "", "foo/bar"]) {
+    await assert.rejects(() => dockerBlock.run({ fields: { action: "stop", container: badName, server: "given", host: `tcp://127.0.0.1:${dockPort}` }, ctx: allAllowed }), /valid container name/, badName);
+  }
+  await assert.rejects(() => dockerBlock.run({ fields: { action: "list", server: "given", host: "/var/run/docker.sock" }, ctx: allAllowed }), /tcp:\/\//);
+  await assert.rejects(() => dockerBlock.run({ fields: { action: "list", server: "given", host: "tcp://[::invalid" }, ctx: allAllowed }), /valid Docker address/);
+
+  // Port Check: empty host rejects, invalid port returns { open: false, ms: 0, error: "invalid port" }, private IP blocked when untrusted.
+  await assert.rejects(() => portBlock.run({ fields: { host: "   ", port: 80 }, ctx: { authored: () => true } }), /host/i);
+  assert.deepStrictEqual(await portBlock.run({ fields: { host: "127.0.0.1", port: 0 }, ctx: { authored: () => true } }), { open: false, ms: 0, error: "invalid port" });
+  assert.deepStrictEqual(await portBlock.run({ fields: { host: "127.0.0.1", port: 70000 }, ctx: { authored: () => true } }), { open: false, ms: 0, error: "invalid port" });
+  assert.deepStrictEqual(await portBlock.run({ fields: { host: "127.0.0.1", port: "abc" }, ctx: { authored: () => true } }), { open: false, ms: 0, error: "invalid port" });
+  await assert.rejects(() => portBlock.run({ fields: { host: "[::1]", port: 80, privateOk: false }, ctx: { authored: () => false } }), /private network/i);
+
+  // Server Usage: parseSsh rejects short / non-GNU output and tolerates leading MOTD before valid Linux lines.
+  assert.throws(() => usageBlock.parseSsh("short\noutput"), /SSH output/i);
+  assert.throws(() => usageBlock.parseSsh("cpu 1 2 3 4\ncpu 2 3 4 5\nMem: nope\n/dev/sda1 bad bad\nnot-a-number"), /memory, disk or uptime/i);
+  const withMotd = usageBlock.parseSsh("Welcome to Ubuntu!\ncpu 100 0 100 800 0 0 0\ncpu 150 0 150 900 0 0 0\nMem: 8000000000 3000000000 1000000000 0 0 6000000000\n/dev/sda1 100000000000 25000000000 75000000000 25% /\n3600.5 7000.1\n");
+  assert.strictEqual(withMotd.cpu, 50);
+
   for (const s of [rcon, rcon2, java, dock]) s.close();
   bedrock.close();
   fs.rmSync(dir, { recursive: true, force: true });

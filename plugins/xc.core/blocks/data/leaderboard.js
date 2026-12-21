@@ -1,6 +1,17 @@
 const SCOPES = { user: "Users", member: "Members of one server", server: "Servers", channel: "Channels" };
 const MENTION = { user: (id) => `<@${id}>`, member: (id) => `<@${id}>`, channel: (id) => `<#${id}>`, server: (id) => id };
 
+function numericValue(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "string") {
+    const s = raw.trim();
+    if (!s) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 module.exports = {
   id: "core.leaderboard",
   kind: "value",
@@ -35,22 +46,32 @@ module.exports = {
     total: { type: "number", description: "How many are ranked in all." },
   },
   run({ fields: f, ctx }) {
-    const all = ctx.store
-      .each(f.scope, f.server)
-      .map((b) => ({ id: b.id, value: Number(b.values[f.key]) }))
-      .filter((e) => Number.isFinite(e.value))
-      .sort((a, b) => (f.lowest ? a.value - b.value : b.value - a.value))
-      .map((e, i) => ({ rank: i + 1, ...e }));
-    const top = all.slice(0, Math.max(1, Math.floor(f.top || 10)));
-    const mention = MENTION[f.scope] || ((id) => id);
+    const scope = f.scope || "user";
+    if (!Object.prototype.hasOwnProperty.call(SCOPES, scope)) throw new Error(`Unknown leaderboard scope "${scope}"`);
+    const key = f.key == null ? "" : String(f.key);
+    if (!key) throw new Error("Leaderboard needs a key name");
+    const serverId = f.server == null ? "" : typeof f.server === "object" ? String(f.server.id ?? "").trim() : String(f.server).trim();
+    if (scope === "member" && !serverId) throw new Error("Leaderboard for members needs a server");
+    const all = [];
+    for (const b of ctx.store.each(scope, scope === "member" ? serverId : undefined)) {
+      if (!b || !b.values || typeof b.values !== "object" || !Object.prototype.hasOwnProperty.call(b.values, key)) continue;
+      const value = numericValue(b.values[key]);
+      if (value !== null) all.push({ id: b.id, value });
+    }
+    all.sort((a, b) => (f.lowest ? a.value - b.value : b.value - a.value));
+    const ranked = all.map((e, i) => ({ rank: i + 1, ...e }));
+    const rawTop = Number(f.top);
+    const limit = Number.isFinite(rawTop) && rawTop >= 1 ? Math.min(100, Math.floor(rawTop)) : 10;
+    const top = ranked.slice(0, limit);
+    const mention = MENTION[scope] || ((id) => id);
     const whoId = f.who == null ? null : String(f.who.id ?? f.who);
-    const mine = whoId ? all.find((e) => e.id === whoId) : null;
+    const mine = whoId ? ranked.find((e) => e.id === whoId) : null;
     return {
       entries: top,
       text: top.map((e) => `${e.rank}. ${mention(e.id)} · ${e.value}`).join("\n"),
       rank: mine ? mine.rank : 0,
       value: mine ? mine.value : 0,
-      total: all.length,
+      total: ranked.length,
     };
   },
 };

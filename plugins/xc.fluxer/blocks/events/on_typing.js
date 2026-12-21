@@ -25,12 +25,41 @@ module.exports = {
     serverId: { type: "text", label: "Server id", description: "The server. Empty in direct messages." },
   },
   listen(ctx, emit) {
+    const client = ctx.fluxer.client;
     // The server itself, found in the bot's servers by its id.
     const send = emit;
-    emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
-    ctx.fluxer.client.on("typingStart", (p) => {
-      if (ctx.fields.ignoreBots && (p?.member?.user?.bot || String(p?.userId ?? p?.user_id) === String(ctx.fluxer.client.user?.id))) return;
-      emit({ userId: String(p?.userId ?? p?.user_id ?? ""), member: p?.member ?? null, channelId: String(p?.channelId ?? p?.channel_id ?? ""), serverId: String(p?.guildId ?? p?.guild_id ?? "") });
+    emit = (o) => send({ ...o, server: (o.serverId && client.guilds?.get?.(String(o.serverId))) || null });
+    client.on("typingStart", (p) => {
+      if (!p) return;
+      const userId = String(p?.userId ?? p?.user_id ?? p?.user?.id ?? "");
+      const payload = {
+        userId,
+        member: p?.member ?? null,
+        channelId: String(p?.channelId ?? p?.channel_id ?? ""),
+        serverId: String(p?.guildId ?? p?.guild_id ?? ""),
+      };
+      if (!ctx.fields.ignoreBots) {
+        emit(payload);
+        return;
+      }
+      if (userId && client.user?.id != null && userId === String(client.user.id)) return;
+      const knownUser = p?.member?.user ?? p?.user ?? (userId ? (client.users?.get?.(userId) ?? client.users?.cache?.get?.(userId) ?? null) : null);
+      if (knownUser) {
+        if (knownUser.bot) return;
+        emit(payload);
+        return;
+      }
+      if (userId && typeof client.users?.resolve === "function") {
+        (async () => {
+          try {
+            const resolved = await client.users.resolve(userId).catch(() => null);
+            if (resolved?.bot) return;
+            emit(payload);
+          } catch {}
+        })();
+        return;
+      }
+      emit(payload);
     });
   },
 };

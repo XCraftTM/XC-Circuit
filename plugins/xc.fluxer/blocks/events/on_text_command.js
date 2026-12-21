@@ -36,17 +36,47 @@ module.exports = {
     more: { type: "text", label: "Text after the first", description: "Everything after the first argument, such as the reason in !kick @someone being rude." },
   },
   listen(ctx, emit) {
-    const names = String(ctx.fields.command || "")
+    const client = ctx.fluxer.client;
+    const rawNames = String(ctx.fields.command || "")
       .split(",")
-      .map((n) => n.trim().replace(/^[!./?$-]/, "").toLowerCase())
+      .map((n) => n.trim())
       .filter(Boolean);
-    ctx.fluxer.client.on("messageCreate", (message) => {
+    const stripPrefix = (raw, prefix) => {
+      if (prefix && raw.startsWith(prefix)) return raw.slice(prefix.length).trim().toLowerCase();
+      return raw.replace(/^[!./?$-]/, "").trim().toLowerCase();
+    };
+    client.on("messageCreate", (message) => {
+      if (!message) return;
       if (ctx.fields.ignoreBots && message.author?.bot) return;
-      const used = ctx.fluxer.parseCommand(message.content, ctx.fluxer.prefix());
+      const prefix = ctx.fluxer.prefix();
+      const names = rawNames.map((n) => stripPrefix(n, prefix)).filter(Boolean);
+      const used = ctx.fluxer.parseCommand(message.content, prefix);
       if (!used || !names.includes(used.command)) return;
       const first = used.args[0] ?? "";
       const more = used.rest.slice(first.length).trim();
-      emit({ message, args: used.args, rest: used.rest, first, more, author: message.author, member: message.member ?? null, channel: message.channel, server: message.guild ?? null });
+      const needChannel = !message.channel && message.channelId;
+      const needGuild = Boolean(message.guildId) && !message.guild;
+      if (!needChannel && !needGuild) {
+        emit({ message, args: used.args, rest: used.rest, first, more, author: message.author ?? null, member: message.member ?? null, channel: message.channel ?? null, server: message.guild ?? null });
+        return;
+      }
+      (async () => {
+        try {
+          let channel = message.channel ?? null;
+          if (!channel && message.channelId) {
+            if (typeof message.resolveChannel === "function") channel = await message.resolveChannel().catch(() => null);
+            if (!channel && typeof client.channels?.resolve === "function") channel = await client.channels.resolve(String(message.channelId)).catch(() => null);
+          }
+          let server = message.guild ?? null;
+          if (!server && message.guildId) {
+            const gid = String(message.guildId);
+            server = client.guilds?.get?.(gid) ?? null;
+            if (!server && typeof message.resolveGuild === "function") server = await message.resolveGuild().catch(() => null);
+            if (!server && typeof client.guilds?.resolve === "function") server = await client.guilds.resolve(gid).catch(() => null);
+          }
+          emit({ message, args: used.args, rest: used.rest, first, more, author: message.author ?? null, member: message.member ?? null, channel, server });
+        } catch {}
+      })();
     });
   },
 };

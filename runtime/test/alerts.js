@@ -113,11 +113,32 @@ const checked = (seen) =>
   ["api.twitch.tv", "api.kick.com", "www.youtube.com", "api.steampowered.com", "public.api.bsky.app"].every((h) => asked(h) > 0);
 
 (async () => {
-  // Feed text: nested tags can't leave one behind; encoded ones stay text.
-  const { parseFeed } = require(blocks["core.on_new_post"].file);
-  const [tricky] = parseFeed("<rss><item><guid>t</guid><title>T</title><description><![CDATA[<p>a <scr<b>ipt>alert(1)</script> b</p><p>x &amp;lt;b&amp;gt; y</p>]]></description></item></rss>");
+  // Feed text: nested tags can't leave one behind; encoded ones stay text; out-of-range numeric entities don't throw RangeError.
+  const { parseFeed, sources } = require(blocks["core.on_new_post"].file);
+  const [tricky] = parseFeed("<rss><item><guid>t</guid><title>T &#9999999; &#x110000; &#65;</title><description><![CDATA[<p>a <scr<b>ipt>alert(1)</script> b</p><p>x &amp;lt;b&amp;gt; y</p>]]></description></item></rss>");
+  assert.strictEqual(tricky.title, "T &#9999999; &#x110000; A");
   assert.strictEqual(tricky.text, "a alert(1) b\nx <b> y");
   assert.ok(!/<script/i.test(tricky.text));
+
+  // Twitch empty thumbnail_url returns "" instead of "?t=...".
+  const twEmpty = await sources.twitch(
+    { channel: "emptythumb" },
+    {
+      runtime: { setting: () => "cid", secret: () => "sec" },
+      util: {
+        fetch: async (u) => ({
+          res: { ok: true, status: 200 },
+          body: Buffer.from(
+            u.includes("oauth2")
+              ? JSON.stringify({ access_token: "tok", expires_in: 3600 })
+              : JSON.stringify({ data: [{ id: "s0", user_login: "emptythumb", user_name: "Empty", title: "Live", thumbnail_url: "" }] }),
+          ),
+        }),
+      },
+    },
+    new Map(),
+  );
+  assert.strictEqual(twEmpty[0].image, "");
 
   // First run: what's there is only remembered, except where announceOld is on.
   const first = await runBot((s) => checked(s) && s.some((x) => x.includes("steam:")) && s.some((x) => x.includes("bluesky:")) && s.filter((x) => x.includes("filtered:")).length >= 1);

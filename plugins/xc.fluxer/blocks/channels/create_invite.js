@@ -1,3 +1,5 @@
+const NON_INVITABLE = new Set([1, 3, 4, 10, 11, 12, 998, 999]);
+
 module.exports = {
   id: "fluxer.create_invite",
   kind: "action",
@@ -28,8 +30,15 @@ module.exports = {
   },
   async run({ fields, ctx }) {
     const channel = await ctx.fluxer.channel(fields.channel);
+    if (channel.type != null && NON_INVITABLE.has(Number(channel.type))) {
+      throw new Error("Invites can't be made for direct messages, categories, threads or link channels");
+    }
     if (typeof channel.createInvite !== "function") throw new Error("Invites can only be made for server channels");
-    const invite = await channel.createInvite({ maxAge: Math.round((Number(fields.hours) || 0) * 3600), maxUses: Math.round(Number(fields.uses) || 0) });
-    return { url: invite.url, code: invite.code };
+    const rawHours = fields.hours === "" || fields.hours == null ? NaN : Number(fields.hours);
+    const hours = Number.isFinite(rawHours) ? Math.max(0, rawHours) : 24;
+    const rawUses = fields.uses === "" || fields.uses == null ? NaN : Number(fields.uses);
+    const uses = Number.isFinite(rawUses) ? Math.max(0, Math.round(rawUses)) : 0;
+    const invite = await channel.createInvite({ maxAge: Math.round(hours * 3600), maxUses: uses });
+    return { url: String(invite?.url ?? ""), code: String(invite?.code ?? "") };
   },
 };

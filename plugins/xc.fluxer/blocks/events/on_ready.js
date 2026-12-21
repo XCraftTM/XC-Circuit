@@ -20,6 +20,8 @@ module.exports = {
   },
   listen(ctx, emit) {
     const client = ctx.fluxer.client;
-    client.once("ready", () => emit({ bot: client.user, servers: client.guilds?.size ?? 0 }));
+    const fire = () => emit({ bot: client.user ?? null, servers: client.guilds?.size ?? 0 });
+    if (client.isReady?.()) queueMicrotask(fire);
+    else client.once("ready", fire);
   },
 };

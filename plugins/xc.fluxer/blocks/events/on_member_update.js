@@ -25,18 +25,25 @@ module.exports = {
     nickname: { type: "text", description: "Their nickname now (empty = none)." },
   },
   listen(ctx, emit) {
-    const ids = (m) => (m?.roles?.roleIds ? [...m.roles.roleIds] : []);
+    const ids = (m) => {
+      if (m?.roles?.roleIds) return [...m.roles.roleIds].map(String);
+      if (m?.roles?.cache && typeof m.roles.cache.keys === "function") return [...m.roles.cache.keys()].map(String);
+      if (Array.isArray(m?.roles)) return m.roles.map((r) => String(r?.id ?? r));
+      return [];
+    };
     ctx.fluxer.client.on("guildMemberUpdate", (before, member) => {
+      if (!member) return;
       const was = ids(before);
       const now = ids(member);
+      const guildId = member?.guildId ?? before?.guildId;
       emit({
         member,
         before: before ?? null,
         rolesAdded: before ? now.filter((r) => !was.includes(r)) : [],
         rolesRemoved: before ? was.filter((r) => !now.includes(r)) : [],
-        nicknameBefore: before?.nickname ?? "",
-        nickname: member?.nickname ?? "",
-        server: member?.guild ?? null,
+        nicknameBefore: before?.nick ?? before?.nickname ?? "",
+        nickname: member?.nick ?? member?.nickname ?? "",
+        server: member?.guild ?? before?.guild ?? (guildId ? ctx.fluxer.client.guilds?.get?.(String(guildId)) : null) ?? null,
       });
     });
   },

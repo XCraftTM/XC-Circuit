@@ -13,31 +13,61 @@ function givenAllowed(ctx) {
 
 const SERVER = { settings: "From Bot Settings", given: "Given here" };
 
-/** A value as one word for a POSIX shell: in single quotes. */
-const quote = (v) => `'${String(v ?? "").replace(/'/g, "'\\''")}'`;
+/** A value as one word for a POSIX shell: in single quotes, with NUL bytes stripped. */
+const quote = (v) => `'${String(v ?? "").replace(/\0/g, "").replace(/'/g, "'\\''")}'`;
 
-/** The command with each ${…} quoted. */
+/** Advances POSIX shell quote state across static text `s`. */
+function scanQuoteState(s, state) {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (state === null) {
+      if (ch === "\\") i++;
+      else if (ch === "'" || ch === '"') state = ch;
+    } else if (state === "'") {
+      if (ch === "'") state = null;
+    } else if (state === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') state = null;
+    }
+  }
+  return state;
+}
+
+/** The command with each ${…} quoted; refuses ${…} placed inside single or double quotes. */
 function command(parts) {
-  if (typeof parts === "string") return parts;
-  let out = parts.strings[0];
-  parts.values.forEach((v, i) => (out += quote(v && typeof v === "object" && typeof v.id === "string" ? v.id : v) + parts.strings[i + 1]));
+  if (typeof parts === "string") return parts.replace(/\0/g, "");
+  let state = null;
+  let out = String(parts.strings[0] ?? "").replace(/\0/g, "");
+  for (let i = 0; i < parts.values.length; i++) {
+    state = scanQuoteState(String(parts.strings[i] ?? ""), state);
+    if (state !== null) {
+      throw new Error('Don\'t put quotes around ${…} in SSH Command — it quotes each ${…} safely for you (write echo ${name} instead of echo "${name}").');
+    }
+    const v = parts.values[i];
+    out += quote(v && typeof v === "object" && typeof v.id === "string" ? v.id : v) + String(parts.strings[i + 1] ?? "").replace(/\0/g, "");
+  }
   return out;
 }
 
 /** The SSH login: the one of Bot › Settings › Server tools, or the one the block gives. */
 function sshLogin(ctx, fields, given) {
   const text = (v) => (v === undefined || v === null ? "" : String(v));
+  const checkPort = (raw) => {
+    const port = raw == null || raw === "" ? 22 : Number(raw);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid SSH port "${raw}" (must be 1 to 65535)`);
+    return port;
+  };
   if (given) {
     givenAllowed(ctx);
     const host = text(fields.host).trim();
     if (!host) throw new Error("The block gives no SSH host.");
-    return { host, port: Number(fields.port) || 22, user: text(fields.user).trim(), password: text(fields.password) || undefined, key: text(fields.key) || undefined };
+    return { host, port: checkPort(fields.port), user: text(fields.user).trim(), password: text(fields.password) || undefined, key: text(fields.key) || undefined };
   }
   const host = text(ctx.runtime.setting("sshHost")).trim();
   if (!host) throw new Error("No SSH server yet: Bot › Settings › Server tools › SSH");
   return {
     host,
-    port: Number(ctx.runtime.setting("sshPort")) || 22,
+    port: checkPort(ctx.runtime.setting("sshPort")),
     user: text(ctx.runtime.setting("sshUser")).trim(),
     password: ctx.runtime.secret("sshPassword") || undefined,
     key: ctx.runtime.secret("sshKey") || undefined,
@@ -51,6 +81,7 @@ function sshLogin(ctx, fields, given) {
  */
 async function sshRun(ctx, login, cmd, timeoutMs) {
   const { Client } = ctx.require("ssh2");
+  const { StringDecoder } = require("string_decoder");
   const { host, port, key, password } = login;
   const known = ctx.store.ns("xc.server");
   const remembered = await known.get(`hostkey:${host}:${port}`);
@@ -59,26 +90,46 @@ async function sshRun(ctx, login, cmd, timeoutMs) {
     const c = new Client();
     let out = "";
     let err = "";
-    const done = (fn, v) => {
+    let settled = false;
+    const done = (fn, v, destroy = false) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      c.end();
+      try {
+        if (destroy) c.destroy();
+        else c.end();
+      } catch {}
       fn(v);
     };
-    const timer = setTimeout(() => done(reject, new Error(`${host} didn't finish in ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+    const timer = setTimeout(() => done(reject, new Error(`${host} didn't finish in ${Math.round(timeoutMs / 1000)} s`), true), timeoutMs);
     c.on("ready", async () => {
-      if (!remembered && seen) await known.set(`hostkey:${host}:${port}`, seen);
-      c.exec(cmd, (e, stream) => {
-        if (e) return done(reject, e);
-        stream.on("data", (d) => (out = (out + d).slice(-1_000_000)));
-        stream.stderr.on("data", (d) => (err = (err + d).slice(-1_000_000)));
-        stream.on("close", (code) => done(resolve, { out, err, code: code ?? 0 }));
-      });
+      try {
+        if (settled) return;
+        if (!remembered && seen) await known.set(`hostkey:${host}:${port}`, seen);
+        if (settled) return;
+        const outDec = new StringDecoder("utf8");
+        const errDec = new StringDecoder("utf8");
+        c.exec(cmd, (e, stream) => {
+          if (e) return done(reject, e, true);
+          stream.on("data", (d) => (out = (out + outDec.write(d)).slice(-1_000_000)));
+          stream.stderr.on("data", (d) => (err = (err + errDec.write(d)).slice(-1_000_000)));
+          stream.on("error", (se) => done(reject, se, true));
+          stream.on("close", (code) => {
+            out = (out + outDec.end()).slice(-1_000_000);
+            err = (err + errDec.end()).slice(-1_000_000);
+            done(resolve, { out, err, code: code ?? 0 });
+          });
+        });
+      } catch (e) {
+        done(reject, e, true);
+      }
     });
     c.on("error", (e) => {
       const text =
         e.level === "client-authentication" ? "the user name, password or key is wrong" : e.code === "ECONNREFUSED" ? `nothing answers on port ${port}` : e.code === "ENOTFOUND" ? "the host wasn't found" : e.message;
-      done(reject, new Error(`SSH to ${host}: ${text}`));
+      done(reject, new Error(`SSH to ${host}: ${text}`), true);
     });
+    c.on("close", () => done(reject, new Error(`SSH to ${host}: connection closed before finishing`), true));
     c.connect({
       host,
       port,
@@ -86,7 +137,7 @@ async function sshRun(ctx, login, cmd, timeoutMs) {
       password: key ? undefined : password,
       privateKey: key || undefined,
       passphrase: key ? password : undefined,
-      readyTimeout: 15000,
+      readyTimeout: Math.min(15000, timeoutMs),
       hostHash: "sha256",
       hostVerifier: (hash) => {
         seen = hash;
@@ -146,7 +197,10 @@ module.exports = {
   async run({ fields, ctx }) {
     allowed(ctx);
     const cmd = command(fields.command);
-    const r = await sshRun(ctx, sshLogin(ctx, fields, fields.server === "given"), cmd, (Number(fields.seconds) || 30) * 1000);
+    if (!cmd.trim()) throw new Error("SSH Command needs a command to run");
+    const rawSecs = Number(fields.seconds);
+    const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.min(3600, Math.max(1, rawSecs)) : 30;
+    const r = await sshRun(ctx, sshLogin(ctx, fields, fields.server === "given"), cmd, secs * 1000);
     if (fields.failOnError && r.code !== 0) throw new Error(`The command ended with code ${r.code}: ${r.err.trim().split("\n").pop() || r.out.trim().split("\n").pop() || ""}`);
     return { output: r.out.trimEnd(), errors: r.err.trimEnd(), code: r.code };
   },

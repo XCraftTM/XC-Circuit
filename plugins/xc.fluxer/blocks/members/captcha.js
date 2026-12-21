@@ -60,10 +60,22 @@ function challenge(ctx, mode, length) {
     let [a, b] = [Math.floor(Math.random() * 11) + 2, Math.floor(Math.random() * 11) + 2];
     if (op === "-" && b > a) [a, b] = [b, a];
     const result = op === "+" ? a + b : op === "-" ? a - b : a * b;
-    return { text: `What is **${a} ${op} ${b}**? Write the result here.`, ok: (x) => Number(String(x).trim()) === result };
+    return {
+      text: `What is **${a} ${op} ${b}**? Write the result here.`,
+      ok: (x) => {
+        const s = String(x ?? "").trim();
+        return /^-?\d+$/.test(s) && Number(s) === result;
+      },
+    };
   }
-  const code = Array.from({ length: Math.min(8, Math.max(4, Number(length) || 5)) }, () => pick(CODE_CHARS)).join("");
-  return { text: "Write the code in the picture here (upper or lower case, it doesn't matter).", picture: codePicture(ctx, code), ok: (a) => String(a).replace(/\s/g, "").toUpperCase() === code };
+  const rawLen = Number(length);
+  const len = Math.min(8, Math.max(4, Number.isFinite(rawLen) ? Math.floor(rawLen) : 5));
+  const code = Array.from({ length: len }, () => pick(CODE_CHARS)).join("");
+  return {
+    text: "Write the code in the picture here (upper or lower case, it doesn't matter).",
+    picture: codePicture(ctx, code),
+    ok: (a) => String(a ?? "").replace(/\s/g, "").toUpperCase() === code,
+  };
 }
 
 module.exports = {
@@ -105,9 +117,16 @@ module.exports = {
     const client = ctx.fluxer.client;
     const user = f.user?.user ?? f.user;
     const userId = ctx.fluxer.id(user, "user");
+    if (!userId) throw new Error("Connect the user to check");
     const channel = await ctx.fluxer.channel(f.channel);
-    const deadline = Date.now() + (Number(f.seconds) || 180) * 1000;
-    let left = Math.max(1, Number(f.attempts) || 3);
+    if (typeof channel.send !== "function") throw new Error("Connect a text channel where the bot can send messages");
+    const signal = ctx.abortSignal;
+    if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+    const rawSec = Number(f.seconds);
+    const totalMs = Math.min(900, Number.isFinite(rawSec) && rawSec > 0 ? rawSec : 180) * 1000;
+    const deadline = Date.now() + totalMs;
+    const rawAtt = Number(f.attempts);
+    let left = Math.min(10, Math.max(1, Number.isFinite(rawAtt) ? Math.floor(rawAtt) : 3));
     let tries = 0;
     const toDelete = [];
     const ask = async (c, note) => {
@@ -116,17 +135,38 @@ module.exports = {
     };
     /** Their next message in the channel, or null when time's up. */
     const answer = () =>
-      new Promise((resolve) => {
-        const handler = (m) => {
-          if (String(m.channelId) !== String(channel.id) || String(m.author?.id) !== String(userId)) return;
-          done(m);
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason ?? new Error("Aborted"));
+        let settled = false;
+        let timer = null;
+        const cleanup = () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (typeof client.off === "function") client.off("messageCreate", handler);
+          else if (typeof client.removeListener === "function") client.removeListener("messageCreate", handler);
+          if (signal) signal.removeEventListener("abort", onAbort);
         };
         const done = (m) => {
-          clearTimeout(timer);
-          client.off("messageCreate", handler);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve(m);
         };
-        const timer = setTimeout(() => done(null), Math.max(0, deadline - Date.now()));
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(signal.reason ?? new Error("Aborted"));
+        };
+        const handler = (m) => {
+          if (!m || settled) return;
+          if (String(m.channelId ?? m.channel?.id ?? "") !== String(channel.id) || String(m.author?.id ?? "") !== String(userId)) return;
+          done(m);
+        };
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        timer = setTimeout(() => done(null), Math.max(0, deadline - Date.now()));
         client.on("messageCreate", handler);
       });
     const finish = async (flow, text) => {

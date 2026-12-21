@@ -50,11 +50,15 @@ module.exports = {
       const stats = await channel.fetchFollowerStats();
       return {
         webhookId: "",
-        channels: Number(stats?.channel_count ?? stats?.channelCount ?? 0),
-        servers: Number(stats?.guild_count ?? stats?.guildCount ?? 0),
+        channels: Number(stats?.channel_count ?? stats?.channelCount ?? 0) || 0,
+        servers: Number(stats?.guild_count ?? stats?.guildCount ?? 0) || 0,
       };
     }
+    if (f.action !== "follow") throw new Error(`Unknown announcement action "${f.action}"`);
     if (typeof channel.follow !== "function") throw new Error("Connect an announcement channel");
+    if (f.target && typeof f.target === "object" && (f.target.username !== undefined || f.target.author !== undefined || typeof f.target.fetchRoles === "function")) {
+      throw new Error("Connect a target channel, not a user, message or server");
+    }
     const targetId = ctx.fluxer.id(f.target, "channel");
     if (!targetId) throw new Error("Connect the target channel");
     const followed = await channel.follow(targetId);

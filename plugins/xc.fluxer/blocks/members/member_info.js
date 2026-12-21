@@ -31,19 +31,32 @@ module.exports = {
   },
   run({ fields }) {
     const m = fields.member;
-    if (!m) throw new Error("Connect the member");
+    if (!m || typeof m !== "object" || typeof m.isTextBased === "function" || typeof m.fetchRoles === "function" || m.author !== undefined || m.hoist !== undefined) {
+      throw new Error("Connect the member");
+    }
     const until = m.communicationDisabledUntil;
+    const untilDate = until ? new Date(until) : null;
+    const timedOutUntil = untilDate && !Number.isNaN(untilDate.getTime()) && untilDate > new Date() ? until : null;
+    const roles = m.roles?.roleIds
+      ? [...m.roles.roleIds].map(String)
+      : m.roles?.cache && typeof m.roles.cache.keys === "function"
+        ? [...m.roles.cache.keys()].map(String)
+        : Array.isArray(m.roles)
+          ? m.roles.map((r) => String(r?.id ?? r))
+          : [];
+    const nick = m.nick ?? m.nickname ?? "";
+    const id = m.id != null ? String(m.id) : "";
     return {
-      name: m.displayName ?? m.nick ?? m.user?.globalName ?? m.user?.username ?? "",
-      nickname: m.nick ?? "",
-      user: m.user,
-      id: m.id,
-      roles: [...(m.roles?.roleIds ?? [])],
+      name: String(m.displayName ?? (nick || m.user?.globalName || m.user?.username || "")),
+      nickname: String(nick),
+      user: m.user ?? null,
+      id,
+      roles,
       joinedAt: m.joinedAt ?? null,
-      timedOutUntil: until && new Date(until) > new Date() ? until : null,
+      timedOutUntil,
       avatar: m.displayAvatarURL?.() ?? m.user?.displayAvatarURL?.() ?? "",
-      server: m.guild,
-      mention: `<@${m.id}>`,
+      server: m.guild ?? null,
+      mention: id ? `<@${id}>` : "",
     };
   },
 };

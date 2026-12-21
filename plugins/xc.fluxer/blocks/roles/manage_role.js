@@ -40,39 +40,60 @@ module.exports = {
   outputs: {
     role: { type: "fluxer.role?", description: "The new or changed role. Empty after deleting." },
   },
-  async run({ fields: f }) {
-    const reason = String(f.reason ?? "").trim() || undefined;
+  async run({ fields: f, ctx }) {
+    const isRoleLike = (r) =>
+      Boolean(
+        r &&
+          typeof r === "object" &&
+          typeof r.isTextBased !== "function" &&
+          typeof r.fetchRoles !== "function" &&
+          r.author === undefined &&
+          r.username === undefined &&
+          r.roles === undefined,
+      );
+    const str = (v) => (v == null || typeof v === "object" ? "" : String(v)).trim();
+    const reason = str(f.reason) || undefined;
     if (f.action === "delete") {
-      if (!f.role) throw new Error("Connect the role");
+      if (!isRoleLike(f.role) || typeof f.role.delete !== "function") throw new Error("Connect the role");
       await f.role.delete(reason);
       return { role: null };
     }
+    if (f.action !== "create" && f.action !== "edit") {
+      throw new Error(`Unknown role action "${f.action}"`);
+    }
     const options = {};
-    const name = String(f.name ?? "").trim();
+    const name = str(f.name);
     if (name) options.name = name.slice(0, 100);
     // Hex, with or without its #: #5865F2, 5865F2 (or #58F, 58F).
-    const color = String(f.color ?? "").trim().replace(/^#/, "");
+    const color = str(f.color).replace(/^#/, "");
     if (color) {
       if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) throw new Error(`"${color}" isn't a hex color: use one such as #5865F2 or 5865F2`);
       options.color = parseInt(color.length === 3 ? color.replace(/./g, "$&$&") : color, 16);
     }
     if (f.hoist !== "keep") options.hoist = f.hoist === "on";
     if (f.mentionable !== "keep") options.mentionable = f.mentionable === "on";
-    const perms = String(f.permissions ?? "")
+    const perms = (Array.isArray(f.permissions) ? f.permissions.map(str).join(",") : str(f.permissions))
       .split(/[,\s]+/)
       .map((p) => p.trim())
       .filter(Boolean);
     if (perms.length) options.permissions = perms;
     if (reason) options.reason = reason;
     if (f.action === "create") {
-      if (!f.server) throw new Error("Connect the server");
+      const server = await ctx.fluxer.server(f.server);
+      if (typeof server.createRole !== "function") throw new Error("Connect a valid server");
       if (!options.name) throw new Error("Give the role a name");
       const { hoist, mentionable, ...create } = options;
-      let role = await f.server.createRole(create);
-      if (hoist !== undefined || mentionable !== undefined) role = await role.edit({ hoist, mentionable });
+      let role = await server.createRole(create);
+      if ((hoist !== undefined || mentionable !== undefined) && typeof role?.edit === "function") {
+        const extra = {};
+        if (hoist !== undefined) extra.hoist = hoist;
+        if (mentionable !== undefined) extra.mentionable = mentionable;
+        if (reason) extra.reason = reason;
+        role = await role.edit(extra);
+      }
       return { role };
     }
-    if (!f.role) throw new Error("Connect the role");
+    if (!isRoleLike(f.role) || typeof f.role.edit !== "function") throw new Error("Connect the role");
     return { role: Object.keys(options).length ? await f.role.edit(options) : f.role };
   },
 };

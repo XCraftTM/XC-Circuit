@@ -38,14 +38,42 @@ module.exports = {
     emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
     const event = ctx.fields.when === "remove" ? "messageReactionRemove" : "messageReactionAdd";
     const want = String(ctx.fields.emoji || "").trim();
+    const wantMsg = String(ctx.fields.messageId || "").trim();
+    const matchesEmoji = (e) => {
+      if (!want) return true;
+      if (typeof ctx.fluxer.matchEmoji === "function") return ctx.fluxer.matchEmoji(want, e);
+      const name = e?.name != null ? String(e.name) : "";
+      const eid = e?.id != null ? String(e.id) : "";
+      return want === name || (eid !== "" && (want === eid || want === `${name}:${eid}` || want === `a:${name}:${eid}` || want === `<:${name}:${eid}>` || want === `<a:${name}:${eid}>`));
+    };
     ctx.fluxer.client.on(event, async (p) => {
-      const e = p.emoji || {};
-      if (want && want !== e.name && want !== `<:${e.name}:${e.id}>` && want !== e.id) return;
-      if (ctx.fields.messageId && String(ctx.fields.messageId).trim() !== p.messageId) return;
-      const user = p.user ?? (await ctx.fluxer.client.users.resolve(p.userId).catch(() => null));
-      if (ctx.fields.ignoreBots && user?.bot) return;
-      const message = p.message ?? (await p.reaction?.fetchMessage?.().catch(() => null)) ?? null;
-      emit({ emoji: e.id ? `<${e.animated ? "a" : ""}:${e.name}:${e.id}>` : e.name, user, member: p.member ?? null, message, messageId: p.messageId, channelId: p.channelId, serverId: String(p.guildId ?? p.guild_id ?? "") });
+      try {
+        if (!p) return;
+        const e = p.emoji || {};
+        if (!matchesEmoji(e)) return;
+        const messageId = String(p.messageId ?? p.message_id ?? "");
+        if (wantMsg && wantMsg !== messageId) return;
+        const userId = p.userId ?? p.user_id;
+        const user =
+          p.user ??
+          (userId != null && typeof ctx.fluxer.client.users?.resolve === "function"
+            ? await ctx.fluxer.client.users.resolve(String(userId)).catch(() => null)
+            : null);
+        if (ctx.fields.ignoreBots && user?.bot) return;
+        const message = p.message ?? (await p.reaction?.fetchMessage?.().catch(() => null)) ?? null;
+        const emojiName = e.name != null ? String(e.name) : "";
+        const emoji = e.id != null ? `<${e.animated ? "a" : ""}:${emojiName}:${e.id}>` : emojiName;
+        const serverId = String(p.guildId ?? p.guild_id ?? message?.guildId ?? message?.guild?.id ?? "");
+        emit({
+          emoji,
+          user: user ?? null,
+          member: p.member ?? null,
+          message,
+          messageId,
+          channelId: String(p.channelId ?? p.channel_id ?? message?.channelId ?? ""),
+          serverId,
+        });
+      } catch {}
     });
   },
 };

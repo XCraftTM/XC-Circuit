@@ -32,28 +32,32 @@ module.exports = {
     forwardedText: { type: "text", label: "Forwarded text", description: "The forwarded message's text, if any." },
     snapshots: { type: "list<object>", description: "Forwarded message snapshots (content, embeds, attachments, stickers)." },
   },
-  run({ fields }) {
+  run({ fields, ctx }) {
     const m = fields.message;
-    if (!m) throw new Error("Connect the message");
-    const rawSnaps = Array.isArray(m.messageSnapshots) ? m.messageSnapshots : [];
+    if (!m || typeof m !== "object" || m.username !== undefined || typeof m.isTextBased === "function" || typeof m.fetchRoles === "function" || m.hoist !== undefined) {
+      throw new Error("Connect the message");
+    }
+    const asArray = ctx?.fluxer?.asArray || ((v) => (Array.isArray(v) ? v : v && typeof v.values === "function" ? [...v.values()] : []));
+    const rawSnaps = asArray(m.messageSnapshots).filter(Boolean);
     const snapshots = rawSnaps.map((s) => ({
-      content: s.content ?? "",
+      content: String(s.content ?? ""),
       createdAt: s.createdAt ?? null,
       editedAt: s.editedAt ?? null,
-      embeds: s.embeds ?? [],
-      attachments: s.attachments ?? [],
-      stickers: s.stickers ?? [],
+      embeds: asArray(s.embeds),
+      attachments: asArray(s.attachments),
+      stickers: asArray(s.stickers),
     }));
+    const rawMentions = m.mentions?.users ?? m.mentions;
     return {
-      content: m.content ?? "",
-      author: m.author,
+      content: String(m.content ?? ""),
+      author: m.author ?? null,
       member: m.member ?? null,
       channel: m.channel ?? null,
       server: m.guild ?? null,
-      id: m.id,
-      sentAt: m.createdAt,
+      id: m.id != null ? String(m.id) : "",
+      sentAt: m.createdAt ?? null,
       pinned: Boolean(m.pinned),
-      mentions: m.mentions ?? [],
+      mentions: asArray(rawMentions),
       reply: m.referencedMessage ?? null,
       isForwarded: snapshots.length > 0,
       forwardedText: snapshots[0]?.content ?? "",

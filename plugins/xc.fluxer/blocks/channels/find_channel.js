@@ -26,17 +26,27 @@ module.exports = {
     mention: { type: "text", description: "<#id>, a link to the channel in a message." },
   },
   async run({ fields, ctx }) {
-    const wanted = String(fields.channel ?? "").trim().replace(/^#/, "");
+    const asArray = ctx.fluxer.asArray || ((v) => (Array.isArray(v) ? v : v && typeof v.values === "function" ? [...v.values()] : []));
+    const raw = fields.channel;
+    const wanted = (typeof raw === "object" && raw !== null ? (raw.id != null ? String(raw.id) : "") : String(raw ?? "")).trim().replace(/^#/, "");
     if (!wanted) throw new Error("Type the channel's id or name");
     const byId = ctx.fluxer.id(wanted, "channel");
     let channel = null;
-    if (byId) channel = await ctx.fluxer.client.channels.resolve(byId).catch(() => null);
+    if (byId) {
+      channel =
+        ctx.fluxer.client?.channels?.get?.(byId) ??
+        (typeof ctx.fluxer.client?.channels?.resolve === "function" ? await ctx.fluxer.client.channels.resolve(byId).catch(() => null) : null);
+    }
     if (!channel && fields.server) {
-      const match = (list) => [...list].find((c) => c.name?.toLowerCase() === wanted.toLowerCase());
-      channel = match(fields.server.channels?.values?.() ?? []) ?? match(await fields.server.fetchChannels());
+      const server = await ctx.fluxer.server(fields.server);
+      const match = (list) => asArray(list).find((c) => c?.name?.toLowerCase() === wanted.toLowerCase()) ?? null;
+      channel = match(server.channels);
+      if (!channel && typeof server.fetchChannels === "function") {
+        channel = match(await server.fetchChannels());
+      }
     }
     if (!channel && !byId && !fields.server) throw new Error("Connect the server to find a channel by name");
     if (!channel) return { channel: null, found: false, name: "", id: "", mention: "" };
-    return { channel, found: true, name: channel.name ?? "", id: channel.id, mention: `<#${channel.id}>` };
+    return { channel, found: true, name: channel.name ?? "", id: String(channel.id ?? ""), mention: `<#${channel.id}>` };
   },
 };

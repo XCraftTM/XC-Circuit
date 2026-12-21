@@ -27,8 +27,9 @@ module.exports = {
   async run({ fields, ctx }) {
     const channel = await ctx.fluxer.channel(fields.channel);
     if (typeof channel.bulkDelete !== "function") throw new Error("Messages can only be deleted at once in server text channels");
-    const count = Math.min(100, Math.max(1, Math.round(Number(fields.count) || 0)));
+    const count = ctx.fluxer.clampInt ? ctx.fluxer.clampInt(fields.count, 10, 1, 100) : Math.min(100, Math.max(1, Math.floor(Number.isFinite(Number(fields.count)) ? Number(fields.count) : 10)));
     const ids = await channel.bulkDelete(count);
-    return { deleted: Array.isArray(ids) ? ids.length : count };
+    const deleted = Array.isArray(ids) ? ids.length : typeof ids?.size === "number" ? ids.size : count;
+    return { deleted };
   },
 };

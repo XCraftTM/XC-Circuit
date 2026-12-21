@@ -14,26 +14,58 @@ function givenAllowed(ctx) {
 }
 
 const SERVER = { settings: "From Bot Settings", given: "Given here" };
+const CONTAINER_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+const MAX_DOCKER_BYTES = 10 * 1024 * 1024;
 
 /** Asks Docker: { status, body } (body as bytes). */
 function docker(where, method, path) {
   const http = require("http");
   const s = String(where || "").trim();
-  const target = /^tcp:\/\//i.test(s)
-    ? (() => {
-        const u = new URL(s.replace(/^tcp:/i, "http:"));
-        return { host: u.hostname, port: Number(u.port) || 2375 };
-      })()
-    : { socketPath: s.replace(/^unix:\/\//i, "") || (process.platform === "win32" ? "//./pipe/docker_engine" : "/var/run/docker.sock") };
+  let target;
+  if (/^tcp:\/\//i.test(s)) {
+    let u;
+    try {
+      u = new URL(s.replace(/^tcp:/i, "http:"));
+    } catch {
+      return Promise.reject(new Error(`"${where}" isn't a valid Docker address (use e.g. tcp://host:2375)`));
+    }
+    if (!u.hostname) return Promise.reject(new Error(`"${where}" isn't a valid Docker address (use e.g. tcp://host:2375)`));
+    const port = u.port ? Number(u.port) : 2375;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return Promise.reject(new Error(`"${where}" has an invalid Docker port (must be 1 to 65535)`));
+    }
+    target = { host: u.hostname, port };
+  } else {
+    target = { socketPath: s.replace(/^unix:\/\//i, "") || (process.platform === "win32" ? "//./pipe/docker_engine" : "/var/run/docker.sock") };
+  }
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      fn(v);
+    };
     const req = http.request({ ...target, method, path, timeout: 15000, headers: { Host: "docker" } }, (res) => {
       const chunks = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
+      let size = 0;
+      res.on("data", (c) => {
+        if (settled) return;
+        size += c.length;
+        if (size > MAX_DOCKER_BYTES) {
+          req.destroy(new Error("Docker's answer was larger than 10 MB"));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on("end", () => done(resolve, { status: res.statusCode, body: Buffer.concat(chunks) }));
+      res.on("error", (e) => done(reject, e));
     });
     req.on("timeout", () => req.destroy(new Error("Docker didn't answer in 15 s")));
     req.on("error", (e) =>
-      reject(new Error(e.code === "ENOENT" || e.code === "ECONNREFUSED" ? "Docker isn't running here (or the bot may not use it: add its user to the docker group)" : e.code === "EACCES" ? "the bot may not use Docker: add its user to the docker group" : e.message)),
+      done(
+        reject,
+        new Error(e.code === "ENOENT" || e.code === "ECONNREFUSED" ? "Docker isn't running here (or the bot may not use it: add its user to the docker group)" : e.code === "EACCES" ? "the bot may not use Docker: add its user to the docker group" : e.message),
+      ),
     );
     req.end();
   });
@@ -85,8 +117,18 @@ module.exports = {
     const given = fields.server === "given";
     if (given) givenAllowed(ctx);
     const where = given ? String(fields.host ?? "").trim() : ctx.runtime.setting("dockerHost");
-    if (given && !where) throw new Error("The block gives no Docker address.");
-    const name = encodeURIComponent(String(fields.container || "").trim().replace(/^\//, ""));
+    if (given) {
+      if (!where) throw new Error("The block gives no Docker address.");
+      if (!/^tcp:\/\//i.test(where)) throw new Error("A Docker address given on a block must start with tcp:// (such as tcp://host:2375)");
+    }
+    const action = fields.action || "list";
+    const needContainer = () => {
+      const raw = String(fields.container ?? "").trim().replace(/^\//, "");
+      if (!raw || raw === "." || raw === ".." || !CONTAINER_RE.test(raw)) {
+        throw new Error(`"${fields.container}" isn't a valid container name or id`);
+      }
+      return encodeURIComponent(raw);
+    };
     const fail = (r) => {
       let msg = r.body.toString("utf8");
       try {
@@ -94,26 +136,32 @@ module.exports = {
       } catch {}
       throw new Error(`Docker: ${msg || r.status}`);
     };
-    switch (fields.action) {
+    switch (action) {
       case "start":
       case "stop":
       case "restart": {
-        const r = await docker(where, "POST", `/containers/${name}/${fields.action}`);
+        const name = needContainer();
+        const r = await docker(where, "POST", `/containers/${name}/${action}`);
         // 304: already started or stopped.
         if (r.status !== 204 && r.status !== 304) fail(r);
         return { containers: [], logs: "", ok: true };
       }
       case "logs": {
-        const r = await docker(where, "GET", `/containers/${name}/logs?stdout=1&stderr=1&tail=${Math.max(1, Number(fields.lines) || 20)}`);
+        const name = needContainer();
+        const rawLines = Number(fields.lines);
+        const lines = Number.isFinite(rawLines) && rawLines >= 1 ? Math.min(1000, Math.floor(rawLines)) : 20;
+        const r = await docker(where, "GET", `/containers/${name}/logs?stdout=1&stderr=1&tail=${lines}`);
         if (r.status !== 200) fail(r);
         return { containers: [], logs: logText(r.body).trimEnd(), ok: true };
       }
-      default: {
+      case "list": {
         const r = await docker(where, "GET", "/containers/json?all=1");
         if (r.status !== 200) fail(r);
         const containers = JSON.parse(r.body.toString("utf8")).map((c) => ({ name: String(c.Names?.[0] || "").replace(/^\//, ""), id: String(c.Id).slice(0, 12), image: c.Image, state: c.State, status: c.Status }));
         return { containers, logs: "", ok: true };
       }
+      default:
+        throw new Error(`Unknown Docker action "${action}"`);
     }
   },
 };

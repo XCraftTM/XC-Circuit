@@ -3,17 +3,27 @@ const UNIT_MS = { ms: 1, s: 1000, sec: 1000, second: 1000, seconds: 1000, m: 600
 
 /** "1h 30m", "90s", "2 days", "1.5h"; a plain number counts as seconds. */
 function parse(text) {
-  const s = String(text ?? "").trim().toLowerCase();
-  if (/^\d+(\.\d+)?$/.test(s)) return Number(s) * 1000;
+  if (text == null || typeof text === "boolean") throw new Error(`"${text}" isn't a duration such as 10m or 1h 30m`);
+  const s = String(text).trim().toLowerCase();
+  if (!s) throw new Error(`"${text}" isn't a duration such as 10m or 1h 30m`);
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    const ms = Number(s) * 1000;
+    if (!Number.isFinite(ms)) throw new Error(`"${text}" is too large for a duration`);
+    return ms;
+  }
   let total = 0;
+  let pos = 0;
   let found = false;
   for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/g)) {
+    if (s.slice(pos, m.index).trim() !== "") throw new Error(`"${text}" isn't a duration such as 10m or 1h 30m`);
     const unit = UNIT_MS[m[2]];
     if (!unit) throw new Error(`Unknown time unit "${m[2]}" (use s, m, h, d or w)`);
     total += Number(m[1]) * unit;
+    pos = m.index + m[0].length;
     found = true;
   }
-  if (!found) throw new Error(`"${text}" isn't a duration such as 10m or 1h 30m`);
+  if (!found || s.slice(pos).trim() !== "") throw new Error(`"${text}" isn't a duration such as 10m or 1h 30m`);
+  if (!Number.isFinite(total)) throw new Error(`"${text}" is too large for a duration`);
   return total;
 }
 
@@ -56,7 +66,16 @@ module.exports = {
     text: { type: "text", description: "As text, such as 1 h 30 min." },
   },
   run({ fields: f }) {
-    const ms = f.direction === "write" ? Number(f.input) || 0 : parse(f.input);
+    let ms;
+    if (f.direction === "write") {
+      if (f.input === null || f.input === undefined || f.input === "" || typeof f.input === "boolean" || typeof f.input === "object") {
+        throw new Error(`Duration needs a number of milliseconds, not "${f.input}"`);
+      }
+      ms = Number(f.input);
+      if (!Number.isFinite(ms)) throw new Error(`Duration needs a finite number of milliseconds, not "${f.input}"`);
+    } else {
+      ms = parse(f.input);
+    }
     return { ms, seconds: ms / 1000, minutes: ms / 60000, text: write(ms) };
   },
 };

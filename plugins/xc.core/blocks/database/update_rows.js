@@ -37,14 +37,26 @@ function columnFields(count) {
   return out;
 }
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function columnValues(fields) {
-  const out = {};
-  for (let i = 1; i <= Math.min(Number(fields.columns) || 0, 12); i++) {
+  const out = Object.create(null);
+  for (let i = 1; i <= Math.min(Math.max(0, Number(fields.columns) || 0), 12); i++) {
     const name = String(fields[`column${i}`] || "").trim();
-    if (name) out[name] = fields[`column${i}Value`];
+    if (!name) continue;
+    if (FORBIDDEN_KEYS.has(name)) throw new Error(`"${name}" isn't allowed as a column name`);
+    out[name] = fields[`column${i}Value`];
   }
-  if (fields.values && typeof fields.values === "object") Object.assign(out, fields.values);
-  return out;
+  if (fields.values !== undefined && fields.values !== null && fields.values !== "") {
+    if (typeof fields.values !== "object" || Array.isArray(fields.values)) {
+      throw new Error("More values must be an object of column → value, not a list");
+    }
+    for (const [k, v] of Object.entries(fields.values)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      out[k] = v;
+    }
+  }
+  return { ...out };
 }
 
 const COMPARE = { "=": "is", "!=": "is not", ">": "is more than", ">=": "is at least", "<": "is less than", "<=": "is at most", contains: "contains", starts: "starts with", ends: "ends with", null: "is empty", notNull: "isn't empty" };

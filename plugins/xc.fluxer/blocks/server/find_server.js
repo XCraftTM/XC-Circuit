@@ -5,7 +5,7 @@ module.exports = {
     name: "Find Server",
     description: "Finds a server the bot is in by its id or name.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "server",
@@ -14,8 +14,9 @@ module.exports = {
   look: {
     icon: "layers",
   },
+  flows: ["next", "missing"],
   fields: {
-    server: { type: "text", default: "", label: "Id or name", description: "The server's id or name." },
+    server: { type: "text", required: true, default: "", pick: "server", label: "Id or name", description: "The server's id or name." },
   },
   outputs: {
     server: { type: "fluxer.server?", description: "The server. Empty when not found." },
@@ -27,17 +28,27 @@ module.exports = {
     const raw = fields.server;
     const wanted = String(typeof raw === "object" && raw !== null ? (raw.guild?.id ?? raw.id ?? "") : (raw ?? "")).trim();
     if (!wanted) throw new Error("Type the server's id or name");
-    const guilds = ctx.fluxer.client.guilds;
+    const guilds = ctx.fluxer.client?.guilds;
     const byId = ctx.fluxer.id(wanted);
     let server = null;
     if (byId) {
-      server = guilds?.get?.(byId) ?? (await guilds?.resolve?.(byId)?.catch?.(() => null)) ?? (await guilds?.fetch?.(byId)?.catch?.(() => null)) ?? null;
+      server =
+        guilds?.get?.(byId) ??
+        (typeof guilds?.resolve === "function" ? await guilds.resolve(byId).catch(() => null) : null) ??
+        (typeof guilds?.fetch === "function" ? await guilds.fetch(byId).catch(() => null) : null) ??
+        null;
     }
     if (!server && guilds) {
-      const list = typeof guilds.values === "function" ? [...guilds.values()] : [];
-      server = list.find((g) => g.name?.toLowerCase() === wanted.toLowerCase()) ?? null;
+      const list = ctx.fluxer.asArray ? ctx.fluxer.asArray(guilds) : typeof guilds.values === "function" ? [...guilds.values()] : [];
+      server = list.find((g) => g?.name?.toLowerCase() === wanted.toLowerCase()) ?? null;
     }
-    if (!server) return { server: null, found: false, name: "", id: "" };
-    return { server, found: true, name: server.name ?? "", id: server.id };
+    const out = server
+      ? { server, found: true, name: String(server.name ?? ""), id: String(server.id ?? "") }
+      : { server: null, found: false, name: "", id: "" };
+    if (typeof ctx.next === "function") {
+      const branch = server ? "next" : ctx.wired?.("missing") ? "missing" : "next";
+      await ctx.next(branch, out);
+    }
+    return out;
   },
 };

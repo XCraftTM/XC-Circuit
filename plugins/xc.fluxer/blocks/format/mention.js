@@ -26,13 +26,35 @@ module.exports = {
   run({ fields }) {
     const t = fields.target;
     let kind = fields.kind || "user";
+    let id = "";
     if (t && typeof t === "object") {
-      if (typeof t.isTextBased === "function") kind = "channel";
-      else if (t.username !== undefined || t.user) kind = "user";
-      else if (t.position !== undefined && t.guildId !== undefined) kind = "role";
+      if (typeof t.isTextBased === "function" || (typeof t.type === "number" && t.author === undefined && t.username === undefined)) {
+        kind = "channel";
+      } else if (t.username !== undefined || t.user !== undefined) {
+        kind = "user";
+      } else if (t.position !== undefined && (t.guildId !== undefined || t.color !== undefined || t.hoist !== undefined)) {
+        kind = "role";
+      }
+      id = t.id != null ? String(t.id).trim() : "";
+    } else if (t != null && t !== "") {
+      const s = String(t).trim();
+      const userMention = /^<@!?(\d+)>$/.exec(s);
+      const roleMention = /^<@&(\d+)>$/.exec(s);
+      const chanMention = /^<#(\d+)>$/.exec(s);
+      if (userMention) {
+        kind = "user";
+        id = userMention[1];
+      } else if (roleMention) {
+        kind = "role";
+        id = roleMention[1];
+      } else if (chanMention) {
+        kind = "channel";
+        id = chanMention[1];
+      } else if (/^\d+$/.test(s)) {
+        id = s;
+      }
     }
-    const id = t && typeof t === "object" ? t.id : String(t ?? "").replace(/\D/g, "");
-    if (!id) throw new Error("Connect who or what to mention, or type an id");
+    if (!id) throw new Error("Connect who or what to mention, or type a valid id");
     return { text: kind === "channel" ? `<#${id}>` : kind === "role" ? `<@&${id}>` : `<@${id}>` };
   },
 };

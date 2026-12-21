@@ -26,8 +26,18 @@ module.exports = {
     const send = emit;
     emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
     ctx.fluxer.client.on("channelPinsUpdate", (p) => {
+      if (!p) return;
       const at = p?.lastPinTimestamp ?? p?.last_pin_timestamp;
-      emit({ channelId: String(p?.channelId ?? p?.channel_id ?? ""), serverId: String(p?.guildId ?? p?.guild_id ?? ""), lastPin: at ? new Date(at) : null });
+      let lastPin = null;
+      if (at != null && at !== "") {
+        const d = new Date(at);
+        if (!Number.isNaN(d.getTime())) lastPin = d;
+      }
+      emit({
+        channelId: String(p?.channelId ?? p?.channel_id ?? ""),
+        serverId: String(p?.guildId ?? p?.guild_id ?? ""),
+        lastPin,
+      });
     });
   },
 };

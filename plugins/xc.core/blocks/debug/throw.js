@@ -18,6 +18,7 @@ module.exports = {
     message: { type: "text", template: true, default: "Something went wrong", description: "The error message." },
   },
   run({ fields }) {
-    throw new Error(fields.message);
+    const msg = fields.message == null ? "" : String(fields.message).trim();
+    throw new Error(msg || "Something went wrong");
   },
 };

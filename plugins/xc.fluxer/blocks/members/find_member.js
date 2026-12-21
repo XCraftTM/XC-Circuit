@@ -23,10 +23,17 @@ module.exports = {
     found: { type: "boolean", description: "Whether they are in the server." },
   },
   async run({ fields, ctx }) {
-    if (!fields.server) throw new Error("Connect the server");
+    const server = await ctx.fluxer.server(fields.server);
+    if (typeof server.fetchMember !== "function") throw new Error("Connect a valid server");
     const userId = ctx.fluxer.id(fields.who, "user");
     if (!userId) return { member: null, found: false };
-    const member = await fields.server.fetchMember(userId).catch(() => null);
-    return { member, found: Boolean(member) };
+    try {
+      const member = await server.fetchMember(userId);
+      return { member: member ?? null, found: Boolean(member) };
+    } catch (e) {
+      const status = Number(e?.statusCode ?? e?.status ?? 0);
+      if (status === 401 || status === 403) throw e;
+      return { member: null, found: false };
+    }
   },
 };

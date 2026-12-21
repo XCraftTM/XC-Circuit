@@ -22,6 +22,7 @@ module.exports = {
     text: { type: "text", description: "All parts joined." },
   },
   run({ fields }) {
-    return { text: (fields.parts || []).map((p) => String(p ?? "")).join(fields.separator ?? "") };
+    const parts = Array.isArray(fields.parts) ? fields.parts : fields.parts == null ? [] : [fields.parts];
+    return { text: parts.map((p) => String(p ?? "")).join(String(fields.separator ?? "")) };
   },
 };

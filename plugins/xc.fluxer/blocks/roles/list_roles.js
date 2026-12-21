@@ -22,9 +22,12 @@ module.exports = {
     names: { type: "list<text>", description: "Their names." },
     count: { type: "number", description: "How many." },
   },
-  async run({ fields: f }) {
-    if (!f.server) throw new Error("Connect the server");
-    const roles = [...(await f.server.fetchRoles())].sort((a, b) => (b.position ?? 0) - (a.position ?? 0));
-    return { roles, names: roles.map((r) => r.name), count: roles.length };
+  async run({ fields: f, ctx }) {
+    const server = await ctx.fluxer.server(f.server);
+    if (typeof server.fetchRoles !== "function") throw new Error("Connect a valid server");
+    const fetched = await server.fetchRoles();
+    const list = ctx.fluxer.asArray ? ctx.fluxer.asArray(fetched) : [...(fetched?.values?.() ?? fetched ?? [])];
+    const roles = [...list].sort((a, b) => (b?.position ?? 0) - (a?.position ?? 0));
+    return { roles, names: roles.map((r) => String(r?.name ?? "")), count: roles.length };
   },
 };

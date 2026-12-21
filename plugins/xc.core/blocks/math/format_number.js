@@ -34,18 +34,37 @@ module.exports = {
     text: { type: "text", description: "The written number." },
   },
   run({ fields: f }) {
-    const n = Number(f.number) || 0;
-    const d = Math.max(0, Math.min(10, Math.floor(f.decimals ?? 2)));
-    const locale = f.locale || "en-US";
-    const fmt = (o) => new Intl.NumberFormat(locale, o).format(f.style === "percent" ? n / 100 : n);
-    const text = {
+    const raw = f.number;
+    if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean" || typeof raw === "object") {
+      throw new Error("Format Number needs a number");
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n)) throw new Error(`Format Number needs a finite number, not "${raw}"`);
+    const rawDec = f.decimals === null || f.decimals === undefined || f.decimals === "" ? 2 : Number(f.decimals);
+    if (!Number.isFinite(rawDec)) throw new Error(`Decimals must be a number between 0 and 10, not "${f.decimals}"`);
+    const d = Math.max(0, Math.min(10, Math.floor(rawDec)));
+    const locale = String(f.locale || "en-US").trim() || "en-US";
+    const fmt = (o) => {
+      try {
+        return new Intl.NumberFormat(locale, o).format(f.style === "percent" ? n / 100 : n);
+      } catch (e) {
+        if (e instanceof RangeError) {
+          if (o.currency) throw new Error(`Invalid locale "${locale}" or currency "${o.currency}" (use e.g. en-US and USD)`);
+          throw new Error(`Invalid locale "${locale}" (use e.g. en-US or de-DE)`);
+        }
+        throw e;
+      }
+    };
+    const style = f.style || "plain";
+    const handlers = {
       plain: () => fmt({ maximumFractionDigits: 10 }),
       decimals: () => fmt({ minimumFractionDigits: d, maximumFractionDigits: d }),
       percent: () => fmt({ style: "percent", maximumFractionDigits: d }),
-      currency: () => fmt({ style: "currency", currency: String(f.currency || "USD").toUpperCase(), minimumFractionDigits: d, maximumFractionDigits: d }),
+      currency: () => fmt({ style: "currency", currency: String(f.currency || "USD").trim().toUpperCase(), minimumFractionDigits: d, maximumFractionDigits: d }),
       compact: () => fmt({ notation: "compact", maximumFractionDigits: 1 }),
       ordinal: () => ordinal(n),
-    }[f.style] || (() => String(n));
-    return { text: text() };
+    };
+    const text = Object.prototype.hasOwnProperty.call(handlers, style) ? handlers[style]() : String(n);
+    return { text };
   },
 };

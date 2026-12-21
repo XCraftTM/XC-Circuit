@@ -24,13 +24,16 @@ module.exports = {
     count: { type: "number", description: "Which round this is, starting at 1." },
   },
   async run({ fields, ctx }) {
-    const max = Math.max(1, Math.floor(fields.max || 1000));
+    const rawMax = Number(fields.max);
+    const max = fields.max == null || fields.max === "" || Number.isNaN(rawMax) ? 1000 : Math.min(100000, Math.max(1, Math.floor(rawMax)));
     let f = fields;
     let i = 0;
     while (f.condition && i < max) {
+      if (ctx.abortSignal?.aborted) return;
       await ctx.next("each", { count: ++i });
+      if (ctx.abortSignal?.aborted) return;
       f = await ctx.resolve();
     }
-    await ctx.next("done", { count: i });
+    if (!ctx.abortSignal?.aborted) await ctx.next("done", { count: i });
   },
 };

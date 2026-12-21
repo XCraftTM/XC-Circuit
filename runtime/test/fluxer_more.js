@@ -91,7 +91,10 @@ const listen = (id, fields = {}) => {
   assert.deepStrictEqual(calls.pop(), ["delete role 1", "old"]);
   o = await run("fluxer.list_roles", { server });
   assert.deepStrictEqual(o.names, ["r3", "r2", "r1"], "highest first");
-  assert.strictEqual(all["fluxer.role_info"].run({ fields: { role: role("4"), info: "color" } }).value, "#5865f2");
+  assert.strictEqual(all["fluxer.role_info"].run({ fields: { role: role("4"), info: "color" } }).value, "#5865F2");
+  assert.strictEqual(all["fluxer.role_info"].run({ fields: { role: role("4", { color: 0x1ff5865f2 }), info: "color" } }).value, "#5865F2");
+  assert.strictEqual(all["fluxer.role_info"].define({ values: { info: "position" } }).outputs.value.type, "number");
+  assert.strictEqual(all["fluxer.role_info"].define({ values: { info: "hoist" } }).outputs.value.type, "boolean");
   assert.strictEqual(all["fluxer.role_info"].run({ fields: { role: role("4"), info: "mention" } }).value, "<@&4>");
 
   // ---- Bans, emojis ----
@@ -362,6 +365,178 @@ const listen = (id, fields = {}) => {
       fields: { message: { id: "m8", content: "", author: { id: "1" }, createdAt: new Date(0), messageSnapshots: [{ content: "Original post", embeds: [], attachments: [], stickers: [] }] } },
     });
     assert.deepStrictEqual([fwdInfo.isForwarded, fwdInfo.forwardedText, fwdInfo.snapshots.length], [true, "Original post", 1]);
+
+    // ---- Regression tests for Fluxer P0 & P1 fixes -------------------------
+    // on_member_update reads .nick and roles.cache.keys()
+    const nickUpdates = listen("fluxer.on_member_update");
+    client.emit(
+      "guildMemberUpdate",
+      { nick: "OldNick", roles: { cache: new Map([["1", {}]]) }, guild: server },
+      { nick: "NewNick", roles: { cache: new Map([["1", {}], ["2", {}]]) }, guild: server },
+    );
+    assert.deepStrictEqual([nickUpdates[0].nicknameBefore, nickUpdates[0].nickname, nickUpdates[0].rolesAdded], ["OldNick", "NewNick", ["2"]]);
+
+    // on_voice_state: || for server-mute/deafen, cached member hydration, seeded where map
+    const cachedVoiceMember = { id: "55", user: { id: "55" }, guild: server, roles: { roleIds: [] } };
+    const seededGuild = {
+      id: "gVoice",
+      members: new Map([["55", cachedVoiceMember]]),
+      voiceStates: new Map([["55", { userId: "55", guildId: "gVoice", channelId: "vc1" }]]),
+    };
+    client.guilds.set("gVoice", seededGuild);
+    const voiceAny = listen("fluxer.on_voice_state", { when: "any" });
+    client.emit("voiceStateUpdate", { user_id: "55", guild_id: "gVoice", channel_id: "vc2", self_mute: false, mute: true, self_deaf: false, deaf: true, member: { nick: "raw-wire" } });
+    assert.strictEqual(voiceAny[0].muted, true, "server mute not masked by self_mute: false");
+    assert.strictEqual(voiceAny[0].deafened, true, "server deafen not masked by self_deaf: false");
+    assert.strictEqual(voiceAny[0].beforeChannelId, "vc1", "seeded from guild voiceStates");
+    assert.strictEqual(voiceAny[0].member, cachedVoiceMember, "hydrates cached GuildMember over raw wire JSON");
+    client.guilds.delete("gVoice");
+
+    // on_typing ignores other bots via users.resolve
+    const typingSeen = listen("fluxer.on_typing", { ignoreBots: true });
+    client.emit("typingStart", { userId: "bot", channelId: "c1", guildId: "g1" });
+    const origResolveUser = client.users.resolve;
+    client.users.resolve = async (id) => ({ id, username: `u${id}`, bot: id === "otherBot" });
+    client.emit("typingStart", { userId: "otherBot", channelId: "c1", guildId: "g1" });
+    client.emit("typingStart", { userId: "human1", channelId: "c1", guildId: "g1" });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(typingSeen.map((t) => t.userId), ["human1"]);
+    client.users.resolve = origResolveUser;
+
+    // on_invite_event reads channelId/guildId outside snapshots
+    const invCreated = listen("fluxer.on_invite_event", { when: "create" });
+    client.emit("inviteCreate", { code: "direct", channelId: "cDirect", guildId: "g1" });
+    assert.deepStrictEqual([invCreated[0].channelId, invCreated[0].serverId, invCreated[0].server], ["cDirect", "g1", server]);
+
+    // on_pins_update guards invalid dates
+    const pinEvents = listen("fluxer.on_pins_update");
+    client.emit("channelPinsUpdate", { channelId: "c1", guildId: "g1", lastPinTimestamp: "not-a-date" });
+    assert.strictEqual(pinEvents[0].lastPin, null);
+
+    // create_invite rejects non-invitable channel types and clamps negative values
+    for (const badType of [1, 3, 4, 10, 11, 12, 998, 999]) {
+      await assert.rejects(run("fluxer.create_invite", { channel: { id: "x", type: badType, createInvite: async () => ({}) } }), /Invites can't be made/);
+    }
+    const clampedInv = await run("fluxer.create_invite", {
+      channel: { id: "c1", type: 0, createInvite: async (opts) => ({ url: `${opts.maxAge}:${opts.maxUses}`, code: "k" }) },
+      hours: -5,
+      uses: -3,
+    });
+    assert.strictEqual(clampedInv.url, "0:0");
+
+    // manage_channel: empty slowmode does not disable slowmode; invalid link url rejected
+    let slowCalled = false;
+    await run("fluxer.manage_channel", {
+      action: "edit",
+      channel: { id: "c1", type: 0, edit: async () => ({ id: "c1" }), setSlowmode: async () => { slowCalled = true; } },
+      name: "renamed",
+      slowmode: "",
+    });
+    assert.strictEqual(slowCalled, false, "empty slowmode keeps existing slowmode");
+    await assert.rejects(run("fluxer.manage_channel", { action: "create", server: srvCreate, name: "BadLink", kind: "998", url: "javascript:alert(1)" }), /valid web address/);
+
+    // stage: invalid non-empty who does not silently move bot to audience
+    await assert.rejects(run("fluxer.stage", { action: "moveToAudience", channel: stageChan, who: "not-a-user" }), /valid member or user id/);
+
+    // move_member: invalid non-empty channel does not silently disconnect member
+    await assert.rejects(
+      run("fluxer.move_member", { who: { id: "2", roles: {}, guild: server, move: async () => {} }, channel: "general-voice" }),
+      /valid voice channel or channel id/,
+    );
+
+    // wait_for: invalid non-empty from throws; abortSignal cleans up; animated emoji matches
+    await assert.rejects(run("fluxer.wait_for", { kind: "message", channel, from: "not-a-user" }, { next }), /valid user/);
+    {
+      const ac = new AbortController();
+      const waitP = run("fluxer.wait_for", { kind: "message", channel, seconds: 60 }, { next, abortSignal: ac.signal });
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(client.listenerCount("messageCreate"), 1);
+      ac.abort(new Error("cancelled"));
+      await assert.rejects(waitP, /cancelled/);
+      assert.strictEqual(client.listenerCount("messageCreate"), 0, "abortSignal cleans up wait_for listener");
+    }
+    {
+      const wfFlows = [];
+      const animWait = run("fluxer.wait_for", { kind: "reaction", message: msg, emoji: "<a:party:42>", seconds: 5 }, { next: async (fl, out) => wfFlows.push([fl, out]) });
+      await new Promise((r) => setImmediate(r));
+      client.emit("messageReactionAdd", { messageId: "m1", userId: "8", emoji: { name: "party", id: "42", animated: true }, user: { id: "8", bot: false } });
+      await animWait;
+      assert.strictEqual(wfFlows[0][0], "received");
+    }
+
+    // captcha: empty/whitespace fails math 0, missing user throws, abortSignal cleans up
+    {
+      const cap = all["fluxer.captcha"];
+      // Test challenge.ok directly across all generated challenges: blank must NEVER pass
+      for (let k = 0; k < 25; k++) {
+        const ch = cap.challenge({}, "math", 5);
+        assert.strictEqual(ch.ok(""), false);
+        assert.strictEqual(ch.ok("   "), false);
+      }
+      await assert.rejects(run("fluxer.captcha", { mode: "math", channel, user: null }, { next }), /Connect the user/);
+      const ac = new AbortController();
+      const capP = run("fluxer.captcha", { mode: "math", channel, user: { id: "7" }, seconds: 60 }, { next, abortSignal: ac.signal });
+      await new Promise((r) => setImmediate(r));
+      ac.abort(new Error("stop-captcha"));
+      await assert.rejects(capP, /stop-captcha/);
+      assert.strictEqual(client.listenerCount("messageCreate"), 0, "abortSignal cleans up captcha listener");
+    }
+
+    // forum_tags: plain "[Bug]" tag name does not crash JSON.parse; Collection threads normalized
+    o = await run("fluxer.forum_tags", { action: "setTags", channel: forumChan, tags: "[Bug], [Idea]" });
+    assert.deepStrictEqual(o.names, ["[Bug]", "[Idea]"]);
+    o = await run("fluxer.forum_tags", {
+      action: "activeThreads",
+      server: { ...server, fetchActiveThreads: async () => ({ threads: new Map([["t1", { id: "t1", name: "FromMap" }]]) }) },
+    });
+    assert.deepStrictEqual(o.names, ["FromMap"]);
+
+    // channel_info: partial cache still fetches missing category & full category channels
+    {
+      const cat2 = { id: "k2", type: 4, name: "Cat2", guildId: "gPartial", position: 0 };
+      const chA = { id: "cA", type: 0, name: "a", guildId: "gPartial", parentId: "k2", position: 1 };
+      const chB = { id: "cB", type: 0, name: "b", guildId: "gPartial", parentId: "k2", position: 2 };
+      const gPartial = {
+        id: "gPartial",
+        channels: new Map([["cA", chA]]), // only 1 channel cached!
+        fetchChannels: async () => [cat2, chA, chB],
+      };
+      const partialCtx = { fluxer: { ...fluxer, client: { guilds: new Map([["gPartial", gPartial]]) } } };
+      const catFound = (await run("fluxer.channel_info", { channel: chA, info: "category" }, partialCtx)).result;
+      assert.strictEqual(catFound?.id, "k2", "fetches category when cache is partial");
+      const kids = (await run("fluxer.channel_info", { channel: cat2, info: "channels" }, partialCtx)).result;
+      assert.deepStrictEqual(kids.map((c) => c.id), ["cA", "cB"], "fetches all channels in category");
+    }
+
+    // edit_server rejects invalid systemChannel instead of sending "null"
+    await assert.rejects(run("fluxer.edit_server", { server, systemChannel: {} }), /System channel/);
+
+    // invites trailing slash & query string
+    o = await run("fluxer.invites", { action: "info", server, code: "https://fluxer.gg/xyz/?utm=1" });
+    assert.strictEqual(o.invite.code, "xyz");
+
+    // emojis case-insensitive delete
+    await run("fluxer.emojis", { action: "deleteEmoji", server, name: "WAVE" });
+    assert.strictEqual(calls.pop()[0], "delete emoji");
+
+    // get_reactions preserves a: prefix for animated emojis & handles NaN limit & Collection
+    const animMsg = { id: "m2", fetchReactionUsers: async (e, opts) => new Map([["1", { id: "1", bot: false, e, limit: opts.limit }]]) };
+    o = await run("fluxer.get_reactions", { message: animMsg, emoji: "<a:party:42>", limit: "abc" });
+    assert.deepStrictEqual([o.count, o.users[0].e, o.users[0].limit], [1, "a:party:42", 100]);
+
+    // webhook_send supports query strings and dots in tokens
+    o = await run("fluxer.webhook_send", { key: "https://api.fluxer.app/webhooks/123/tok.en/?wait=true", text: "ok" });
+    assert.deepStrictEqual(fromToken.pop(), ["123", "tok.en"]);
+
+    // audit_log / find_members / search_messages reject invalid non-empty filters and handle NaN limits
+    await assert.rejects(run("fluxer.audit_log", { server, by: "not-a-user" }), /valid user/);
+    o = await run("fluxer.audit_log", { server, limit: "abc" });
+    assert.strictEqual(o.newest.id, "a1");
+    await assert.rejects(run("fluxer.find_members", { server, role: "not-a-role" }), /valid role/);
+    o = await run("fluxer.find_members", { server, limit: "abc" });
+    assert.strictEqual(o.count, 12);
+    await assert.rejects(run("fluxer.search_messages", { server, channel: "not-a-channel" }), /valid channel/);
+    await assert.rejects(run("fluxer.search_messages", { server, author: "not-a-user" }), /valid user/);
   }
 
   console.log("fluxer more test passed");

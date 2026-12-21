@@ -26,14 +26,16 @@ module.exports = {
     reason: { type: "text", description: "The reason given, if any." },
   },
   listen(ctx, emit) {
-    ctx.fluxer.client.on("guildAuditLogEntryCreate", (e) =>
+    ctx.fluxer.client.on("guildAuditLogEntryCreate", (e) => {
+      if (!e) return;
+      const action = Number(e?.action_type ?? e?.actionType ?? 0);
       emit({
         entry: e,
-        action: Number(e?.action_type ?? e?.actionType ?? 0),
+        action: Number.isFinite(action) ? action : 0,
         userId: String(e?.user_id ?? e?.userId ?? ""),
         targetId: String(e?.target_id ?? e?.targetId ?? ""),
         reason: String(e?.reason ?? ""),
-      }),
-    );
+      });
+    });
   },
 };

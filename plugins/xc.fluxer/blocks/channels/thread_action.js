@@ -38,26 +38,33 @@ module.exports = {
   },
   async run({ fields: f }) {
     const t = f.thread;
-    if (!t) throw new Error("Connect the thread");
-    const reason = String(f.reason ?? "").trim() || undefined;
+    if (!t || typeof t !== "object") throw new Error("Connect the thread");
+    const reason = (typeof f.reason === "object" ? "" : String(f.reason ?? "")).trim() || undefined;
     switch (f.action) {
       case "archive":
+        if (typeof t.setArchived !== "function") throw new Error("Connect a thread to archive");
         return { thread: await t.setArchived(true, reason) };
       case "unarchive":
+        if (typeof t.setArchived !== "function") throw new Error("Connect a thread to reopen");
         return { thread: await t.setArchived(false, reason) };
       case "lock":
+        if (typeof t.setLocked !== "function") throw new Error("Connect a thread to lock");
         return { thread: await t.setLocked(true, reason) };
       case "unlock":
+        if (typeof t.setLocked !== "function") throw new Error("Connect a thread to unlock");
         return { thread: await t.setLocked(false, reason) };
       case "rename": {
+        if (typeof t.edit !== "function") throw new Error("Connect a thread to rename");
         const name = String(f.name ?? "").trim();
         if (!name) throw new Error("Give the new name");
-        return { thread: await t.edit({ name: name.slice(0, 100) }) };
+        return { thread: await t.edit(reason ? { name: name.slice(0, 100), reason } : { name: name.slice(0, 100) }) };
       }
       case "join":
+        if (typeof t.join !== "function") throw new Error("Connect a thread to join");
         await t.join();
         return { thread: t };
       case "leave":
+        if (typeof t.leave !== "function") throw new Error("Connect a thread to leave");
         await t.leave();
         return { thread: t };
       default:

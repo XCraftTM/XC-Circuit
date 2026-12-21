@@ -23,19 +23,41 @@ const PER_CHECK = 5;
 
 // ───── Fetching ─────
 
-async function get(url, { json = false, headers = {}, method = "GET", body } = {}) {
-  const res = await fetch(url, { method, body, headers: { "User-Agent": UA, ...headers }, signal: AbortSignal.timeout(15000), redirect: "follow" });
+const MAX_FEED_BYTES = 10 * 1024 * 1024;
+const MAX_DELAY = 2 ** 31 - 1;
+
+async function get(url, { json = false, headers = {}, method = "GET", body, ctx } = {}) {
+  const init = { method, body, headers: { "User-Agent": UA, ...headers }, signal: AbortSignal.timeout(15000), redirect: "follow" };
+  let res;
+  let text;
+  if (typeof ctx?.util?.fetch === "function") {
+    const out = await ctx.util.fetch(url, init, { publicOnly: false, maxBytes: MAX_FEED_BYTES });
+    res = out.res;
+    text = out.body.toString("utf8");
+  } else {
+    res = await fetch(url, init);
+    if (Number(res.headers?.get?.("content-length")) > MAX_FEED_BYTES) {
+      throw new Error(`${new URL(url).host} sent more than 10 MB`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > MAX_FEED_BYTES) throw new Error(`${new URL(url).host} sent more than 10 MB`);
+    text = buf.toString("utf8");
+  }
   if (!res.ok) throw Object.assign(new Error(`${new URL(url).host} answered ${res.status}`), { status: res.status });
-  return json ? res.json() : res.text();
+  return json ? JSON.parse(text) : text;
 }
 
 // ───── Feeds (RSS and Atom), without a package ─────
 
+function safeCodePoint(code, fallback) {
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : fallback;
+}
+
 function decode(s) {
   return String(s ?? "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => safeCodePoint(parseInt(h, 16), m))
+    .replace(/&#(\d+);/g, (m, d) => safeCodePoint(Number(d), m))
     .replace(/&quot;/g, '"')
     .replace(/&apos;|&#39;/g, "'")
     .replace(/&lt;/g, "<")
@@ -112,14 +134,14 @@ function parseFeed(xml) {
 // ───── Sources ─────
 
 /** A YouTube channel id from a handle (@name), a channel URL or the id itself. */
-async function youtubeChannel(input, cache) {
+async function youtubeChannel(input, cache, ctx) {
   const s = String(input).trim();
   const id = /(UC[\w-]{22})/.exec(s);
   if (id) return id[1];
   if (cache.has(s)) return cache.get(s);
   const handle = s.replace(/^(https?:\/\/)?(www\.|m\.)?youtube\.com\//i, "").replace(/^@?/, "@").split(/[/?#]/)[0];
   // The cookie skips YouTube's consent page in Europe.
-  const page = await get(`https://www.youtube.com/${handle}`, { headers: { Cookie: "SOCS=CAI; CONSENT=YES+1", "Accept-Language": "en" } });
+  const page = await get(`https://www.youtube.com/${handle}`, { headers: { Cookie: "SOCS=CAI; CONSENT=YES+1", "Accept-Language": "en" }, ctx });
   const found = /"(?:externalId|channelId)":"(UC[\w-]{22})"/.exec(page) || /youtube\.com\/channel\/(UC[\w-]{22})/.exec(page);
   if (!found) throw new Error(`no YouTube channel found for ${s}`);
   cache.set(s, found[1]);
@@ -136,29 +158,29 @@ async function appToken(kind, ctx, cache) {
   if (!id || !secret) throw new Error(`${name} needs a client id and secret: Bot › Settings › New-post alerts`);
   const body = new URLSearchParams({ client_id: id, client_secret: secret, grant_type: "client_credentials" });
   const url = kind === "twitch" ? "https://id.twitch.tv/oauth2/token" : "https://id.kick.com/oauth/token";
-  const r = await get(url, { json: true, method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+  const r = await get(url, { json: true, method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, ctx });
   cache.set(`token:${kind}`, { token: r.access_token, until: Date.now() + Math.max(60, (r.expires_in || 3600) - 300) * 1000 });
   return r.access_token;
 }
 
 const SOURCE_LIST = {
   async youtube(f, ctx, cache) {
-    const id = await youtubeChannel(f.channel, cache);
-    return parseFeed(await get(`https://www.youtube.com/feeds/videos.xml?channel_id=${id}`))
+    const id = await youtubeChannel(f.channel, cache, ctx);
+    return parseFeed(await get(`https://www.youtube.com/feeds/videos.xml?channel_id=${id}`, { ctx }))
       .map((p) => ({ ...p, image: p.image || `https://i.ytimg.com/vi/${p.id}/hqdefault.jpg`, short: /\/shorts\//.test(p.url) }))
       .filter((p) => !(f.noShorts && p.short));
   },
   async twitch(f, ctx, cache) {
     const login = String(f.channel).trim().replace(/^(https?:\/\/)?(www\.)?twitch\.tv\//i, "").split(/[/?#]/)[0].toLowerCase();
     const token = await appToken("twitch", ctx, cache);
-    const r = await get(`https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(login)}`, { json: true, headers: { "Client-Id": String(ctx.runtime.setting("twitchClientId")).trim(), Authorization: `Bearer ${token}` } });
+    const r = await get(`https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(login)}`, { json: true, headers: { "Client-Id": String(ctx.runtime.setting("twitchClientId")).trim(), Authorization: `Bearer ${token}` }, ctx });
     return (r.data || []).map((s) => ({
       id: s.id,
       title: s.title || `${s.user_name} is live`,
       url: `https://www.twitch.tv/${s.user_login || login}`,
       text: s.game_name ? `Playing ${s.game_name}` : "",
       author: s.user_name,
-      image: String(s.thumbnail_url || "").replace("{width}", "1280").replace("{height}", "720") + `?t=${Date.now()}`,
+      image: s.thumbnail_url ? `${String(s.thumbnail_url).replace("{width}", "1280").replace("{height}", "720")}?t=${Date.now()}` : "",
       date: s.started_at ? new Date(s.started_at) : null,
       game: s.game_name || "",
       viewers: s.viewer_count ?? null,
@@ -167,7 +189,7 @@ const SOURCE_LIST = {
   async kick(f, ctx, cache) {
     const slug = String(f.channel).trim().replace(/^(https?:\/\/)?(www\.)?kick\.com\//i, "").split(/[/?#]/)[0].toLowerCase();
     const token = await appToken("kick", ctx, cache);
-    const r = await get(`https://api.kick.com/public/v1/channels?slug=${encodeURIComponent(slug)}`, { json: true, headers: { Authorization: `Bearer ${token}` } });
+    const r = await get(`https://api.kick.com/public/v1/channels?slug=${encodeURIComponent(slug)}`, { json: true, headers: { Authorization: `Bearer ${token}` }, ctx });
     return (r.data || [])
       .filter((c) => c.stream && c.stream.is_live)
       .map((c) => ({
@@ -182,10 +204,10 @@ const SOURCE_LIST = {
         viewers: c.stream.viewer_count ?? null,
       }));
   },
-  async reddit(f) {
+  async reddit(f, ctx) {
     const sub = String(f.channel).trim().replace(/^(https?:\/\/)?(www\.|old\.)?reddit\.com\//i, "").replace(/^\/?r\//, "").split(/[/?#]/)[0];
     try {
-      const r = await get(`https://www.reddit.com/r/${encodeURIComponent(sub)}/new.json?limit=25&raw_json=1`, { json: true });
+      const r = await get(`https://www.reddit.com/r/${encodeURIComponent(sub)}/new.json?limit=25&raw_json=1`, { json: true, ctx });
       return (r.data?.children || []).map(({ data: p }) => ({
         id: p.name || p.id,
         title: p.title,
@@ -199,12 +221,12 @@ const SOURCE_LIST = {
     } catch (e) {
       // Reddit sometimes refuses its JSON to bots; its feed is the same list.
       if (e.status !== 403 && e.status !== 429) throw e;
-      return parseFeed(await get(`https://www.reddit.com/r/${encodeURIComponent(sub)}/new/.rss`));
+      return parseFeed(await get(`https://www.reddit.com/r/${encodeURIComponent(sub)}/new/.rss`, { ctx }));
     }
   },
-  async bluesky(f) {
+  async bluesky(f, ctx) {
     const actor = String(f.channel).trim().replace(/^(https?:\/\/)?bsky\.app\/profile\//i, "").replace(/^@/, "").split(/[/?#]/)[0];
-    const r = await get(`https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${encodeURIComponent(actor)}&filter=posts_no_replies&limit=20`, { json: true });
+    const r = await get(`https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${encodeURIComponent(actor)}&filter=posts_no_replies&limit=20`, { json: true, ctx });
     return (r.feed || [])
       .filter((item) => !item.reason) // reposts aren't the account's own posts
       .map(({ post: p }) => ({
@@ -217,7 +239,7 @@ const SOURCE_LIST = {
         date: p.record?.createdAt ? new Date(p.record.createdAt) : null,
       }));
   },
-  async mastodon(f) {
+  async mastodon(f, ctx) {
     // @user@instance (or a profile URL): the profile's own feed.
     const s = String(f.channel).trim();
     const url = /\/@/.test(s) ? (/^https?:\/\//i.test(s) ? s : `https://${s}`).replace(/\/?(\.rss)?$/, ".rss") : (() => {
@@ -226,17 +248,17 @@ const SOURCE_LIST = {
       return `https://${host}/@${user}.rss`;
     })();
     const account = /^https?:\/\/([^/]+)\/@([^/?#]+)/.exec(url);
-    return parseFeed(await get(url)).map((p) => ({ ...p, author: p.author || (account ? `@${account[2].replace(/\.rss$/, "")}@${account[1]}` : s) }));
+    return parseFeed(await get(url, { ctx })).map((p) => ({ ...p, author: p.author || (account ? `@${account[2].replace(/\.rss$/, "")}@${account[1]}` : s) }));
   },
-  async github(f) {
+  async github(f, ctx) {
     const repo = String(f.channel).trim().replace(/^(https?:\/\/)?(www\.)?github\.com\//i, "").split("/").slice(0, 2).join("/");
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`"${f.channel}" isn't a repository such as owner/name`);
-    return parseFeed(await get(`https://github.com/${repo}/releases.atom`)).map((p) => ({ ...p, author: p.author || repo }));
+    return parseFeed(await get(`https://github.com/${repo}/releases.atom`, { ctx })).map((p) => ({ ...p, author: p.author || repo }));
   },
-  async steam(f) {
+  async steam(f, ctx) {
     const app = (/(\d+)/.exec(String(f.channel)) || [])[1];
     if (!app) throw new Error(`"${f.channel}" isn't a Steam app id (the number in the store address)`);
-    const r = await get(`https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=${app}&count=10&feeds=steam_community_announcements`, { json: true });
+    const r = await get(`https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=${app}&count=10&feeds=steam_community_announcements`, { json: true, ctx });
     return (r.appnews?.newsitems || []).map((n) => {
       const text = String(n.contents || "").replace(/\[\/?[a-z0-9*]+[^\]]*\]/gi, "");
       const img = /\{STEAM_CLAN_IMAGE\}([^\s[\]"]+)/.exec(n.contents || "");
@@ -251,10 +273,10 @@ const SOURCE_LIST = {
       };
     });
   },
-  async rss(f) {
+  async rss(f, ctx) {
     const url = String(f.url || "").trim();
     if (!/^https?:\/\//i.test(url)) throw new Error("Give the feed's address (https://…)");
-    return parseFeed(await get(url));
+    return parseFeed(await get(url, { ctx }));
   },
 };
 
@@ -320,40 +342,60 @@ module.exports = {
     const key = `${ctx.id}:${f.source}:${f.source === "rss" ? f.url : f.channel}`;
     const filter = String(f.contains || "").trim().toLowerCase();
     let failing = false;
+    let inFlight = false;
 
     const check = async () => {
-      let posts;
+      if (inFlight) return;
+      inFlight = true;
       try {
-        if (!SOURCE_LIST[f.source]) throw new Error(`unknown source "${f.source}"`);
-        posts = (await SOURCE_LIST[f.source](f, ctx, cache)).filter((p) => p && p.id);
-        // Newest first, whatever order the source gives.
-        if (posts.every((p) => p.date instanceof Date && !Number.isNaN(p.date.getTime()))) posts.sort((a, b) => b.date - a.date);
-      } catch (e) {
-        // Said once, not every few minutes, until it works again.
-        if (!failing) ctx.log.warn(`On New Post (${describe(f)}): ${e.message}. It keeps trying.`);
-        failing = true;
-        return;
-      }
-      if (failing) ctx.log.info(`On New Post (${describe(f)}) works again.`);
-      failing = false;
-      const saved = (await store.get(key)) || { seen: [], primed: false };
-      const seen = new Set(saved.seen);
-      let fresh = posts.filter((p) => !seen.has(String(p.id)));
-      if (!saved.primed && !f.announceOld) fresh = [];
-      // Oldest first, a few at a time.
-      const shown = fresh.slice(0, PER_CHECK).reverse();
-      const remember = [...posts.map((p) => String(p.id)), ...saved.seen.filter((id) => !posts.some((p) => String(p.id) === id))].slice(0, REMEMBER);
-      await store.set(key, { seen: remember, primed: true });
-      for (const p of shown) {
-        if (filter && !`${p.title}\n${p.text}`.toLowerCase().includes(filter)) continue;
-        emit({ title: p.title || "", url: p.url || "", text: p.text || "", author: p.author || "", image: p.image || "", date: p.date || null, post: { source: f.source, ...p } });
+        let posts;
+        try {
+          if (!SOURCE_LIST[f.source]) throw new Error(`unknown source "${f.source}"`);
+          posts = (await SOURCE_LIST[f.source](f, ctx, cache)).filter((p) => p && p.id);
+          // Newest first, whatever order the source gives.
+          if (posts.every((p) => p.date instanceof Date && !Number.isNaN(p.date.getTime()))) posts.sort((a, b) => b.date - a.date);
+        } catch (e) {
+          // Said once, not every few minutes, until it works again.
+          if (!failing) ctx.log.warn(`On New Post (${describe(f)}): ${e.message}. It keeps trying.`);
+          failing = true;
+          return;
+        }
+        if (failing) ctx.log.info(`On New Post (${describe(f)}) works again.`);
+        failing = false;
+        const saved = (await store.get(key)) || { seen: [], primed: false };
+        const seen = new Set(saved.seen);
+        let fresh = posts.filter((p) => !seen.has(String(p.id)));
+        if (!saved.primed && !f.announceOld) fresh = [];
+        // Oldest first, a few at a time.
+        const shown = fresh.slice(0, PER_CHECK).reverse();
+        const remember = [...posts.map((p) => String(p.id)), ...saved.seen.filter((id) => !posts.some((p) => String(p.id) === id))].slice(0, REMEMBER);
+        await store.set(key, { seen: remember, primed: true });
+        for (const p of shown) {
+          if (filter && !`${p.title}\n${p.text}`.toLowerCase().includes(filter)) continue;
+          emit({ title: p.title || "", url: p.url || "", text: p.text || "", author: p.author || "", image: p.image || "", date: p.date || null, post: { source: f.source, ...p } });
+        }
+      } finally {
+        inFlight = false;
       }
     };
 
     ctx.runtime.onStart(() => {
+      const rawEvery = Number(f.every);
+      const intervalMs = Math.max(1, Number.isFinite(rawEvery) && rawEvery > 0 ? rawEvery : 5) * 60 * 1000;
+      const scheduleAfter = (delay) => {
+        const target = Date.now() + delay;
+        const step = () => {
+          const left = target - Date.now();
+          if (left <= 0) {
+            check().finally(() => scheduleAfter(intervalMs));
+            return;
+          }
+          setTimeout(step, Math.min(left, MAX_DELAY));
+        };
+        setTimeout(step, Math.min(delay, MAX_DELAY));
+      };
       // A few seconds apart, so many alerts don't all ask at once.
-      setTimeout(check, 1000 + Math.random() * 4000);
-      setInterval(check, Math.max(1, Number(f.every) || 5) * 60 * 1000);
+      scheduleAfter(1000 + Math.random() * 4000);
     });
   },
 

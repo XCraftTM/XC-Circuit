@@ -28,16 +28,33 @@ module.exports = {
     serverId: { type: "text", label: "Server id", description: "The server." },
   },
   listen(ctx, emit) {
-    // The server itself, found in the bot's servers by its id.
-    const send = emit;
-    emit = (o) => send({ ...o, server: (o.serverId && ctx.fluxer.client.guilds?.get?.(String(o.serverId))) || null });
     const client = ctx.fluxer.client;
+    const send = emit;
+    emit = (o) => send({ ...o, server: o.server ?? ((o.serverId && client.guilds?.get?.(String(o.serverId))) || null) });
     if (ctx.fields.when === "delete") {
-      client.on("inviteDelete", (p) => emit({ invite: null, code: String(p?.code ?? ""), inviter: null, channelId: String(p?.channelId ?? p?.channel_id ?? ""), serverId: String(p?.guildId ?? p?.guild_id ?? "") }));
+      client.on("inviteDelete", (p) => {
+        if (!p) return;
+        emit({
+          invite: null,
+          code: String(p?.code ?? ""),
+          inviter: null,
+          channelId: String(p?.channelId ?? p?.channel_id ?? p?.channelSnapshot?.id ?? p?.channel?.id ?? ""),
+          serverId: String(p?.guildId ?? p?.guild_id ?? p?.guildSnapshot?.id ?? p?.guild?.id ?? ""),
+          server: p?.guild ?? null,
+        });
+      });
     } else {
-      client.on("inviteCreate", (invite) =>
-        emit({ invite, code: invite.code, inviter: invite.inviter ?? null, channelId: String(invite.channelSnapshot?.id ?? ""), serverId: String(invite.guildSnapshot?.id ?? "") }),
-      );
+      client.on("inviteCreate", (invite) => {
+        if (!invite) return;
+        emit({
+          invite,
+          code: String(invite.code ?? ""),
+          inviter: invite.inviter ?? null,
+          channelId: String(invite.channelId ?? invite.channel_id ?? invite.channelSnapshot?.id ?? invite.channel?.id ?? ""),
+          serverId: String(invite.guildId ?? invite.guild_id ?? invite.guildSnapshot?.id ?? invite.guild?.id ?? ""),
+          server: invite.guild ?? null,
+        });
+      });
     }
   },
 };

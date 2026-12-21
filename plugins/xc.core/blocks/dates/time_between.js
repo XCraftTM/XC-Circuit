@@ -3,10 +3,27 @@
 
 function when(v, label) {
   if (v == null || v === "") return new Date();
-  if (v instanceof Date) return v;
-  if (typeof v === "object" && (v.createdAt || v.joinedAt)) return new Date(v.createdAt ?? v.joinedAt);
-  const d = new Date(typeof v === "string" && /^\d{9,13}$/.test(v.trim()) ? (v.trim().length > 11 ? Number(v) : Number(v) * 1000) : v);
-  if (Number.isNaN(d.getTime())) throw new Error(`${label}: "${v}" isn't a date`);
+  if (typeof v === "boolean") throw new Error(`${label}: "${v}" isn't a date`);
+  let d;
+  if (v instanceof Date) {
+    d = v;
+  } else if (typeof v === "object") {
+    if (v.createdAt != null || v.joinedAt != null) d = new Date(v.createdAt ?? v.joinedAt);
+    else throw new Error(`${label}: that value isn't a date`);
+  } else if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new Error(`${label}: "${v}" isn't a date`);
+    d = new Date(v);
+  } else if (typeof v === "bigint") {
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new Error(`${label}: "${v}" isn't a date`);
+    d = new Date(Math.abs(n) < 1e11 ? n * 1000 : n);
+  } else if (typeof v === "string" && /^-?\d{9,13}$/.test(v.trim())) {
+    const n = Number(v.trim());
+    d = new Date(Math.abs(n) < 1e11 ? n * 1000 : n);
+  } else {
+    d = new Date(v);
+  }
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) throw new Error(`${label}: "${v}" isn't a date`);
   return d;
 }
 
