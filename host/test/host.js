@@ -63,8 +63,8 @@ function dataDir(name) {
 }
 
 test("settings are read and checked", () => {
-  assert.deepEqual(settings({}), { mode: "full", port: 7421, data: "/data", trusted: [] });
-  assert.deepEqual(settings({ XC_HOST_MODE: "Relay", XC_HOST_PORT: "9000", XC_HOST_TRUSTED_PROXY: "10.0.0.2, private" }), { mode: "relay", port: 9000, data: "/data", trusted: ["10.0.0.2", "private"] });
+  assert.deepEqual(settings({}), { mode: "full", port: 7421, data: "/data", trusted: [], relayAuth: false });
+  assert.deepEqual(settings({ XC_HOST_MODE: "Relay", XC_HOST_PORT: "9000", XC_HOST_TRUSTED_PROXY: "10.0.0.2, private", XC_HOST_RELAY_AUTH: "1" }), { mode: "relay", port: 9000, data: "/data", trusted: ["10.0.0.2", "private"], relayAuth: true });
   assert.throws(() => settings({ XC_HOST_MODE: "both" }), /full or relay/);
   assert.throws(() => settings({ XC_HOST_PORT: "http" }), /port number/);
 });
@@ -411,6 +411,108 @@ test("a bot is uploaded, runs on the host, and says what it prints", async () =>
     for (let i = 0; i < 100 && (await state()) !== "offline"; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(await state(), "offline");
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "bots", "my-bot", ".xc-host.json"), "utf8")).wanted, "stopped");
+  } finally {
+    await host.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("malformed URLs, oversized control frames, revoked console sockets, and case-variant bot paths are hardened", async () => {
+  const net = require("node:net");
+  const dir = dataDir("hardening");
+  const host = await start({ mode: "full", port: 0, address: "127.0.0.1", data: dir, trusted: ["127.0.0.1"], relayAuth: true, log: quiet });
+  try {
+    // 1. Malformed URL on HTTP and WS upgrade returns 400 without crashing the host.
+    const rawReq = (reqText) =>
+      new Promise((resolve, reject) => {
+        const s = net.connect(host.port, "127.0.0.1");
+        let out = "";
+        s.on("data", (c) => (out += c.toString("latin1")));
+        s.on("error", reject);
+        s.on("close", () => resolve(out));
+        s.on("connect", () => s.write(reqText));
+      });
+    assert.match(await rawReq("GET //[invalid HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), /^HTTP\/1\.1 400 /);
+    assert.match(
+      await rawReq("GET //[invalid HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"),
+      /^HTTP\/1\.1 400 /,
+    );
+    // Host is still alive and serving status.
+    assert.equal((await fetch(`http://127.0.0.1:${host.port}/status`)).status, 200);
+
+    // 2. relayAuth in full mode blocks unpaired `open`.
+    const unpaired = await app(host.port);
+    unpaired.send({ t: "open" });
+    assert.match((await unpaired.next("error")).why, /Pair this device first/);
+    unpaired.close();
+
+    // 3. Pair two devices; test case-insensitive botPath blocking and revoked-device console termination.
+    const admin = await app(host.port);
+    admin.send({ t: "pair", code: host.setupCode(), name: "Admin" });
+    const a = await admin.next("paired");
+    admin.send({ t: "invite" });
+    const inv = await admin.next("invited");
+    const dev2 = await app(host.port);
+    dev2.send({ t: "pair", code: inv.code, name: "Second" });
+    const b = await dev2.next("paired");
+    dev2.close();
+
+    const base = `http://127.0.0.1:${host.port}/api/client/servers`;
+    for (const bad of ["%2FDATA%2Fstore.json", "%2F.XC-HOST.JSON", "Data%2Fsecret.json"]) {
+      const res = await fetch(`${base}/my-bot/files/write?file=${bad}`, { method: "POST", headers: { Authorization: `Bearer ${a.token}` }, body: "x" });
+      assert.equal(res.status, 422, bad);
+    }
+
+    // Second device opens a bot console, then admin revokes second device -> console closes immediately.
+    const ticket = await (await fetch(`${base}/my-bot/websocket`, { headers: { Authorization: `Bearer ${b.token}` } })).json();
+    const cws = new WebSocket(ticket.url);
+    let cClosed = false;
+    await new Promise((resolve, reject) => {
+      cws.onopen = () => cws.send(JSON.stringify({ event: "auth", args: [ticket.token] }));
+      cws.onmessage = (e) => {
+        if (JSON.parse(e.data).event === "auth success") resolve();
+      };
+      cws.onclose = () => (cClosed = true);
+      cws.onerror = () => reject(new Error("console ws error"));
+    });
+    admin.send({ t: "device.remove", id: b.device });
+    assert.equal((await admin.next("device.removed")).ok, true);
+    for (let i = 0; i < 40 && !cClosed; i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(cClosed, "revoking a device closes its live bot console socket");
+
+    // 4. Oversized WebSocket Ping frame (>125 bytes) closes connection with protocol error.
+    const closedCode = await new Promise((resolve, reject) => {
+      const s = net.connect(host.port, "127.0.0.1");
+      let upgraded = false;
+      let resp = Buffer.alloc(0);
+      s.on("error", reject);
+      s.on("connect", () => {
+        s.write("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+      });
+      s.on("data", (chunk) => {
+        resp = Buffer.concat([resp, chunk]);
+        if (!upgraded) {
+          const idx = resp.indexOf("\r\n\r\n");
+          if (idx < 0) return;
+          upgraded = true;
+          resp = resp.subarray(idx + 4);
+          // Send masked Ping frame (opcode 9) with 126-byte payload (RFC 6455 violation).
+          const head = Buffer.from([0x89, 0x80 | 126, 0, 126, 1, 2, 3, 4]);
+          s.write(Buffer.concat([head, Buffer.alloc(126, 0x41)]));
+        }
+        // Scan for Close frame (0x88) in server output.
+        for (let i = 0; i + 4 <= resp.length; i++) {
+          if (resp[i] === 0x88 && resp[i + 1] >= 2) {
+            resolve(resp.readUInt16BE(i + 2));
+            s.destroy();
+            return;
+          }
+        }
+      });
+    });
+    assert.equal(closedCode, 1002);
+
+    admin.close();
   } finally {
     await host.close();
     fs.rmSync(dir, { recursive: true, force: true });

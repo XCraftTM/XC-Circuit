@@ -20,12 +20,14 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 
-const VERSION = "0.3.2";
+const VERSION = "0.3.3";
 /// Raised when the messages below change in a way older apps can't follow.
 const PROTOCOL = 1;
 
 const LIMITS = {
   message: 256 * 1024, // one message of a session, as sent
+  maxParts: 1024, // continuation frames in one WebSocket message
+  consoleAuthSeconds: 10, // time a console socket has to present its ticket
   guests: 16, // in one room
   roomsPerAddress: 4,
   connectionsPerAddress: 32,
@@ -47,7 +49,7 @@ function settings(env = process.env) {
   if (mode !== "full" && mode !== "relay") throw new Error(`XC_HOST_MODE is "${env.XC_HOST_MODE}": it must be full or relay.`);
   const port = Number(env.XC_HOST_PORT || 7421);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`XC_HOST_PORT is "${env.XC_HOST_PORT}": it must be a port number.`);
-  return { mode, port, data: env.XC_HOST_DATA || "/data", trusted: (env.XC_HOST_TRUSTED_PROXY || "").split(",").map((s) => s.trim()).filter(Boolean) };
+  return { mode, port, data: env.XC_HOST_DATA || "/data", trusted: (env.XC_HOST_TRUSTED_PROXY || "").split(",").map((s) => s.trim()).filter(Boolean), relayAuth: ["1", "true", "yes"].includes(String(env.XC_HOST_RELAY_AUTH || "").trim().toLowerCase()) };
 }
 
 // ---- WebSocket, as much of it as the app uses --------------------------------
@@ -65,7 +67,9 @@ class Socket {
   constructor(socket, address) {
     this.socket = socket;
     this.address = address;
-    this.buffer = Buffer.alloc(0);
+    this.chunks = [];
+    this.buffered = 0;
+    this.need = 2;
     this.parts = [];
     this.partsSize = 0;
     this.closed = false;
@@ -86,7 +90,10 @@ class Socket {
   }
 
   ping() {
-    if (!this.closed) this.socket.write(frame(9, Buffer.alloc(0)));
+    if (!this.closed) {
+      if (this.socket.writableLength > LIMITS.slowClient) return this.end();
+      this.socket.write(frame(9, Buffer.alloc(0)));
+    }
   }
 
   /// Says why it closes, then closes: the close frame goes out before the
@@ -108,45 +115,73 @@ class Socket {
   }
 
   read(chunk) {
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
+    if (this.closed || !chunk || !chunk.length) return;
+    this.chunks.push(chunk);
+    this.buffered += chunk.length;
+    if (this.buffered > LIMITS.message * 2 + 64) return this.close(1009, "too big");
+    if (this.buffered < this.need) return;
+    let buf = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.buffered);
+    this.chunks = buf.length ? [buf] : [];
     while (!this.closed) {
-      if (this.buffer.length < 2) return;
-      const [first, second] = this.buffer;
+      if (buf.length < 2) {
+        this.need = 2;
+        break;
+      }
+      const [first, second] = buf;
+      const fin = Boolean(first & 128);
       const opcode = first & 15;
       let length = second & 127;
       let at = 2;
       if (length === 126) {
-        if (this.buffer.length < 4) return;
-        length = this.buffer.readUInt16BE(2);
+        if (buf.length < 4) {
+          this.need = 4;
+          break;
+        }
+        length = buf.readUInt16BE(2);
         at = 4;
       } else if (length === 127) {
-        if (this.buffer.length < 10) return;
-        const long = this.buffer.readBigUInt64BE(2);
+        if (buf.length < 10) {
+          this.need = 10;
+          break;
+        }
+        const long = buf.readBigUInt64BE(2);
         if (long > BigInt(LIMITS.message * 2)) return this.close(1009, "too big");
         length = Number(long);
         at = 10;
       }
       // Apps mask what they send; anything else isn't one.
       if (!(second & 128)) return this.close(1002, "not masked");
+      // RFC 6455: control frames (close/ping/pong) must not be fragmented and carry <= 125 bytes.
+      if (opcode >= 8 && (!fin || length > 125)) return this.close(1002, "bad control frame");
+      if (opcode !== 0 && opcode !== 1 && opcode !== 2 && opcode !== 8 && opcode !== 9 && opcode !== 10) return this.close(1002, "bad opcode");
       if (length + this.partsSize > LIMITS.message * 2) return this.close(1009, "too big");
-      if (this.buffer.length < at + 4 + length) return;
-      const mask = this.buffer.subarray(at, at + 4);
-      const payload = Buffer.from(this.buffer.subarray(at + 4, at + 4 + length));
+      const frameLen = at + 4 + length;
+      if (buf.length < frameLen) {
+        this.need = frameLen;
+        break;
+      }
+      const mask = buf.subarray(at, at + 4);
+      const payload = Buffer.from(buf.subarray(at + 4, frameLen));
       for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
       // All read: let go of the old buffer, not a slice that keeps it.
-      this.buffer = this.buffer.length === at + 4 + length ? Buffer.alloc(0) : this.buffer.subarray(at + 4 + length);
+      buf = buf.length === frameLen ? Buffer.alloc(0) : Buffer.from(buf.subarray(frameLen));
+      this.chunks = buf.length ? [buf] : [];
+      this.buffered = buf.length;
+      this.need = 2;
       this.heard = Date.now();
       if (opcode === 8) return this.close();
       if (opcode === 9) {
+        if (this.socket.writableLength > LIMITS.slowClient) return this.end();
         this.socket.write(frame(10, payload));
         continue;
       }
       if (opcode === 10) continue;
       if (opcode === 2) return this.close(1003, "text only");
+      if (this.parts.length >= LIMITS.maxParts) return this.close(1009, "too many parts");
       this.parts.push(payload);
       this.partsSize += payload.length;
-      if (first & 128) {
-        const text = Buffer.concat(this.parts).toString("utf8");
+      if (fin) {
+        const text = Buffer.concat(this.parts, this.partsSize).toString("utf8");
         this.parts = [];
         this.partsSize = 0;
         this.onMessage(text);
@@ -223,6 +258,10 @@ class Store {
     return this.db.prepare("DELETE FROM devices WHERE id = ?").run(id).changes > 0;
   }
 
+  hasDevice(id) {
+    return Boolean(this.db.prepare("SELECT 1 FROM devices WHERE id = ?").get(id));
+  }
+
   vault(project) {
     return this.db.prepare("SELECT blob, rev FROM vault WHERE project = ?").get(project) || null;
   }
@@ -295,19 +334,39 @@ async function start(options = settings()) {
   };
 
   /// The app's address: the proxy's word for it, when the proxy is one we
-  /// were told to trust.
+  /// were told to trust. Walks X-Forwarded-For from the right (where trusted
+  /// proxies append) so clients cannot spoof their address on the left.
+  const normalizeIp = (ip) => String(ip || "").trim().replace(/^::ffff:/i, "");
+  const isPrivateIp = (ip) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd])/i.test(ip);
+  const isTrustedIp = (ip) => options.trusted.includes(ip) || (options.trusted.includes("private") && isPrivateIp(ip));
   const addressOf = (req) => {
-    const direct = (req.socket.remoteAddress || "").replace(/^::ffff:/, "");
-    const isPrivate = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd])/i.test(direct);
-    const trusted = options.trusted.includes(direct) || (options.trusted.includes("private") && isPrivate);
-    const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-    return trusted && forwarded ? forwarded : direct;
+    const direct = normalizeIp(req.socket.remoteAddress);
+    if (!isTrustedIp(direct)) return direct;
+    const hops = String(req.headers["x-forwarded-for"] || "")
+      .split(",")
+      .map(normalizeIp)
+      .filter(Boolean);
+    for (let i = hops.length - 1; i >= 0; i--) {
+      if (!isTrustedIp(hops[i])) return hops[i];
+    }
+    return hops[0] || direct;
+  };
+  const parseUrl = (req) => {
+    try {
+      return new URL(req.url || "/", "http://host");
+    } catch {
+      return null;
+    }
   };
 
   const status = () => ({ name: "xc-circuit-host", version: VERSION, protocol: PROTOCOL, mode, can: mode === "full" ? ["relay", "projects", "vault", "bots"] : ["relay"] });
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url, "http://host");
+    const url = parseUrl(req);
+    if (!url) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      return res.end("Bad request\n");
+    }
     if (req.method === "GET" && (url.pathname === "/status" || url.pathname === "/")) {
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       return res.end(JSON.stringify(status()));
@@ -366,24 +425,35 @@ async function start(options = settings()) {
     child.stderr.on("data", (chunk) => {
       if (complaint.length < 4000) complaint += chunk.toString("utf8");
     });
-    req.on("aborted", () => log(`Git ${req.method} ${id}.git${rest || ""}: the connection was cut before the request was complete`));
+    req.on("aborted", () => {
+      log(`Git ${req.method} ${id}.git${rest || ""}: the connection was cut before the request was complete`);
+      if (!ended) child.kill("SIGTERM");
+    });
+    res.on("close", () => {
+      if (!ended && !res.writableEnded) child.kill("SIGTERM");
+    });
     // Nothing goes back before the whole request is here. Git starts its
     // answer early, and a reverse proxy that sees an answer stops sending
     // the rest of an upload and cuts the connection (Nginx does): storing
     // anything bigger than its buffers failed behind one.
-    let head = Buffer.alloc(0);
+    let headChunks = [];
     let sent = false;
     let arrived = false;
     let ended = false;
     const answer = () => {
-      if (!arrived) return;
+      if (!arrived || !headChunks.length) return;
       if (!sent) {
+        const head = headChunks.length === 1 ? headChunks[0] : Buffer.concat(headChunks);
         const end = head.indexOf("\r\n\r\n");
-        if (end < 0) return;
+        if (end < 0) {
+          headChunks = [head];
+          return;
+        }
         const headers = {};
         let code = 200;
         for (const line of head.subarray(0, end).toString("latin1").split("\r\n")) {
           const at = line.indexOf(":");
+          if (at <= 0) continue;
           const name = line.slice(0, at).trim();
           const value = line.slice(at + 1).trim();
           if (name.toLowerCase() === "status") code = parseInt(value, 10) || 200;
@@ -391,11 +461,11 @@ async function start(options = settings()) {
         }
         res.writeHead(code, headers);
         res.write(head.subarray(end + 4));
-        head = Buffer.alloc(0);
+        headChunks = [];
         sent = true;
-      } else if (head.length) {
-        res.write(head);
-        head = Buffer.alloc(0);
+      } else {
+        for (const chunk of headChunks) res.write(chunk);
+        headChunks = [];
       }
     };
     const finish = () => {
@@ -410,8 +480,11 @@ async function start(options = settings()) {
       finish();
     });
     child.stdout.on("data", (chunk) => {
-      head = Buffer.concat([head, chunk]);
-      answer();
+      if (arrived && sent) res.write(chunk);
+      else {
+        headChunks.push(chunk);
+        answer();
+      }
     });
     child.on("error", () => {
       if (!sent) res.writeHead(500, { "Content-Type": "text/plain" });
@@ -532,13 +605,39 @@ async function start(options = settings()) {
   /// leave it. Its own data/ is the bot's alone: uploads never touch it.
   function botPath(bot, file) {
     const parts = String(file || "").split(/[\\/]+/).filter(Boolean);
-    if (!parts.length || parts.some((p) => p === ".." || p === "." || p.includes(":")) || parts[0] === "data" || parts[0] === ".xc-host.json") return null;
-    return path.join(bot.dir, ...parts);
+    if (!parts.length || parts.some((p) => p === ".." || p === "." || p.includes(":"))) return null;
+    const first = parts[0].toLowerCase();
+    if (first === "data" || first === ".xc-host.json") return null;
+    const target = path.join(bot.dir, ...parts);
+    // Guard against symlinks inside bot.dir pointing outside it.
+    if (fs.existsSync(bot.dir)) {
+      try {
+        const realBase = fs.realpathSync(bot.dir);
+        let check = target;
+        while (!fs.existsSync(check)) {
+          const parent = path.dirname(check);
+          if (parent === check) break;
+          check = parent;
+        }
+        const realTarget = fs.realpathSync(check);
+        if (realTarget !== realBase && !realTarget.startsWith(realBase + path.sep)) return null;
+      } catch {
+        return null;
+      }
+    }
+    return target;
   }
 
   function runBot(bot) {
     bot.stopping = false;
-    const child = spawn(process.execPath, ["index.js"], { cwd: bot.dir, env: { ...process.env, XC_HOST: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+    // XC_NO_RESTART=1: the Host supervises the bot itself, avoiding a second
+    // watchBot supervisor and overlapping restart races on Windows.
+    const child = spawn(process.execPath, ["index.js"], {
+      cwd: bot.dir,
+      env: { ...process.env, XC_HOST: "1", XC_NO_RESTART: "1" },
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     bot.child = child;
     bot.started = Date.now();
     botState(bot, "running");
@@ -612,9 +711,11 @@ async function start(options = settings()) {
     const child = bot.child;
     if (!child) return;
     botState(bot, "stopping");
-    child.kill(hard ? "SIGKILL" : "SIGTERM");
-    // One that doesn't end by itself is ended.
-    if (!hard) setTimeout(() => bot.child === child && child.kill("SIGKILL"), 10_000).unref();
+    if (hard) killTree(child, "SIGKILL");
+    else if (process.platform === "win32") child.kill("SIGTERM");
+    else killTree(child, "SIGTERM");
+    // One that doesn't end by itself is ended with its whole process tree.
+    if (!hard) setTimeout(() => bot.child === child && killTree(child, "SIGKILL"), 10_000).unref();
   }
 
   function powerBot(bot, action) {
@@ -683,8 +784,10 @@ async function start(options = settings()) {
     }
     if (what === "websocket" && req.method === "GET") {
       const token = random(24);
-      consoleTokens.set(token, { id, expires: Date.now() + 60_000 });
-      const secure = (req.headers["x-forwarded-proto"] || "").includes("https");
+      consoleTokens.set(token, { id, deviceId: device.id, expires: Date.now() + 60_000 });
+      const direct = normalizeIp(req.socket.remoteAddress);
+      const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+      const secure = isTrustedIp(direct) && forwardedProto === "https";
       return answer(200, { url: `${secure ? "wss" : "ws"}://${req.headers.host}/bot-console/${id}`, token });
     }
     if (req.method !== "POST") return answer(404, { errors: ["Not found"] });
@@ -759,8 +862,12 @@ async function start(options = settings()) {
     const socket = new Socket(raw, address);
     sockets.add(socket);
     count(address, 1);
-    const bot = botOf(id);
+    let bot = null;
     let allowed = false;
+    const authTimer = setTimeout(() => {
+      if (!allowed) socket.close(1008, "auth timeout");
+    }, LIMITS.consoleAuthSeconds * 1000);
+    authTimer.unref();
     socket.onMessage = (text) => {
       let message;
       try {
@@ -772,21 +879,27 @@ async function start(options = settings()) {
       if (message.event === "auth") {
         const token = consoleTokens.get(String(args[0]));
         consoleTokens.delete(String(args[0]));
-        if (!token || token.id !== id || token.expires < Date.now()) return socket.send({ event: "jwt error", args: ["This console's ticket isn't good (any more)."] });
+        if (!token || token.id !== id || token.expires < Date.now() || !store.hasDevice(token.deviceId)) {
+          return socket.send({ event: "jwt error", args: ["This console's ticket isn't good (any more)."] });
+        }
+        clearTimeout(authTimer);
         allowed = true;
+        socket.device = { id: token.deviceId };
+        bot = botOf(id);
         bot.watchers.add(socket);
         socket.send({ event: "auth success", args: [] });
         return socket.send({ event: "status", args: [bot.state] });
       }
-      if (!allowed) return;
+      if (!allowed || !bot) return;
       if (message.event === "send logs") for (const line of bot.lines) socket.send({ event: "console output", args: [line] });
       if (message.event === "send command" && bot.child) bot.child.stdin.write(`${String(args[0] || "")}\n`);
       if (message.event === "set state") powerBot(bot, String(args[0]));
     };
     socket.onClose = () => {
+      clearTimeout(authTimer);
       sockets.delete(socket);
       count(address, -1);
-      bot.watchers.delete(socket);
+      if (bot) bot.watchers.delete(socket);
     };
     if (head && head.length) socket.read(head);
   }
@@ -795,7 +908,11 @@ async function start(options = settings()) {
   // often sends the app's first message in the same packet; dropped, it
   // would be lost, and the frames after it read wrongly.
   server.on("upgrade", (req, raw, head) => {
-    const url = new URL(req.url, "http://host");
+    const url = parseUrl(req);
+    if (!url) {
+      raw.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      return;
+    }
     const key = req.headers["sec-websocket-key"];
     const address = addressOf(req);
     const consoleOf = /^\/bot-console\/([^/]+)$/.exec(url.pathname);
@@ -880,6 +997,7 @@ async function start(options = settings()) {
 
       // ---- live sessions: passed on, never read, never kept ----
       case "open": {
+        if (mode === "full" && options.relayAuth && !socket.device) return refuse("Pair this device first.");
         if (socket.room) return refuse("You are in a session already.");
         const mine = [...rooms.values()].filter((r) => r.address === socket.address).length;
         if (mine >= LIMITS.roomsPerAddress) return refuse("Too many sessions from this address.");
@@ -892,6 +1010,7 @@ async function start(options = settings()) {
         return socket.send({ t: "opened", room: id, key });
       }
       case "reopen": {
+        if (mode === "full" && options.relayAuth && !socket.device) return refuse("Pair this device first.");
         if (socket.room) return refuse("You are in a session already.");
         const room = rooms.get(String(m.room || ""));
         if (!room || room.key !== String(m.key || "")) return refuse("That session isn't open (any more).");
@@ -979,6 +1098,7 @@ async function start(options = settings()) {
         return socket.send({ t: "devices", devices: store.devices(), you: socket.device.id });
       case "device.remove": {
         const removed = store.remove(String(m.id));
+        for (const [token, ticket] of consoleTokens) if (ticket.deviceId === m.id) consoleTokens.delete(token);
         for (const other of sockets) if (other.device && other.device.id === m.id) other.close(1008, "removed");
         return socket.send({ t: "device.removed", id: m.id, ok: removed });
       }
@@ -1043,7 +1163,7 @@ async function start(options = settings()) {
             // they run again when it is back.
             for (const bot of bots.values()) {
               if (bot.installing) killTree(bot.installing);
-              if (bot.child) bot.child.kill("SIGTERM");
+              if (bot.child) killTree(bot.child, "SIGTERM");
               bot.child = null;
             }
             for (const socket of sockets) socket.close(1001, "closing");
