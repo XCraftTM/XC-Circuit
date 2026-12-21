@@ -8,7 +8,7 @@ const path = require("path");
 const assert = require("assert");
 
 const root = path.join(__dirname, "..", "..");
-const prelude = fs.readFileSync(path.join(root, "crates", "circuit-editor", "src", "plugins", "script_prelude.js"), "utf8");
+const prelude = fs.readFileSync(path.join(root, "crates", "circuit-plugins", "src", "script_prelude.js"), "utf8");
 const editorDts = fs.readFileSync(path.join(root, "sdk", "editor.d.ts"), "utf8");
 const runtimeJs = fs.readFileSync(path.join(root, "runtime", "circuit-runtime.js"), "utf8");
 const indexDts = fs.readFileSync(path.join(root, "sdk", "index.d.ts"), "utf8");

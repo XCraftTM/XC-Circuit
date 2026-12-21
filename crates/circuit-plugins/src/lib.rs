@@ -2,6 +2,8 @@
 //! modes, icons) and the QuickJS sandbox that reads block files.
 
 pub mod bot_settings;
+pub mod editor_api;
+pub mod editor_script;
 pub mod engine;
 pub mod locale;
 pub mod manifest;

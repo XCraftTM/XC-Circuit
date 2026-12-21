@@ -892,7 +892,6 @@ dependencies = [
  "rfd",
  "rodio",
  "ron",
- "rquickjs",
  "serde",
  "serde_json",
  "sha2",
