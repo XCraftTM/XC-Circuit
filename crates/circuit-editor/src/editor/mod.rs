@@ -45,17 +45,47 @@ pub enum Level {
     Mcp,
 }
 
-/// Someone else in a live session, as the canvas shows them.
+/// Someone else in a live session, as the canvas, sidebar and builders show them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveOther {
+    pub id: String,
     pub name: String,
     pub color: eframe::egui::Color32,
-    /// The workspace they are in.
+    /// The workspace they are in (empty if none, e.g. only in Slash Commands).
     pub ws: String,
     /// Their pointer, in the canvas's own measure.
     pub at: Option<[f32; 2]>,
     /// The blocks they have selected.
     pub selected: Vec<String>,
+    /// Which builder they currently have focused (`"{kind}:{ws}:{node}:{field}"` or `"slash"`).
+    pub builder: Option<String>,
+}
+
+/// A recent remote change on a block in a live session, shown as a fading highlight.
+#[derive(Clone, Debug)]
+pub struct LiveEdit {
+    pub who: String,
+    pub color: eframe::egui::Color32,
+    /// Short action verb for the highlight chip (e.g. `"added"`, `"edited"`, `"edited Embed"`).
+    pub verb: String,
+    pub at: std::time::Instant,
+}
+
+impl LiveEdit {
+    pub const DURATION: std::time::Duration = std::time::Duration::from_millis(3500);
+
+    /// Opacity from 1.0 (fresh) down to 0.0 (expired).
+    pub fn alpha(&self) -> f32 {
+        let e = self.at.elapsed().as_secs_f32();
+        let total = Self::DURATION.as_secs_f32();
+        if e >= total {
+            0.0
+        } else if e < 2.2 {
+            1.0
+        } else {
+            1.0 - (e - 2.2) / (total - 2.2)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +110,8 @@ pub enum Action {
     CloseWorkspaceTabs(String),
     /// An open builder's tab to the front, by its kind and number.
     ShowBuilder(crate::builders::Kind, u64),
+    /// Focus the Slash Commands tab.
+    OpenSlashCommands,
 }
 
 /// The mode of a project with only the core blocks: no Discord, no npm packages.
@@ -140,8 +172,19 @@ pub struct Editor {
     /// The last value each output gave while the bot ran, as a short text,
     /// and when: (workspace, block or zone, output) → value.
     pub wire_values: HashMap<(String, String, String), (String, std::time::Instant)>,
-    /// The others in a live session: where each is, for the canvas to show.
+    /// The others in a live session: where each is, for the canvas, sidebar and builders to show.
     pub live_others: Vec<LiveOther>,
+    /// Recent remote edits by peers in a live session, keyed by `(workspace, node)`.
+    pub live_edits: HashMap<(String, String), LiveEdit>,
+    /// Active live session edit permissions: `None` = no session, `Some(None)` = host (all),
+    /// `Some(Some(perms))` = guest permissions.
+    pub live_perms: Option<Option<circuit_sync::live::Perms>>,
+    /// Incremented by live-syncing builders so edits broadcast mid-typing without
+    /// waiting for undo history to settle.
+    pub live_revision: u64,
+    /// Currently focused builder key (e.g. `"embed:main:4:embed"` or `"slash"`),
+    /// included in outgoing live presence.
+    pub active_builder: Option<String>,
     /// What the Problems panel says about each block, shown on the block
     /// too: workspace → block → what's wrong. Kept current by the app.
     pub node_problems: HashMap<String, HashMap<String, Vec<String>>>,
@@ -232,6 +275,10 @@ impl Editor {
             activity: HashMap::new(),
             wire_values: HashMap::new(),
             live_others: Vec::new(),
+            live_edits: HashMap::new(),
+            live_perms: None,
+            live_revision: 0,
+            active_builder: None,
             node_problems: HashMap::new(),
             multi: HashSet::new(),
             selected_notes: HashSet::new(),
@@ -806,6 +853,38 @@ impl Editor {
         self.select_only(ws_key, id);
         let view = self.views.entry(ws_key.to_string()).or_insert_with(CanvasView::at_full_size);
         view.focus = Some(id.to_string());
+    }
+
+    /// Opens a workspace and centers the canvas on a scene point (e.g. a peer's cursor).
+    pub fn focus_point(&mut self, ws_key: &str, pos: Pos2) {
+        self.actions.push(Action::OpenWorkspace(ws_key.to_string()));
+        let view = self.views.entry(ws_key.to_string()).or_insert_with(CanvasView::at_full_size);
+        view.focus_pos = Some(pos);
+    }
+
+    /// Whether a live session is active right now.
+    pub fn in_live_session(&self) -> bool {
+        self.live_perms.is_some()
+    }
+
+    /// Whether the local user may edit blocks in `ws` right now (always true outside a session or as host).
+    pub fn live_can_edit_blocks(&self, ws: &str) -> bool {
+        match &self.live_perms {
+            None | Some(None) => true,
+            Some(Some(p)) => match &p.blocks {
+                circuit_sync::live::Blocks::All => true,
+                circuit_sync::live::Blocks::None => false,
+                circuit_sync::live::Blocks::Only(keys) => keys.contains(ws),
+            },
+        }
+    }
+
+    /// Whether the local user may edit slash commands right now.
+    pub fn live_can_edit_commands(&self) -> bool {
+        match &self.live_perms {
+            None | Some(None) => true,
+            Some(Some(p)) => p.commands,
+        }
     }
 
     /// Zooms a workspace's canvas to `zoom` (1 is 100%, kept within what the

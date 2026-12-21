@@ -321,6 +321,12 @@ pub struct ModalEdit {
     pub json: Option<JsonText>,
     /// Its number: which tab it's in (see `super::next_id`).
     pub id: u64,
+    /// Normalized project value last synced with (for incoming 3-way merge & live sync).
+    pub(crate) seen: Value,
+    /// When the draft was last pushed live to the project during a live session.
+    last_sync: Option<std::time::Instant>,
+    /// True if the block or workspace was removed externally while this builder is open.
+    missing: bool,
 }
 
 impl super::Draft for ModalEdit {
@@ -341,8 +347,46 @@ impl ModalEdit {
             Err(why) if value.is_array() || value.get("components").is_some_and(Value::is_array) => (empty(), Some(JsonText { error: Some(why), ..JsonText::new(value) })),
             Err(_) => (empty(), None),
         };
-        ModalEdit { ws: ws.into(), node: node.into(), key: key.into(), draft, json, id: super::next_id() }
+        let seen = draft.clone();
+        ModalEdit { ws: ws.into(), node: node.into(), key: key.into(), draft, json, id: super::next_id(), seen, last_sync: None, missing: false }
     }
+}
+
+/// Syncs incoming project changes into an open Modal Builder using a 3-way merge.
+pub fn follow_project(ed: &mut Editor, id: u64) {
+    let Some((ws, node, key)) = ed.builders.get_modal(id).map(|e| (e.ws.clone(), e.node.clone(), e.key.clone())) else { return };
+    let remote = ed.workspace(&ws).and_then(|w| w.nodes.get(&node)).map(|n| {
+        let v = n.values.get(&key).cloned().unwrap_or(Value::Null);
+        if v.is_null() { field_default(ed, &ws, &node, &key) } else { v }
+    });
+    let Some(edit) = ed.builders.get_modal_mut(id) else { return };
+    let Some(raw) = remote else {
+        edit.missing = true;
+        return;
+    };
+    edit.missing = false;
+    let proj = match from_json(&raw) {
+        Ok(v) => v,
+        Err(_) => {
+            if edit.json.as_ref().is_some_and(|j| j.error.is_some()) {
+                return;
+            }
+            from_json(&json!([])).unwrap()
+        }
+    };
+    if proj == edit.seen {
+        return;
+    }
+    let merged = super::merge_builder_value(&edit.seen, &edit.draft, &proj);
+    if merged != edit.draft {
+        edit.draft = merged;
+        if let Some(jt) = &mut edit.json
+            && jt.error.is_none()
+        {
+            *jt = JsonText::new(&edit.draft);
+        }
+    }
+    edit.seen = proj;
 }
 
 pub fn open(ed: &mut Editor, ws: &str, node: &str, key: &str) {
@@ -359,13 +403,19 @@ fn field_default(ed: &Editor, ws: &str, node: &str, key: &str) -> Value {
 
 /// The Modal Builder tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
-    let Some((ws, node)) = ed.builders.get_modal(id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
+    follow_project(ed, id);
+    let Some((ws, node, key)) = ed.builders.get_modal(id).map(|e| (e.ws.clone(), e.node.clone(), e.key.clone())) else { return };
+    let live_key = super::live_key(super::Kind::Modal, &ws, &node, &key);
+    let in_live = ed.in_live_session();
+    let can_edit = ed.live_can_edit_blocks(&ws);
+    let peers = super::peers_in_builder(ed, &live_key);
+    let icons = ed.reg.icons.clone();
     // Texts offer the values of earlier blocks after `{`, and list them on the right.
     let values = std::sync::Arc::new(ed.values_for(&ws, &node));
     crate::editor::values::set_scope(ui.ctx(), Some(values.clone()));
     let Some(edit) = ed.builders.get_modal_mut(id) else { return };
     let theme = ed.theme.clone();
-    let icon = ed.reg.icons.get("text").cloned();
+    let icon = icons.get("text").cloned();
     let (mut apply, mut close, mut cancel) = (false, false, false);
     dialog::tab(
         ui,
@@ -379,11 +429,13 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         },
         |ui, part| match part {
             Part::Body if ui.available_width() < 600.0 + 16.0 + 400.0 => {
+                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, edit.missing);
                 kit::section(ui, &theme, t!("Preview"));
                 dialog::preview_on_top(ui, "modal-preview", 0.45, |ui| preview(ui, &edit.draft, 440.0));
                 form(ui, &theme, edit, Some(&values));
             }
             Part::Body => {
+                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, edit.missing);
                 ui.horizontal_top(|ui| {
                     let h = dialog::remaining_height(ui, 420.0);
                     ui.allocate_ui_with_layout(vec2(600.0, h), egui::Layout::top_down(egui::Align::Min), |ui| form(ui, &theme, edit, None));
@@ -395,15 +447,26 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             }
             Part::Footer => {
                 let broken = edit.json.as_ref().is_some_and(|j| j.error.is_some());
-                ui.add_enabled_ui(!broken, |ui| {
-                    if kit::primary_button(ui, &theme, t!("Apply and close")).clicked() {
-                        (apply, close) = (true, true);
+                let editable = !broken && !edit.missing && can_edit;
+                let pending = in_live && editable && edit.draft != edit.seen;
+                if in_live && !can_edit {
+                    cancel = kit::secondary_button(ui, &theme, t!("Close")).clicked();
+                } else {
+                    ui.add_enabled_ui(editable, |ui| {
+                        let primary = if in_live { t!("Done") } else { t!("Apply and close") };
+                        if kit::primary_button(ui, &theme, primary).clicked() {
+                            (apply, close) = (true, true);
+                        }
+                        apply |= kit::secondary_button(ui, &theme, t!("Apply")).on_hover_text(t!("Put it on the block and keep editing")).clicked();
+                    });
+                    if !in_live {
+                        cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
                     }
-                    apply |= kit::secondary_button(ui, &theme, t!("Apply")).on_hover_text(t!("Put it on the block and keep editing")).clicked();
-                });
-                cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
+                }
                 if broken {
                     ui.label(RichText::new(t!("Fix the JSON first")).size(12.0).color(theme.warning));
+                } else {
+                    super::live_footer_status(ui, &theme, in_live, can_edit, pending);
                 }
             }
         },
@@ -413,16 +476,49 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         let Some(edit) = ed.builders.get_modal(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.clone());
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
-            n.values.insert(key, value);
+            n.values.insert(key, value.clone());
             ed.edited = true;
+            ed.refresh_forms();
+            if in_live {
+                ed.live_revision += 1;
+            }
             if close {
                 ed.builders.remove(id);
+            } else if let Some(edit) = ed.builders.get_modal_mut(id) {
+                edit.seen = value;
+                edit.last_sync = Some(std::time::Instant::now());
             }
         } else {
             ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
         ed.builders.remove(id);
+    } else if in_live && can_edit {
+        let sync_now = ed.builders.get_modal(id).and_then(|edit| {
+            let broken = edit.json.as_ref().is_some_and(|j| j.error.is_some());
+            if edit.missing || broken || edit.draft == edit.seen {
+                return None;
+            }
+            match edit.last_sync {
+                Some(t) if t.elapsed() < super::LIVE_PUSH_DELAY => {
+                    ui.ctx().request_repaint_after(super::LIVE_PUSH_DELAY.saturating_sub(t.elapsed()));
+                    None
+                }
+                _ => Some((edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.clone())),
+            }
+        });
+        if let Some((ws, node, key, value)) = sync_now
+            && let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node))
+        {
+            n.values.insert(key, value.clone());
+            ed.edited = true;
+            ed.refresh_forms();
+            ed.live_revision += 1;
+            if let Some(edit) = ed.builders.get_modal_mut(id) {
+                edit.seen = value;
+                edit.last_sync = Some(std::time::Instant::now());
+            }
+        }
     }
 }
 

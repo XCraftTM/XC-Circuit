@@ -344,12 +344,16 @@ struct Marks {
     /// One of them failed in the last 30 seconds.
     failed: bool,
     off: bool,
+    /// Up to 4 live-session peers currently in this workspace.
+    peer_colors: [Color32; 4],
+    peer_count: usize,
 }
 
 impl Marks {
     /// The room they take at the row's right end, before the ⋯ button.
     fn width(&self) -> f32 {
-        (if self.off { 30.0 } else { 0.0 }) + (if self.problems > 0 { 38.0 } else { 0.0 }) + (if self.live || self.failed { 14.0 } else { 0.0 })
+        let peers_w = if self.peer_count > 0 { self.peer_count.min(4) as f32 * 9.0 + 6.0 } else { 0.0 };
+        peers_w + (if self.off { 30.0 } else { 0.0 }) + (if self.problems > 0 { 38.0 } else { 0.0 }) + (if self.live || self.failed { 14.0 } else { 0.0 })
     }
 
     /// Paints them, right to left from `right`.
@@ -367,7 +371,16 @@ impl Marks {
             x = problems_pill(ui, icons, theme, x, y, self.problems) - 4.0;
         }
         if self.off {
-            pill(ui, x, y, t!("off"), theme.field, theme.text_muted);
+            x = pill(ui, x, y, t!("off"), theme.field, theme.text_muted) - 4.0;
+        }
+        let shown = self.peer_count.min(4);
+        if shown > 0 {
+            for i in (0..shown).rev() {
+                let c = pos2(x - 5.0, y);
+                ui.painter().circle_filled(c, 4.5, theme.panel);
+                ui.painter().circle_filled(c, 3.3, self.peer_colors[i]);
+                x -= 9.0;
+            }
         }
     }
 }
@@ -517,6 +530,22 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
     if ran.values().any(|(at, _, _)| at.elapsed() < crate::bot::GLOW) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
+    // Live-session peers grouped by workspace, plus anyone editing Slash Commands.
+    type PeerEntry<'a> = (&'a str, Color32, Option<String>);
+    let mut ws_peers: HashMap<&str, Vec<PeerEntry<'_>>> = HashMap::new();
+    let mut slash_peers: Vec<(&str, Color32)> = Vec::new();
+    for other in &ed.live_others {
+        if other.builder.as_deref() == Some(crate::builders::SLASH_LIVE_KEY) {
+            slash_peers.push((other.name.as_str(), other.color));
+        }
+        if !other.ws.is_empty() {
+            let detail = other.builder.as_deref().and_then(crate::builders::parse_live_key).and_then(|t| match t {
+                crate::builders::LiveBuilderTarget::Block { kind, ws, node, .. } if ws == other.ws => Some(format!("{} #{node}", crate::builders::name(kind))),
+                _ => None,
+            });
+            ws_peers.entry(other.ws.as_str()).or_default().push((other.name.as_str(), other.color, detail));
+        }
+    }
     let reg = &ed.reg;
 
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -577,11 +606,18 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
                 let target = Target::Workspace(key.clone());
                 let editing = renaming.as_ref().is_some_and(|r| r.target == target);
                 let activity = ran.get(key.as_str());
+                let peers_here = ws_peers.get(key.as_str()).map(Vec::as_slice).unwrap_or(&[]);
+                let mut peer_colors = [Color32::TRANSPARENT; 4];
+                for (i, (_, color, _)) in peers_here.iter().take(4).enumerate() {
+                    peer_colors[i] = *color;
+                }
                 let marks = Marks {
                     problems: problems.get(key.as_str()).copied().unwrap_or(0),
                     live: activity.is_some_and(|(at, _, _)| at.elapsed() < crate::bot::GLOW),
                     failed: activity.is_some_and(|(_, failed, _)| *failed),
                     off: ws.disabled,
+                    peer_colors,
+                    peer_count: peers_here.len(),
                 };
                 let label = if editing { "" } else { ws.name.as_str() };
                 let room = 32.0 + marks.width();
@@ -624,6 +660,16 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
                 }
                 if ws.disabled {
                     tip.push(t!("Turned off: its blocks don't run. Right-click › Turn on.").to_string());
+                }
+                if !peers_here.is_empty() {
+                    let who: Vec<String> = peers_here
+                        .iter()
+                        .map(|(name, _, detail)| match detail {
+                            Some(d) => format!("{name} ({d})"),
+                            None => (*name).to_string(),
+                        })
+                        .collect();
+                    tip.push(tf!("Here now: {people}", people = who.join(", ")));
                 }
                 let resp = resp.on_hover_text(tip.join("\n"));
                 if editing && let Some(r) = renaming.as_mut() {
@@ -888,8 +934,23 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
             ui.painter().hline(line.x_range(), line.top(), Stroke::new(1.0, theme.line));
             ui.add_space(4.0);
             let open = is_open(SLASH_ROW);
-            let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-slash"), 0, Some(open), None, t!("Slash commands"), false, true, 54.0, false);
+            let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-slash"), 0, Some(open), None, t!("Slash commands"), false, true, 54.0 + if slash_peers.is_empty() { 0.0 } else { slash_peers.len().min(4) as f32 * 9.0 + 8.0 }, false);
             ui.painter().text(pos2(resp.rect.right() - 34.0, resp.rect.center().y), Align2::RIGHT_CENTER, roots.len().to_string(), FontId::proportional(11.5), theme.text_muted);
+            if !slash_peers.is_empty() {
+                let mut x = resp.rect.right() - 48.0;
+                for &(_, color) in slash_peers.iter().take(4).rev() {
+                    let c = pos2(x - 5.0, resp.rect.center().y);
+                    ui.painter().circle_filled(c, 4.5, theme.panel);
+                    ui.painter().circle_filled(c, 3.3, color);
+                    x -= 9.0;
+                }
+            }
+            let resp = if slash_peers.is_empty() {
+                resp
+            } else {
+                let names: Vec<&str> = slash_peers.iter().map(|(n, _)| *n).collect();
+                resp.on_hover_text(tf!("Editing Slash Commands: {people}", people = names.join(", ")))
+            };
             if row_button(ui, &theme, &icons, Rect::from_center_size(pos2(resp.rect.right() - 16.0, resp.rect.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-slash-folder"), "folder-plus", t!("New folder")).clicked() {
                 todo.push(Do::SlashNewFolder(None));
             } else if resp.clicked() {
@@ -1735,10 +1796,19 @@ mod tests {
         apply(&mut ed, &ctx, vec![Do::Duplicate("welcome".into())], &mut None);
         assert!(ed.project.as_ref().unwrap().workspaces.values().any(|w| w.name == "Welcome copy 2"), "a second copy gets its own name");
 
-        // Marks: room for each, and drawing them all doesn't fail.
-        let all = Marks { problems: 3, live: true, failed: true, off: true };
+        // Marks: room for each (including live peer dots), and drawing them all doesn't fail.
+        let all = Marks { problems: 3, live: true, failed: true, off: true, peer_count: 2, ..Default::default() };
         assert!(all.width() > Marks::default().width());
         assert_eq!(Marks::default().width(), 0.0);
+        ed.live_others.push(crate::editor::LiveOther {
+            id: "g1".into(),
+            name: "Grace".into(),
+            color: Color32::from_rgb(0xE9, 0x5A, 0x8C),
+            ws: "welcome".into(),
+            at: None,
+            selected: Vec::new(),
+            builder: None,
+        });
         let node = ed.project.as_ref().unwrap().workspaces["welcome"].nodes.keys().next().unwrap().clone();
         ed.activity.insert(("welcome".into(), node), crate::bot::Activity { at: std::time::Instant::now(), error: Some("Missing Permissions".into()), ms: None });
         let mut problems = HashMap::new();

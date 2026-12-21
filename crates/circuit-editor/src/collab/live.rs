@@ -11,15 +11,22 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use circuit_core::Workspace;
+use circuit_plugins::Registry;
 use circuit_runner::live_link::{Event, PUBLIC_RELAY, Wire};
-use circuit_sync::live::{Blocks, Docs, GuestSide, HostSide, META, Msg, Perms, Power, Presence};
+use circuit_sync::live::{ActivityEntry, Blocks, Docs, GuestSide, HostSide, META, Msg, Perms, Power, Presence};
 use circuit_sync::{Side, json};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, FontId, RichText, ScrollArea, Stroke, vec2};
 use serde_json::Value;
 
-use crate::editor::{Editor, Level};
+use crate::builders::{Kind as BuilderKind, LiveBuilderTarget};
+use crate::editor::{Action, Editor, Level, LiveEdit};
 use crate::ui::dialog::{self, Part};
 use crate::ui::kit;
+
+/// Maximum entries kept in the live session activity log.
+const MAX_ACTIVITY: usize = 200;
+/// Rapid repeated edits by the same person on the same target coalesce within this window.
+const COALESCE_WINDOW: Duration = Duration::from_secs(4);
 
 /// The app's version: host and guests need the same.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -146,6 +153,13 @@ fn guest_folder(invite: &str) -> PathBuf {
     crate::bot::app_data_dir().join("sessions").join(if room.is_empty() { "session".into() } else { room })
 }
 
+#[derive(Clone, Debug)]
+struct LiveActivity {
+    time: String,
+    at: Instant,
+    entry: ActivityEntry,
+}
+
 enum Role {
     Host { side: HostSide, files: BTreeMap<String, String>, invite: Option<String> },
     Guest { side: GuestSide, name: String, folder: PathBuf, welcomed: bool },
@@ -154,8 +168,8 @@ enum Role {
 struct Session {
     wire: Wire,
     role: Role,
-    /// The project's revision when it was last looked at.
-    seen: Option<u64>,
+    /// `(history.revision(), live_revision)` when the project was last synced.
+    seen: Option<(u64, u64)>,
     looked: Instant,
 }
 
@@ -180,9 +194,15 @@ pub struct LiveUi {
     here: Option<(Presence, Instant)>,
     /// A guest asked for the bot to be started or stopped: for the app.
     pub power: Option<Power>,
+    /// When a guest last requested a bot power change (avoids duplicate host log line).
+    guest_power_at: Option<Instant>,
     /// How much of the console the guests have (the host: which line, by
     /// `Editor::log_count`), and the bot's state they were last told.
     told: (u64, String),
+    /// Shared chronological activity log for the current session.
+    activity: Vec<LiveActivity>,
+    /// Optional actor id filter for the activity log (`None` = everyone).
+    activity_filter: Option<String>,
     /// The window, for the wire to wake when something arrives.
     ctx: Option<egui::Context>,
     /// A guest: what came while the session's copy wasn't open yet.
@@ -334,6 +354,56 @@ impl LiveUi {
         })
     }
 
+    /// Number of other people currently connected in the session (for the activity bar badge).
+    pub fn peer_count(&self) -> usize {
+        match self.session.as_ref().map(|s| &s.role) {
+            Some(Role::Host { side, .. }) => side.guests.len(),
+            Some(Role::Guest { welcomed: true, .. }) => self.others.len().max(1),
+            _ => 0,
+        }
+    }
+
+    /// Detailed hover tooltip for the status bar listing each participant and where they are.
+    pub fn status_tooltip(&self, ed: &Editor) -> String {
+        let mut lines = vec![t!("Share › Live session…").to_string()];
+        match self.session.as_ref().map(|s| &s.role) {
+            Some(Role::Host { side, .. }) => {
+                for (id, guest) in &side.guests {
+                    let loc = describe_location(self.others.get(id), ed.project.as_ref());
+                    lines.push(format!("• {} — {loc}", guest.name));
+                }
+            }
+            Some(Role::Guest { side, welcomed: true, .. }) => {
+                if self.others.is_empty() {
+                    lines.push(format!("• {} ({})", side.host, t!("Host")));
+                } else {
+                    for p in self.others.values() {
+                        let loc = describe_location(Some(p), ed.project.as_ref());
+                        lines.push(format!("• {} — {loc}", p.name));
+                    }
+                }
+            }
+            _ => {}
+        }
+        lines.join("\n")
+    }
+
+    /// Records an entry in the local activity log, coalescing rapid identical edits.
+    fn record_activity(&mut self, entry: ActivityEntry) {
+        push_activity(&mut self.activity, entry, Instant::now());
+    }
+
+    /// Records entries on the host and broadcasts them to all guests.
+    fn record_and_broadcast(&mut self, entries: Vec<ActivityEntry>, wire: &Wire) {
+        if entries.is_empty() {
+            return;
+        }
+        for e in &entries {
+            self.record_activity(e.clone());
+        }
+        wire.send(None, serde_json::to_value(Msg::Activity { entries }).unwrap_or_default());
+    }
+
     /// Starts a session for the open project, at `relay`.
     pub fn start(&mut self, ed: &mut Editor) {
         let Some(root) = ed.project.as_ref().map(|p| p.root.clone()) else { return };
@@ -349,7 +419,10 @@ impl LiveUi {
                 // The plugins a guest may lack: all but the app's own.
                 self.plugin_dirs = ed.reg.plugins.iter().filter(|p| !ed.bundled_plugins.contains(&p.manifest.id) && !ed.optional_plugins.iter().any(|(id, _)| *id == p.manifest.id)).map(|p| (p.manifest.id.clone(), p.manifest.version.clone(), p.dir.clone())).collect();
                 side.plugins = self.plugin_dirs.iter().map(|(id, version, _)| (id.clone(), version.clone())).collect();
-                self.session = Some(Session { wire, role: Role::Host { side, files: other_files(&root), invite: None }, seen: Some(ed.history.revision()), looked: Instant::now() });
+                self.activity.clear();
+                self.activity_filter = None;
+                self.guest_power_at = None;
+                self.session = Some(Session { wire, role: Role::Host { side, files: other_files(&root), invite: None }, seen: Some((ed.history.revision(), ed.live_revision)), looked: Instant::now() });
                 self.said = None;
             }
             Err(e) => self.said = Some((false, format!("{e:#}"))),
@@ -364,6 +437,9 @@ impl LiveUi {
                 self.came_with = self.invite.trim().to_string();
                 self.retry = None;
                 self.plugin_parts.clear();
+                self.activity.clear();
+                self.activity_filter = None;
+                self.guest_power_at = None;
                 self.session = Some(Session { wire, role: Role::Guest { side: GuestSide::new(), name: self.name.trim().to_string(), folder, welcomed: false }, seen: None, looked: Instant::now() });
                 self.said = None;
             }
@@ -378,6 +454,9 @@ impl LiveUi {
         self.drawn.clear();
         self.others.clear();
         self.held.clear();
+        self.activity.clear();
+        self.activity_filter = None;
+        self.guest_power_at = None;
         self.bot = None;
         if self.session.take().is_some() {
             self.said = Some((true, t!("The session is over.").into()));
@@ -398,12 +477,21 @@ impl LiveUi {
     /// `bot` is how the bot stands here: `stopped`, `starting` or `running`.
     pub fn poll(&mut self, ed: &mut Editor, ctx: &egui::Context, bot: &str) {
         self.ctx = Some(ctx.clone());
-        if self.session.is_none() && !ed.live_others.is_empty() {
-            // No session, nobody to show.
-            ed.live_others.clear();
+        ed.live_perms = self.session.as_ref().map(|s| match &s.role {
+            Role::Host { .. } => None,
+            Role::Guest { side, .. } => Some(side.perms.clone()),
+        });
+        if self.session.is_none() {
+            if !ed.live_others.is_empty() {
+                ed.live_others.clear();
+            }
+            if !ed.live_edits.is_empty() {
+                ed.live_edits.clear();
+            }
+            return;
         }
         let wake = self.wake();
-        let Some(session) = self.session.as_mut() else { return };
+        let Some(mut session) = self.session.take() else { return };
         // After a dropped connection: back in with the same invitation.
         if let Some((when, tries)) = self.retry
             && Instant::now() >= when
@@ -418,7 +506,7 @@ impl LiveUi {
         // Everything here was sent already: then what arrives now, put into
         // the project, needn't be looked at again to find nothing new (the
         // whole project, made into documents).
-        let all_sent = session.seen == Some(ed.history.revision());
+        let all_sent = session.seen == Some((ed.history.revision(), ed.live_revision));
         let mut own_on_top = false;
         let mut events = std::mem::take(&mut self.held);
         events.extend(session.wire.events());
@@ -455,13 +543,26 @@ impl LiveUi {
                 }
                 (_, Event::Trouble { why }) => ed.log(Level::Warn, tf!("Something couldn't be sent to the session: {why}", why = why)),
                 (Role::Host { side, .. }, Event::Peer { id, on: false }) => {
-                    if let Some(guest) = side.guests.get(&id) {
-                        ed.log(Level::Info, tf!("{name} left the session", name = guest.name));
+                    let left_name = side.guests.get(&id).map(|g| g.name.clone());
+                    if let Some(name) = &left_name {
+                        ed.log(Level::Info, tf!("{name} left the session", name = name));
                     }
                     for (to, msg) in side.left(&id) {
                         session.wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
                     }
                     self.others.remove(&id);
+                    if let Some(name) = left_name {
+                        let entry = ActivityEntry {
+                            who_id: id,
+                            who: name,
+                            summary: t!("Left the session").into(),
+                            ws: None,
+                            node: None,
+                            builder: None,
+                            verb: None,
+                        };
+                        self.record_and_broadcast(vec![entry], &session.wire);
+                    }
                 }
                 (Role::Host { side, files, .. }, Event::From { id, data }) => {
                     let Ok(msg) = serde_json::from_value::<Msg>(data) else { continue };
@@ -470,7 +571,15 @@ impl LiveUi {
                     for (to, msg) in turn.send {
                         session.wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
                     }
+                    let mut activity_out: Vec<ActivityEntry> = Vec::new();
+                    let actor = turn.actor.clone().unwrap_or_else(|| {
+                        let name = side.guests.get(&id).map(|g| g.name.clone()).unwrap_or_else(|| "Guest".into());
+                        (id.clone(), name)
+                    });
                     for (key, before, after) in turn.changed {
+                        let entries = summarize_doc_change(&key, before.as_ref(), after.as_ref(), &ed.reg, &actor.0, &actor.1);
+                        apply_live_edit_highlights(ed, &entries, None);
+                        activity_out.extend(entries);
                         // An earlier state gets the guest's change too.
                         let (before, after2) = (before.clone(), after.clone());
                         put(ed, &key, after.as_ref(), move |earlier| match (&before, &after2) {
@@ -479,7 +588,26 @@ impl LiveUi {
                         });
                     }
                     if arriving && let Some(guest) = side.guests.get(&id) {
-                        ed.log(Level::Info, tf!("{name} joined the session", name = guest.name));
+                        let guest_name = guest.name.clone();
+                        ed.log(Level::Info, tf!("{name} joined the session", name = guest_name));
+                        // Send recent activity catch-up (with `verb: None` so old edits don't flash on canvas).
+                        if !self.activity.is_empty() {
+                            let start = self.activity.len().saturating_sub(50);
+                            let catchup: Vec<ActivityEntry> = self.activity[start..]
+                                .iter()
+                                .map(|a| ActivityEntry { verb: None, ..a.entry.clone() })
+                                .collect();
+                            session.wire.send(Some(&id), serde_json::to_value(Msg::Activity { entries: catchup }).unwrap_or_default());
+                        }
+                        activity_out.push(ActivityEntry {
+                            who_id: id.clone(),
+                            who: guest_name,
+                            summary: t!("Joined the session").into(),
+                            ws: None,
+                            node: None,
+                            builder: None,
+                            verb: None,
+                        });
                         // The plugins the guest may lack follow, in parts.
                         for (plugin, version, dir) in &self.plugin_dirs {
                             match pack_plugin(dir) {
@@ -502,10 +630,21 @@ impl LiveUi {
                     }
                     if let Some(action) = turn.power {
                         self.power = Some(action);
+                        self.guest_power_at = Some(Instant::now());
+                        activity_out.push(ActivityEntry {
+                            who_id: actor.0.clone(),
+                            who: actor.1.clone(),
+                            summary: if action == Power::Start { t!("Started the bot") } else { t!("Stopped the bot") }.into(),
+                            ws: None,
+                            node: None,
+                            builder: None,
+                            verb: None,
+                        });
                     }
                     if let Some(notice) = turn.notice {
                         ed.log(Level::Info, notice);
                     }
+                    self.record_and_broadcast(activity_out, &session.wire);
                 }
                 (Role::Guest { name, side, welcomed, .. }, Event::Joined) => {
                     let hello = if *welcomed { side.hello_again(name, VERSION) } else { GuestSide::hello(name, VERSION) };
@@ -546,6 +685,13 @@ impl LiveUi {
                             (Some(b), Some(n)) => json::workspace_numbered(Some(b), earlier, n, &|_| Some(Side::Theirs), Side::Theirs).value,
                             _ => earlier.clone(),
                         });
+                    }
+                    if !turn.activity.is_empty() {
+                        let my_id = side.my_id.clone();
+                        apply_live_edit_highlights(ed, &turn.activity, (!my_id.is_empty()).then_some(my_id.as_str()));
+                        for entry in turn.activity {
+                            self.record_activity(entry);
+                        }
                     }
                     if let Some(notice) = turn.notice {
                         ed.log(Level::Warn, notice.clone());
@@ -634,16 +780,20 @@ impl LiveUi {
             }
         }
         if all_sent && !own_on_top && session.seen.is_some() {
-            session.seen = Some(ed.history.revision());
+            session.seen = Some((ed.history.revision(), ed.live_revision));
         }
         if let Some(why) = over {
-            self.ended = self.is_guest();
-            self.session = None;
+            self.ended = matches!(session.role, Role::Guest { .. });
             self.retry = None;
             self.held.clear();
             self.drawn.clear();
             self.others.clear();
+            self.activity.clear();
+            self.activity_filter = None;
+            self.guest_power_at = None;
             ed.live_others.clear();
+            ed.live_edits.clear();
+            ed.live_perms = None;
             self.bot = None;
             self.given_servers = None;
             self.given_profile = None;
@@ -655,21 +805,28 @@ impl LiveUi {
             return;
         }
         // What changed here goes out: looked at when the project's revision
-        // moved, a few times a second at most.
-        let revision = ed.history.revision();
+        // (or a live-syncing builder) moved, a few times a second at most.
+        let revision = (ed.history.revision(), ed.live_revision);
+        let typed = ed.edited && ctx.input(|i| i.events.iter().any(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_))));
         let ready = match &session.role {
             // Not while the connection is away: nothing would arrive.
             Role::Guest { welcomed, folder, .. } => *welcomed && self.retry.is_none() && ed.project.as_ref().is_some_and(|p| p.root == *folder),
             Role::Host { .. } => true,
         };
-        if ready && session.seen != Some(revision) && session.looked.elapsed() > Duration::from_millis(200) {
+        if ready && (session.seen != Some(revision) || typed) && session.looked.elapsed() > Duration::from_millis(200) {
             session.seen = Some(revision);
             session.looked = Instant::now();
             let docs = docs_of(ed);
+            let mut host_entries: Vec<ActivityEntry> = Vec::new();
             match &mut session.role {
                 Role::Host { side, .. } => {
-                    for (to, msg) in side.local(&docs) {
+                    let host_name = side.name().to_string();
+                    let (send, diffs) = side.local_diff(&docs);
+                    for (to, msg) in send {
                         session.wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
+                    }
+                    for (key, before, after) in diffs {
+                        host_entries.extend(summarize_doc_change(&key, before.as_ref(), after.as_ref(), &ed.reg, "host", &host_name));
                     }
                 }
                 Role::Guest { side, .. } => {
@@ -678,18 +835,31 @@ impl LiveUi {
                     }
                 }
             }
+            if !host_entries.is_empty() {
+                self.record_and_broadcast(host_entries, &session.wire);
+            }
         }
-        // Where this one is, for the others: said when it changed, ten times
-        // a second at most.
+        // Where this one is, for the others: said when it changed, twenty times
+        // a second at most (including which builder tab is currently focused).
         if ready {
-            let ws = ed.active_workspace.clone().filter(|k| ed.project.as_ref().is_some_and(|p| p.workspaces.contains_key(k)));
-            let at = ws.as_ref().and_then(|k| ed.views.get(k)).and_then(|v| v.pointer).map(|p| [p.x.round(), p.y.round()]);
-            let mut selected: Vec<String> = match (&ed.selected, &ws) {
-                (Some((k, id)), Some(ws)) if k == ws => ed.multi.iter().cloned().chain([id.clone()]).collect::<BTreeSet<String>>().into_iter().collect(),
+            let builder = ed.active_builder.clone();
+            let builder_target = builder.as_deref().and_then(crate::builders::parse_live_key);
+            let ws = match &builder_target {
+                Some(LiveBuilderTarget::Block { ws, .. }) if ed.project.as_ref().is_some_and(|p| p.workspaces.contains_key(ws)) => Some(ws.clone()),
+                _ => ed.active_workspace.clone().filter(|k| ed.project.as_ref().is_some_and(|p| p.workspaces.contains_key(k))),
+            };
+            let at = if builder.is_some() {
+                None
+            } else {
+                ws.as_ref().and_then(|k| ed.views.get(k)).and_then(|v| v.pointer).map(|p| [p.x.round(), p.y.round()])
+            };
+            let mut selected: Vec<String> = match (&builder_target, &ed.selected, &ws) {
+                (Some(LiveBuilderTarget::Block { node, .. }), _, _) => vec![node.clone()],
+                (_, Some((k, id)), Some(ws)) if k == ws => ed.multi.iter().cloned().chain([id.clone()]).collect::<BTreeSet<String>>().into_iter().collect(),
                 _ => Vec::new(),
             };
             selected.truncate(200);
-            let here = Presence { ws, at, selected, ..Default::default() };
+            let here = Presence { ws, at, selected, builder, ..Default::default() };
             if self.here.as_ref().is_none_or(|(last, when)| *last != here && when.elapsed() > Duration::from_millis(50)) {
                 match &session.role {
                     Role::Host { side, .. } => {
@@ -731,8 +901,28 @@ impl LiveUi {
                 session.wire.send(None, serde_json::to_value(Msg::Console { lines }).unwrap_or_default());
             }
             if self.told.1 != bot {
-                self.told.1 = bot.to_string();
+                let prev = std::mem::replace(&mut self.told.1, bot.to_string());
                 session.wire.send(None, serde_json::to_value(Msg::Bot { state: bot.to_string() }).unwrap_or_default());
+                let recent_guest = self.guest_power_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                if !prev.is_empty() && !recent_guest {
+                    let verb = match (prev.as_str(), bot) {
+                        ("stopped", "starting" | "running") => Some(t!("Started the bot")),
+                        ("starting" | "running", "stopped") => Some(t!("Stopped the bot")),
+                        _ => None,
+                    };
+                    if let Some(summary) = verb {
+                        let entry = ActivityEntry {
+                            who_id: "host".into(),
+                            who: side.name().to_string(),
+                            summary: summary.into(),
+                            ws: None,
+                            node: None,
+                            builder: None,
+                            verb: None,
+                        };
+                        self.record_and_broadcast(vec![entry], &session.wire);
+                    }
+                }
             }
         } else if matches!(session.role, Role::Host { .. }) {
             // Nobody to tell: what was written before a guest came stays here.
@@ -809,13 +999,33 @@ impl LiveUi {
                 moving = true;
             }
         }
-        ed.live_others = self.others.iter().filter_map(|(id, o)| Some(crate::editor::LiveOther { name: o.name.clone(), color: colour_of(&o.id), ws: o.ws.clone()?, at: self.drawn.get(id).copied(), selected: o.selected.clone() })).collect();
+        ed.live_others = self
+            .others
+            .iter()
+            .filter(|(_, o)| o.ws.is_some() || o.builder.is_some())
+            .map(|(id, o)| crate::editor::LiveOther {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                color: colour_of(&o.id),
+                ws: o.ws.clone().unwrap_or_default(),
+                at: self.drawn.get(id).copied(),
+                selected: o.selected.clone(),
+                builder: o.builder.clone(),
+            })
+            .collect();
+        // Refresh live_perms in case guest perms changed during this poll.
+        ed.live_perms = Some(match &session.role {
+            Role::Host { .. } => None,
+            Role::Guest { side, .. } => Some(side.perms.clone()),
+        });
+        let seen_now = session.seen;
+        self.session = Some(session);
         // What arrives wakes the window itself (see `wake`): drawn again
         // only while a pointer glides, a change waits to go out, or a
         // reconnection is due.
         if moving {
             ctx.request_repaint();
-        } else if session.seen != Some(ed.history.revision()) {
+        } else if seen_now != Some((ed.history.revision(), ed.live_revision)) {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if let Some((when, _)) = self.retry {
             ctx.request_repaint_after(when.saturating_duration_since(Instant::now()));
@@ -838,13 +1048,17 @@ impl LiveUi {
         let (mut start, mut join, mut end, mut close) = (false, false, false, false);
         let mut allow: Vec<(String, Perms)> = Vec::new();
         let mut kick: Option<String> = None;
+        let mut jump: Option<JumpTarget> = None;
+        let mut clear_activity = false;
+        let my_here = self.here.as_ref().map(|(p, _)| p.clone());
+        let project_ref = ed.project.as_ref();
         dialog::tab(
             ui,
             &theme,
             dialog::Spec { id: "live", title: t!("Live session"), subtitle: Some(t!("Work in one project together, at the same time")), icon: icon.as_deref(), width: 640.0 },
             |ui, part| match part {
                 Part::Body => {
-                    match self.session.as_ref().map(|s| &s.role) {
+                    let active_session = match self.session.as_ref().map(|s| &s.role) {
                         None => {
                             kit::note(
                                 ui,
@@ -868,6 +1082,7 @@ impl LiveUi {
                             ui.add_enabled_ui(!self.invite.trim().is_empty() && !self.name.trim().is_empty(), |ui| {
                                 join = kit::secondary_button(ui, &theme, t!("Join")).clicked();
                             });
+                            false
                         }
                         Some(Role::Host { side, invite, .. }) => {
                             kit::section(ui, &theme, t!("Invitation"));
@@ -890,52 +1105,66 @@ impl LiveUi {
                                 }
                             }
                             ui.add_space(8.0);
-                            kit::section(ui, &theme, t!("Guests"));
+                            kit::section(ui, &theme, t!("People here"));
+                            // The host (you) at top.
+                            person_row(ui, &theme, "host", side.name(), Some(t!("You")), my_here.as_ref(), project_ref, false, &mut jump);
                             if side.guests.is_empty() {
-                                ui.label(RichText::new(t!("Nobody is here yet.")).color(theme.text_muted));
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(t!("Nobody else is here yet.")).size(12.0).color(theme.text_muted));
                             }
                             for (id, guest) in &side.guests {
-                                ui.label(RichText::new(&guest.name).strong());
-                                let mut perms = guest.perms.clone();
-                                ui.horizontal_wrapped(|ui| {
-                                    kit::checkbox(ui, &theme, &mut perms.power, t!("The bot (start, stop)"));
-                                    kit::checkbox(ui, &theme, &mut perms.commands, t!("Slash commands"));
-                                    kit::checkbox(ui, &theme, &mut perms.workspaces, t!("Workspaces"));
-                                    let mut all = perms.blocks == Blocks::All;
-                                    if kit::checkbox(ui, &theme, &mut all, t!("Blocks, everywhere")).changed() {
-                                        perms.blocks = if all { Blocks::All } else { Blocks::None };
-                                    }
-                                    kit::checkbox(ui, &theme, &mut perms.servers, t!("Servers, channels, roles")).on_hover_text(t!("Lets the guest pick from the bot's servers, channels and roles, which you read with the bot's token. Without it a field only shows the id in it."));
-                                    kit::checkbox(ui, &theme, &mut perms.values, t!("Values on wires")).on_hover_text(t!("Lets the guest see what went through the wires when the bot ran: real members' names and messages. Which blocks ran and what failed, every guest sees."));
-                                    if kit::link(ui, &theme, t!("Send away"), egui::FontId::proportional(12.0)).clicked() {
-                                        kick = Some(id.clone());
-                                    }
-                                });
-                                if perms.blocks != Blocks::All {
-                                    // Blocks in some workspaces only.
-                                    let mut only: BTreeSet<String> = match &perms.blocks {
-                                        Blocks::Only(keys) => keys.clone(),
-                                        _ => BTreeSet::new(),
-                                    };
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(RichText::new(t!("Blocks in:")).size(12.0).color(theme.text_muted));
-                                        for (key, name) in &workspaces {
-                                            let mut on = only.contains(key);
-                                            if kit::checkbox(ui, &theme, &mut on, name.as_str()).changed() {
-                                                if on { only.insert(key.clone()) } else { only.remove(key) };
+                                ui.add_space(4.0);
+                                egui::Frame::new()
+                                    .fill(theme.panel_header)
+                                    .stroke(Stroke::new(1.0, theme.line))
+                                    .corner_radius(7)
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let presence = self.others.get(id);
+                                        person_row(ui, &theme, id, &guest.name, None, presence, project_ref, true, &mut jump);
+                                        ui.add_space(4.0);
+                                        let mut perms = guest.perms.clone();
+                                        ui.horizontal_wrapped(|ui| {
+                                            kit::checkbox(ui, &theme, &mut perms.power, t!("The bot (start, stop)"));
+                                            kit::checkbox(ui, &theme, &mut perms.commands, t!("Slash commands"));
+                                            kit::checkbox(ui, &theme, &mut perms.workspaces, t!("Workspaces"));
+                                            let mut all = perms.blocks == Blocks::All;
+                                            if kit::checkbox(ui, &theme, &mut all, t!("Blocks, everywhere")).changed() {
+                                                perms.blocks = if all { Blocks::All } else { Blocks::None };
                                             }
+                                            kit::checkbox(ui, &theme, &mut perms.servers, t!("Servers, channels, roles")).on_hover_text(t!("Lets the guest pick from the bot's servers, channels and roles, which you read with the bot's token. Without it a field only shows the id in it."));
+                                            kit::checkbox(ui, &theme, &mut perms.values, t!("Values on wires")).on_hover_text(t!("Lets the guest see what went through the wires when the bot ran: real members' names and messages. Which blocks ran and what failed, every guest sees."));
+                                            if kit::link(ui, &theme, t!("Send away"), FontId::proportional(12.0)).clicked() {
+                                                kick = Some(id.clone());
+                                            }
+                                        });
+                                        if perms.blocks != Blocks::All {
+                                            let mut only: BTreeSet<String> = match &perms.blocks {
+                                                Blocks::Only(keys) => keys.clone(),
+                                                _ => BTreeSet::new(),
+                                            };
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(RichText::new(t!("Blocks in:")).size(12.0).color(theme.text_muted));
+                                                for (key, name) in &workspaces {
+                                                    let mut on = only.contains(key);
+                                                    if kit::checkbox(ui, &theme, &mut on, name.as_str()).changed() {
+                                                        if on { only.insert(key.clone()) } else { only.remove(key) };
+                                                    }
+                                                }
+                                            });
+                                            perms.blocks = if only.is_empty() { Blocks::None } else { Blocks::Only(only) };
+                                        }
+                                        if perms != guest.perms {
+                                            allow.push((id.clone(), perms));
                                         }
                                     });
-                                    perms.blocks = if only.is_empty() { Blocks::None } else { Blocks::Only(only) };
-                                }
-                                if perms != guest.perms {
-                                    allow.push((id.clone(), perms));
-                                }
-                                ui.add_space(4.0);
                             }
+                            ui.add_space(4.0);
                             kit::caption(ui, &theme, t!("A new guest only watches. Tick what each may change; you can change it at any time."));
+                            true
                         }
-                        Some(Role::Guest { side, welcomed, .. }) => {
+                        Some(Role::Guest { side, name, welcomed, .. }) => {
                             if *welcomed {
                                 kit::done_label(ui, tf!("You are in {name}'s session", name = side.host), theme.action);
                                 let p = &side.perms;
@@ -962,14 +1191,34 @@ impl LiveUi {
                                         _ => t!("The bot is stopped."),
                                     });
                                 }
+                                ui.add_space(8.0);
+                                kit::section(ui, &theme, t!("People here"));
+                                let my_id = if side.my_id.is_empty() { "me" } else { side.my_id.as_str() };
+                                person_row(ui, &theme, my_id, name, Some(t!("You")), my_here.as_ref(), project_ref, false, &mut jump);
+                                // Host first, then any other guests.
+                                let host_presence = self.others.get("host");
+                                person_row(ui, &theme, "host", &side.host, Some(t!("Host")), host_presence, project_ref, true, &mut jump);
+                                for (id, p) in &self.others {
+                                    if id == "host" || id == my_id {
+                                        continue;
+                                    }
+                                    person_row(ui, &theme, id, &p.name, None, Some(p), project_ref, true, &mut jump);
+                                }
+                                ui.add_space(4.0);
                                 kit::caption(ui, &theme, t!("The project is saved at the host's, and the bot runs there. Your copy is only for this session."));
+                                true
                             } else {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(RichText::new(t!("Joining…")).color(theme.text_muted));
                                 });
+                                false
                             }
                         }
+                    };
+                    if active_session {
+                        ui.add_space(10.0);
+                        activity_section(ui, &theme, &self.activity, &mut self.activity_filter, &mut clear_activity, &mut jump);
                     }
                     ui.add_space(8.0);
                     if let Some((ok, text)) = &self.said {
@@ -986,6 +1235,13 @@ impl LiveUi {
                 }
             },
         );
+        if clear_activity {
+            self.activity.clear();
+        }
+        if let Some(target) = jump {
+            jump_to(ed, target);
+        }
+        let mut kicked_entry: Option<ActivityEntry> = None;
         if let Some(Session { wire, role: Role::Host { side, .. }, .. }) = self.session.as_mut() {
             for (id, perms) in allow {
                 for (to, msg) in side.allow(&id, perms) {
@@ -993,11 +1249,29 @@ impl LiveUi {
                 }
             }
             if let Some(id) = kick {
+                let kicked_name = side.guests.get(&id).map(|g| g.name.clone());
                 wire.kick(&id);
                 for (to, msg) in side.sent_away(&id) {
                     wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
                 }
                 self.others.remove(&id);
+                if let Some(name) = kicked_name {
+                    kicked_entry = Some(ActivityEntry {
+                        who_id: id,
+                        who: name,
+                        summary: t!("Removed from the session").into(),
+                        ws: None,
+                        node: None,
+                        builder: None,
+                        verb: None,
+                    });
+                }
+            }
+        }
+        if let Some(entry) = kicked_entry {
+            self.record_activity(entry.clone());
+            if let Some(session) = self.session.as_ref() {
+                session.wire.send(None, serde_json::to_value(Msg::Activity { entries: vec![entry] }).unwrap_or_default());
             }
         }
         if start {
@@ -1008,11 +1282,522 @@ impl LiveUi {
         }
         if end {
             self.end();
+            ed.live_perms = None;
+            ed.live_others.clear();
+            ed.live_edits.clear();
         }
         if close {
             self.open = false;
         }
     }
+}
+
+/// Where clicking "Go to" or "Show" in the Live session panel jumps.
+#[derive(Clone, Debug)]
+struct JumpTarget {
+    ws: Option<String>,
+    node: Option<String>,
+    builder: Option<String>,
+    at: Option<[f32; 2]>,
+}
+
+/// Navigates the editor to a peer's location or an activity log target.
+fn jump_to(ed: &mut Editor, target: JumpTarget) {
+    if let Some(builder) = target.builder.as_deref().and_then(crate::builders::parse_live_key) {
+        match builder {
+            LiveBuilderTarget::Slash => {
+                crate::builders::slash::open(ed);
+                ed.actions.push(Action::OpenSlashCommands);
+                return;
+            }
+            LiveBuilderTarget::Block { kind, ws, node, field } => {
+                if ed.workspace(&ws).is_some_and(|w| w.nodes.contains_key(&node)) {
+                    match kind {
+                        BuilderKind::Embed => crate::builders::embed::open(ed, &ws, &node, &field),
+                        BuilderKind::Layout => crate::builders::layout::open(ed, &ws, &node, &field),
+                        BuilderKind::Modal => crate::builders::modal::open(ed, &ws, &node, &field),
+                        BuilderKind::Canvas => crate::builders::canvas::open(ed, &ws, &node, &field),
+                    }
+                    return;
+                }
+                if ed.workspace(&ws).is_some() {
+                    ed.actions.push(Action::OpenWorkspace(ws));
+                    return;
+                }
+            }
+        }
+    }
+    if let Some(ws) = target.ws {
+        if ed.workspace(&ws).is_none() {
+            return;
+        }
+        if let Some(node) = target.node
+            && ed.workspace(&ws).is_some_and(|w| w.nodes.contains_key(&node))
+        {
+            ed.reveal(&ws, &node);
+        } else if let Some([x, y]) = target.at {
+            ed.focus_point(&ws, egui::pos2(x, y));
+        } else {
+            ed.actions.push(Action::OpenWorkspace(ws));
+        }
+    }
+}
+
+/// Human-readable location string for a participant's presence.
+fn describe_location(presence: Option<&Presence>, project: Option<&circuit_core::Project>) -> String {
+    let Some(p) = presence else { return t!("Idle").into() };
+    let ws_label = |key: &str| -> String {
+        project.and_then(|pr| pr.workspaces.get(key)).map(|w| w.name.clone()).unwrap_or_else(|| key.to_string())
+    };
+    if let Some(target) = p.builder.as_deref().and_then(crate::builders::parse_live_key) {
+        return match target {
+            LiveBuilderTarget::Slash => t!("Slash Commands").into(),
+            LiveBuilderTarget::Block { kind, ws, node, .. } => format!("{} › {} #{node}", ws_label(&ws), crate::builders::name(kind)),
+        };
+    }
+    match &p.ws {
+        Some(ws) if !p.selected.is_empty() => format!("{} (#{})", ws_label(ws), p.selected[0]),
+        Some(ws) => ws_label(ws).to_string(),
+        None => t!("Idle").into(),
+    }
+}
+
+/// Draws one participant row with colored dot, name, live location and optional "Go to" link.
+#[allow(clippy::too_many_arguments)]
+fn person_row(
+    ui: &mut egui::Ui,
+    theme: &crate::ui::theme::Theme,
+    id: &str,
+    name: &str,
+    badge: Option<&str>,
+    presence: Option<&Presence>,
+    project: Option<&circuit_core::Project>,
+    can_jump: bool,
+    jump: &mut Option<JumpTarget>,
+) {
+    let color = colour_of(id);
+    let loc = describe_location(presence, project);
+    let jumpable = can_jump && presence.is_some_and(|p| p.builder.is_some() || p.ws.is_some());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (dot, _) = ui.allocate_exact_size(vec2(9.0, 9.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 4.0, color);
+        ui.label(RichText::new(name).font(crate::ui::fonts::semibold(ui.ctx(), 12.5)).color(theme.text));
+        if let Some(tag) = badge {
+            ui.label(RichText::new(format!("({tag})")).size(11.5).color(theme.text_muted));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if jumpable
+                && let Some(p) = presence
+                && kit::link(ui, theme, t!("Go to"), FontId::proportional(11.5)).clicked()
+            {
+                *jump = Some(JumpTarget {
+                    ws: p.ws.clone(),
+                    node: p.selected.first().cloned(),
+                    builder: p.builder.clone(),
+                    at: p.at,
+                });
+            }
+            ui.add(egui::Label::new(RichText::new(&loc).size(11.5).color(theme.text_muted)).truncate());
+        });
+    });
+}
+
+/// Draws the shared Activity Log section with person filter, Clear button and clickable "Show" links.
+fn activity_section(
+    ui: &mut egui::Ui,
+    theme: &crate::ui::theme::Theme,
+    activity: &[LiveActivity],
+    filter: &mut Option<String>,
+    clear: &mut bool,
+    jump: &mut Option<JumpTarget>,
+) {
+    // Collect distinct people who appear in the log for the filter dropdown.
+    let mut actors: Vec<(String, String)> = Vec::new();
+    for item in activity {
+        if !actors.iter().any(|(id, _)| *id == item.entry.who_id) {
+            actors.push((item.entry.who_id.clone(), item.entry.who.clone()));
+        }
+    }
+    if let Some(f) = filter.as_ref()
+        && !actors.iter().any(|(id, _)| id == f)
+    {
+        *filter = None;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t!("Activity")).font(crate::ui::fonts::semibold(ui.ctx(), 13.0)).color(theme.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !activity.is_empty() && kit::link(ui, theme, t!("Clear"), FontId::proportional(11.5)).clicked() {
+                *clear = true;
+            }
+            if actors.len() > 1 {
+                let current = filter
+                    .as_deref()
+                    .and_then(|id| actors.iter().find(|(k, _)| k == id).map(|(_, n)| n.as_str()))
+                    .unwrap_or_else(|| t!("Everyone"));
+                kit::dropdown(ui, ui.scope_id().with("live-activity-filter"), 120.0, current, |ui| {
+                    if kit::option(ui, filter.is_none(), t!("Everyone")).clicked() {
+                        *filter = None;
+                    }
+                    for (id, name) in &actors {
+                        if kit::option(ui, filter.as_deref() == Some(id.as_str()), name.as_str()).clicked() {
+                            *filter = Some(id.clone());
+                        }
+                    }
+                });
+            }
+        });
+    });
+    ui.add_space(4.0);
+    if activity.is_empty() {
+        ui.label(RichText::new(t!("Changes made in this session appear here.")).size(12.0).color(theme.text_muted));
+        return;
+    }
+    egui::Frame::new()
+        .fill(theme.panel_header)
+        .stroke(Stroke::new(1.0, theme.line))
+        .corner_radius(7)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical().id_salt("live-activity-log").max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for item in activity.iter().rev() {
+                    if let Some(f) = filter.as_deref()
+                        && item.entry.who_id != f
+                    {
+                        continue;
+                    }
+                    let e = &item.entry;
+                    let color = colour_of(&e.who_id);
+                    let can_show = e.ws.is_some() || e.builder.is_some();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(RichText::new(&item.time).monospace().size(10.5).color(theme.text_muted));
+                        let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.2, color);
+                        ui.label(RichText::new(&e.who).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text));
+                        ui.label(RichText::new(&e.summary).size(11.5).color(theme.text_muted));
+                        if can_show && kit::link(ui, theme, t!("Show"), FontId::proportional(11.0)).clicked() {
+                            *jump = Some(JumpTarget {
+                                ws: e.ws.clone(),
+                                node: e.node.clone(),
+                                builder: e.builder.clone(),
+                                at: None,
+                            });
+                        }
+                    });
+                }
+            });
+        });
+}
+
+/// Appends an entry to the activity log, coalescing rapid identical edits by the same actor.
+fn push_activity(log: &mut Vec<LiveActivity>, entry: ActivityEntry, now: Instant) {
+    let time = crate::editor::clock();
+    if let Some(last) = log.last_mut()
+        && now.saturating_duration_since(last.at) <= COALESCE_WINDOW
+        && last.entry.who_id == entry.who_id
+        && last.entry.ws == entry.ws
+        && last.entry.node == entry.node
+        && last.entry.builder == entry.builder
+        && last.entry.summary == entry.summary
+    {
+        last.time = time;
+        last.at = now;
+        return;
+    }
+    log.push(LiveActivity { time, at: now, entry });
+    if log.len() > MAX_ACTIVITY {
+        let extra = log.len() - MAX_ACTIVITY;
+        log.drain(..extra);
+    }
+}
+
+/// Populates fading remote-edit highlights on the canvas from incoming activity entries.
+fn apply_live_edit_highlights(ed: &mut Editor, entries: &[ActivityEntry], skip_id: Option<&str>) {
+    let now = Instant::now();
+    for entry in entries {
+        if skip_id == Some(entry.who_id.as_str()) {
+            continue;
+        }
+        if let (Some(ws), Some(node), Some(verb)) = (&entry.ws, &entry.node, &entry.verb) {
+            ed.live_edits.insert(
+                (ws.clone(), node.clone()),
+                LiveEdit { who: entry.who.clone(), color: colour_of(&entry.who_id), verb: verb.clone(), at: now },
+            );
+        }
+    }
+}
+
+/// Human-readable block label like `"Send Message (#4)"`.
+fn block_label(node: &Value, id: &str, reg: &Registry) -> String {
+    let raw = node.get("block").and_then(Value::as_str).unwrap_or("");
+    let name = reg.block(raw).map(|d| d.name.as_str()).unwrap_or_else(|| raw.split('@').next().unwrap_or("Block"));
+    format!("{name} (#{id})")
+}
+
+/// Detects whether a field on a block belongs to a visual Builder.
+fn builder_field_kind(node: &Value, field_key: &str, field_val: &Value, reg: &Registry) -> Option<BuilderKind> {
+    if let Some(raw) = node.get("block").and_then(Value::as_str)
+        && let Some(field) = reg.block(raw).and_then(|d| d.fields.get(field_key))
+    {
+        return match field.type_name.as_str() {
+            "embed" => Some(BuilderKind::Embed),
+            "layout" => Some(BuilderKind::Layout),
+            "modal" => Some(BuilderKind::Modal),
+            "canvas" => Some(BuilderKind::Canvas),
+            _ => None,
+        };
+    }
+    // Fallback for builder fields added dynamically in a block's define().
+    if field_val.is_object() {
+        match field_key {
+            "embed" => Some(BuilderKind::Embed),
+            "layout" if field_val.get("components").is_some() => Some(BuilderKind::Layout),
+            "form" | "modal" if field_val.get("components").is_some() => Some(BuilderKind::Modal),
+            "canvas" if field_val.get("layers").is_some() => Some(BuilderKind::Canvas),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn builder_short_name(kind: BuilderKind) -> &'static str {
+    match kind {
+        BuilderKind::Embed => t!("Embed"),
+        BuilderKind::Layout => t!("Layout"),
+        BuilderKind::Modal => t!("Modal"),
+        BuilderKind::Canvas => t!("Canvas"),
+    }
+}
+
+/// Turns a `(before, after)` document diff into concise, human-readable activity entries
+/// (with target block/builder metadata and canvas highlight verbs).
+fn summarize_doc_change(
+    key: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+    reg: &Registry,
+    who_id: &str,
+    who: &str,
+) -> Vec<ActivityEntry> {
+    let make = |summary: String, ws: Option<String>, node: Option<String>, builder: Option<String>, verb: Option<String>| ActivityEntry {
+        who_id: who_id.to_string(),
+        who: who.to_string(),
+        summary,
+        ws,
+        node,
+        builder,
+        verb,
+    };
+    if key == META {
+        fn cmds(v: Option<&Value>) -> Vec<(&str, &Value)> {
+            v.and_then(|d| d.get("slashCommands"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|c| Some((c.get("name")?.as_str()?, c))).collect())
+                .unwrap_or_default()
+        }
+        let b_list = cmds(before);
+        let a_list = cmds(after);
+        let b_map: BTreeMap<&str, &Value> = b_list.iter().copied().collect();
+        let a_map: BTreeMap<&str, &Value> = a_list.iter().copied().collect();
+        let added: Vec<&str> = a_list.iter().filter(|(n, _)| !b_map.contains_key(n)).map(|(n, _)| *n).collect();
+        let removed: Vec<&str> = b_list.iter().filter(|(n, _)| !a_map.contains_key(n)).map(|(n, _)| *n).collect();
+        let edited: Vec<&str> = a_list.iter().filter(|(n, v)| b_map.get(n).is_some_and(|old| *old != *v)).map(|(n, _)| *n).collect();
+        let mut out = Vec::new();
+        let slash = Some(crate::builders::SLASH_LIVE_KEY.to_string());
+        if added.len() == 1 {
+            out.push(make(tf!("Added slash command /{name}", name = added[0]), None, None, slash.clone(), None));
+        } else if added.len() > 1 {
+            out.push(make(tf!("Added {count} slash commands", count = added.len()), None, None, slash.clone(), None));
+        }
+        if removed.len() == 1 {
+            out.push(make(tf!("Deleted slash command /{name}", name = removed[0]), None, None, slash.clone(), None));
+        } else if removed.len() > 1 {
+            out.push(make(tf!("Deleted {count} slash commands", count = removed.len()), None, None, slash.clone(), None));
+        }
+        if edited.len() == 1 {
+            out.push(make(tf!("Edited slash command /{name}", name = edited[0]), None, None, slash.clone(), None));
+        } else if edited.len() > 1 {
+            out.push(make(t!("Updated slash commands").into(), None, None, slash.clone(), None));
+        }
+        if out.is_empty() && before != after {
+            out.push(make(t!("Updated slash commands").into(), None, None, slash, None));
+        }
+        return out;
+    }
+
+    let ws_name_of = |v: &Value| v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(key).to_string();
+    match (before, after) {
+        (None, Some(a)) => {
+            let name = ws_name_of(a);
+            return vec![make(tf!("Created workspace {name}", name = name), Some(key.to_string()), None, None, None)];
+        }
+        (Some(b), None) => {
+            let name = ws_name_of(b);
+            return vec![make(tf!("Deleted workspace {name}", name = name), None, None, None, None)];
+        }
+        (None, None) => return Vec::new(),
+        _ => {}
+    }
+    let (b, a) = (before.unwrap(), after.unwrap());
+    let ws_name = ws_name_of(a);
+    let mut out = Vec::new();
+
+    // Workspace metadata changes.
+    let old_name = ws_name_of(b);
+    if old_name != ws_name {
+        out.push(make(tf!("Renamed workspace {old} to {new}", old = old_name, new = ws_name), Some(key.to_string()), None, None, None));
+    }
+    let b_off = b.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+    let a_off = a.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+    if b_off != a_off {
+        let msg = if a_off { tf!("Turned off workspace {name}", name = ws_name) } else { tf!("Turned on workspace {name}", name = ws_name) };
+        out.push(make(msg, Some(key.to_string()), None, None, None));
+    }
+    if b.get("folder") != a.get("folder") {
+        out.push(make(tf!("Moved workspace {name}", name = ws_name), Some(key.to_string()), None, None, None));
+    }
+
+    // Node diffs.
+    let b_nodes = b.get("nodes").and_then(Value::as_object);
+    let a_nodes = a.get("nodes").and_then(Value::as_object);
+    let mut added: Vec<(String, String)> = Vec::new();
+    let mut removed: Vec<(String, String)> = Vec::new();
+    let mut moved: Vec<(String, String)> = Vec::new();
+    if let Some(an) = a_nodes {
+        for (id, node) in an {
+            match b_nodes.and_then(|bn| bn.get(id)) {
+                None => added.push((id.clone(), block_label(node, id, reg))),
+                Some(old) if old != node => {
+                    let b_vals = old.get("values").and_then(Value::as_object);
+                    let a_vals = node.get("values").and_then(Value::as_object);
+                    let vals_changed = b_vals != a_vals;
+                    let pins_changed = old.get("pins") != node.get("pins");
+                    let block_changed = old.get("block") != node.get("block");
+                    let at_changed = old.get("at") != node.get("at");
+                    if vals_changed || pins_changed || block_changed {
+                        let label = block_label(node, id, reg);
+                        // Check whether a specific Builder field changed (Embed/Layout/Modal/Canvas).
+                        let mut changed_builder: Option<(BuilderKind, String)> = None;
+                        if let Some(av) = a_vals {
+                            for (fk, fv) in av {
+                                if b_vals.and_then(|bv| bv.get(fk)) != Some(fv)
+                                    && let Some(kind) = builder_field_kind(node, fk, fv, reg)
+                                {
+                                    changed_builder = Some((kind, fk.clone()));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some((kind, fk)) = changed_builder {
+                            let bname = builder_short_name(kind);
+                            let bkey = crate::builders::live_key(kind, key, id, &fk);
+                            out.push(make(
+                                tf!("Edited {builder} on {block} in {ws}", builder = bname, block = label, ws = ws_name),
+                                Some(key.to_string()),
+                                Some(id.clone()),
+                                Some(bkey),
+                                Some(tf!("edited {builder}", builder = bname)),
+                            ));
+                        } else {
+                            out.push(make(
+                                tf!("Edited {block} in {ws}", block = label, ws = ws_name),
+                                Some(key.to_string()),
+                                Some(id.clone()),
+                                None,
+                                Some(t!("edited").into()),
+                            ));
+                        }
+                    } else if at_changed {
+                        moved.push((id.clone(), block_label(node, id, reg)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(bn) = b_nodes {
+        for (id, node) in bn {
+            if a_nodes.is_none_or(|an| !an.contains_key(id)) {
+                removed.push((id.clone(), block_label(node, id, reg)));
+            }
+        }
+    }
+    if added.len() == 1 {
+        let (id, label) = &added[0];
+        out.push(make(tf!("Added {block} in {ws}", block = label, ws = ws_name), Some(key.to_string()), Some(id.clone()), None, Some(t!("added").into())));
+    } else if added.len() > 1 {
+        out.push(make(tf!("Added {count} blocks in {ws}", count = added.len(), ws = ws_name), Some(key.to_string()), Some(added[0].0.clone()), None, Some(t!("added").into())));
+    }
+    if removed.len() == 1 {
+        out.push(make(tf!("Deleted {block} in {ws}", block = removed[0].1, ws = ws_name), Some(key.to_string()), None, None, None));
+    } else if removed.len() > 1 {
+        out.push(make(tf!("Deleted {count} blocks in {ws}", count = removed.len(), ws = ws_name), Some(key.to_string()), None, None, None));
+    }
+    if moved.len() == 1 {
+        let (id, label) = &moved[0];
+        out.push(make(tf!("Moved {block} in {ws}", block = label, ws = ws_name), Some(key.to_string()), Some(id.clone()), None, Some(t!("moved").into())));
+    } else if moved.len() > 1 {
+        out.push(make(tf!("Moved {count} blocks in {ws}", count = moved.len(), ws = ws_name), Some(key.to_string()), Some(moved[0].0.clone()), None, Some(t!("moved").into())));
+    }
+
+    // Wire diffs (only for wires whose endpoints already existed / still exist, avoiding duplicate spam on block delete/paste).
+    let link_set = |v: &Value| -> BTreeSet<String> {
+        v.get("links").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
+    };
+    let parse_endpoints = |s: &str| -> Option<(String, String)> {
+        let (left, right) = s.split_once('>')?;
+        let from = left.trim().split('.').next()?.to_string();
+        let to = right.trim().split('.').next()?.to_string();
+        Some((from, to))
+    };
+    let b_links = link_set(b);
+    let a_links = link_set(a);
+    let added_links: Vec<(String, String)> = a_links
+        .difference(&b_links)
+        .filter_map(|s| parse_endpoints(s))
+        .filter(|(f, t)| b_nodes.is_some_and(|bn| bn.contains_key(f) && bn.contains_key(t)))
+        .collect();
+    let removed_links: Vec<(String, String)> = b_links
+        .difference(&a_links)
+        .filter_map(|s| parse_endpoints(s))
+        .filter(|(f, t)| a_nodes.is_some_and(|an| an.contains_key(f) && an.contains_key(t)))
+        .collect();
+    if added_links.len() == 1 {
+        let (from, to) = &added_links[0];
+        out.push(make(tf!("Connected #{from} to #{to} in {ws}", from = from, to = to, ws = ws_name), Some(key.to_string()), Some(to.clone()), None, None));
+    } else if added_links.len() > 1 {
+        out.push(make(tf!("Connected {count} wires in {ws}", count = added_links.len(), ws = ws_name), Some(key.to_string()), Some(added_links[0].1.clone()), None, None));
+    }
+    if removed_links.len() == 1 {
+        let (from, to) = &removed_links[0];
+        out.push(make(tf!("Disconnected #{from} from #{to} in {ws}", from = from, to = to, ws = ws_name), Some(key.to_string()), Some(to.clone()), None, None));
+    } else if removed_links.len() > 1 {
+        out.push(make(tf!("Disconnected {count} wires in {ws}", count = removed_links.len(), ws = ws_name), Some(key.to_string()), None, None, None));
+    }
+
+    // Notes and zones.
+    let b_notes = b.get("notes").and_then(Value::as_object);
+    let a_notes = a.get("notes").and_then(Value::as_object);
+    if b_notes != a_notes {
+        let b_len = b_notes.map_or(0, |m| m.len());
+        let a_len = a_notes.map_or(0, |m| m.len());
+        let summary = if a_len > b_len {
+            tf!("Added a note in {ws}", ws = ws_name)
+        } else if a_len < b_len {
+            tf!("Deleted a note in {ws}", ws = ws_name)
+        } else {
+            tf!("Edited a note in {ws}", ws = ws_name)
+        };
+        out.push(make(summary, Some(key.to_string()), None, None, None));
+    }
+    if b.get("zones") != a.get("zones") {
+        out.push(make(tf!("Updated groups in {ws}", ws = ws_name), Some(key.to_string()), None, None, None));
+    }
+    out
 }
 
 /// A plugin's files as one text, to pass on: each file by its path, as
@@ -1373,6 +2158,101 @@ mod tests {
         host.end();
         turn(&mut host, &mut host_ed, &mut guest, &mut guest_ed, &mut |_, _, g, _| !g.is_guest());
         assert!(guest.said.as_ref().unwrap().1.contains("over") && guest_ed.live_others.is_empty(), "and the pointers are gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn activity_diff_coalescing_and_builder_sync() {
+        let dir = std::env::temp_dir().join(format!("xc-live-activity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ed = editor(&dir.join("bot"), "Bot");
+
+        // Workspace create / rename / delete.
+        let ws_empty = serde_json::json!({ "name": "Main", "nodes": {}, "links": [] });
+        let created = summarize_doc_change("main", None, Some(&ws_empty), &ed.reg, "host", "Ada");
+        assert_eq!(created.len(), 1);
+        assert!(created[0].summary.contains("Created workspace Main"));
+
+        // Add block -> edit Embed -> move block -> connect wire -> delete block.
+        let with_send = serde_json::json!({
+            "name": "Main",
+            "nodes": {
+                "1": { "block": "core.log@1", "at": [0.0, 0.0], "values": { "message": "hi" } },
+                "2": { "block": "discord.build_embed@2", "at": [200.0, 0.0], "values": { "embed": { "title": "Old" } } }
+            },
+            "links": []
+        });
+        let added = summarize_doc_change("main", Some(&ws_empty), Some(&with_send), &ed.reg, "g1", "Grace");
+        assert!(added.iter().any(|e| e.summary.contains("Added 2 blocks") && e.verb.as_deref() == Some("added")));
+
+        let mut edited_embed = with_send.clone();
+        edited_embed["nodes"]["2"]["values"]["embed"] = serde_json::json!({ "title": "New" });
+        let emb = summarize_doc_change("main", Some(&with_send), Some(&edited_embed), &ed.reg, "g1", "Grace");
+        assert_eq!(emb.len(), 1);
+        assert!(emb[0].summary.contains("Edited Embed on"), "{:?}", emb[0]);
+        assert_eq!(emb[0].builder.as_deref(), Some("embed:main:2:embed"));
+        assert_eq!(emb[0].verb.as_deref(), Some("edited Embed"));
+
+        let mut moved = edited_embed.clone();
+        moved["nodes"]["1"]["at"] = serde_json::json!([40.0, 80.0]);
+        let mv = summarize_doc_change("main", Some(&edited_embed), Some(&moved), &ed.reg, "host", "Ada");
+        assert_eq!(mv.len(), 1);
+        assert!(mv[0].summary.contains("Moved Log (#1) in Main"));
+        assert_eq!(mv[0].verb.as_deref(), Some("moved"));
+
+        let mut wired = moved.clone();
+        wired["links"] = serde_json::json!(["1.next > 2.in"]);
+        let wr = summarize_doc_change("main", Some(&moved), Some(&wired), &ed.reg, "host", "Ada");
+        assert_eq!(wr.len(), 1);
+        assert!(wr[0].summary.contains("Connected #1 to #2 in Main"));
+
+        // Slash commands diff.
+        let meta0 = serde_json::json!({ "slashCommands": [] });
+        let meta1 = serde_json::json!({ "slashCommands": [{ "name": "ping", "description": "Pong" }] });
+        let sc = summarize_doc_change(META, Some(&meta0), Some(&meta1), &ed.reg, "g1", "Grace");
+        assert_eq!(sc.len(), 1);
+        assert!(sc[0].summary.contains("Added slash command /ping"));
+        assert_eq!(sc[0].builder.as_deref(), Some("slash"));
+
+        // Coalescing: rapid identical edits by same person stay 1 entry; different person stays separate.
+        let mut log = Vec::new();
+        let t0 = Instant::now();
+        push_activity(&mut log, emb[0].clone(), t0);
+        push_activity(&mut log, emb[0].clone(), t0 + Duration::from_secs(2));
+        assert_eq!(log.len(), 1, "rapid edits on same target coalesce");
+        push_activity(&mut log, mv[0].clone(), t0 + Duration::from_secs(2));
+        assert_eq!(log.len(), 2, "different actor/target is a new entry");
+
+        // Remote edit highlight respects skip_id.
+        apply_live_edit_highlights(&mut ed, &emb, Some("g1"));
+        assert!(ed.live_edits.is_empty(), "own edits do not highlight locally");
+        apply_live_edit_highlights(&mut ed, &emb, Some("host"));
+        assert!(ed.live_edits.contains_key(&("main".into(), "2".into())));
+
+        // Builder incoming follow_project 3-way merge on an open Embed Builder.
+        let mut embed_node = Node { block: "discord.build_embed@2".into(), ..Default::default() };
+        embed_node.values.insert("embed".into(), serde_json::json!({ "title": "Base", "description": "Old" }));
+        ed.project.as_mut().unwrap().workspaces["main"].nodes.insert("5".into(), embed_node);
+        crate::builders::embed::open(&mut ed, "main", "5", "embed");
+        let bid = ed.builders.open_list()[0].1;
+        // Local user changes title in draft; remote peer changes description in project.
+        ed.builders.get_embed_mut(bid).unwrap().draft.title = "Local Title".into();
+        ed.project.as_mut().unwrap().workspaces["main"].nodes.get_mut("5").unwrap().values.insert(
+            "embed".into(),
+            serde_json::json!({ "title": "Base", "description": "Remote Description" }),
+        );
+        crate::builders::embed::follow_project(&mut ed, bid);
+        let merged = &ed.builders.get_embed(bid).unwrap().draft;
+        assert_eq!(merged.title, "Local Title");
+        assert_eq!(merged.description, "Remote Description");
+
+        // Location formatting for canvas, builder, slash commands and idle.
+        let p_builder = Presence { ws: Some("main".into()), builder: Some("embed:main:5:embed".into()), ..Default::default() };
+        assert_eq!(describe_location(Some(&p_builder), ed.project.as_ref()), "Main › Embed Builder #5");
+        let p_slash = Presence { builder: Some("slash".into()), ..Default::default() };
+        assert_eq!(describe_location(Some(&p_slash), ed.project.as_ref()), "Slash Commands");
+        assert_eq!(describe_location(None, ed.project.as_ref()), "Idle");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

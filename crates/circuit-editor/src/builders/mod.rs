@@ -10,9 +10,156 @@ pub mod markdown;
 pub mod modal;
 pub mod slash;
 
+use std::time::Duration;
+
+use eframe::egui::{self, Color32, Frame, Margin, RichText, Stroke, Ui, vec2};
 use indexmap::IndexMap;
+use serde_json::Value;
 
 pub use circuit_schemas::{BuilderKind as Kind, fixed_len, too_long, web_address_ok};
+
+/// Presence key for the Slash Commands builder.
+pub const SLASH_LIVE_KEY: &str = "slash";
+
+/// Debounce interval for pushing builder edits live during a multiplayer session.
+pub const LIVE_PUSH_DELAY: Duration = Duration::from_millis(250);
+
+/// Parsed target of a live builder presence/activity key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveBuilderTarget {
+    Slash,
+    Block { kind: Kind, ws: String, node: String, field: String },
+}
+
+/// Encodes an open block builder as a compact presence/activity key.
+pub fn live_key(kind: Kind, ws: &str, node: &str, field: &str) -> String {
+    let k = match kind {
+        Kind::Embed => "embed",
+        Kind::Layout => "layout",
+        Kind::Modal => "modal",
+        Kind::Canvas => "canvas",
+    };
+    format!("{k}:{ws}:{node}:{field}")
+}
+
+/// Parses a key produced by [`live_key`] or [`SLASH_LIVE_KEY`].
+pub fn parse_live_key(s: &str) -> Option<LiveBuilderTarget> {
+    if s == SLASH_LIVE_KEY {
+        return Some(LiveBuilderTarget::Slash);
+    }
+    let mut parts = s.splitn(4, ':');
+    let kind = match parts.next()? {
+        "embed" => Kind::Embed,
+        "layout" => Kind::Layout,
+        "modal" => Kind::Modal,
+        "canvas" => Kind::Canvas,
+        _ => return None,
+    };
+    let ws = parts.next()?.to_string();
+    let node = parts.next()?.to_string();
+    let field = parts.next()?.to_string();
+    if ws.is_empty() || node.is_empty() || field.is_empty() {
+        return None;
+    }
+    Some(LiveBuilderTarget::Block { kind, ws, node, field })
+}
+
+/// 3-way merge of a builder field JSON value when the project changed externally
+/// (e.g. from a peer in a live session, undo/redo, or MCP).
+/// - If the local draft has no unsynced changes (`local == base`), adopts `remote`.
+/// - If both sides changed, merges per-field and keeps local changes on exact conflict.
+pub fn merge_builder_value(base: &Value, local: &Value, remote: &Value) -> Value {
+    if local == base || local == remote {
+        return remote.clone();
+    }
+    circuit_sync::json::merge_with(Some(base), local, remote, &|_| Some(circuit_sync::Side::Mine)).value
+}
+
+/// Peers currently viewing/editing the same builder key as `(name, color)`.
+pub fn peers_in_builder(ed: &crate::editor::Editor, key: &str) -> Vec<(String, Color32)> {
+    ed.live_others
+        .iter()
+        .filter(|o| o.builder.as_deref() == Some(key))
+        .map(|o| (o.name.clone(), o.color))
+        .collect()
+}
+
+/// Compact top banner inside a Builder during a live session:
+/// warns if the block was deleted remotely, shows peers editing the same builder,
+/// and notes view-only mode for guests without edit permission.
+pub fn live_banner(
+    ui: &mut Ui,
+    theme: &crate::ui::theme::Theme,
+    icons: &std::collections::HashMap<String, std::path::PathBuf>,
+    peers: &[(String, Color32)],
+    view_only: bool,
+    missing: bool,
+) {
+    if missing {
+        crate::ui::kit::note(
+            ui,
+            icons,
+            theme,
+            "warning",
+            t!("Block removed"),
+            t!("Someone removed this block from the workspace. Changes can no longer be applied."),
+        );
+        ui.add_space(6.0);
+        return;
+    }
+    if view_only {
+        Frame::new()
+            .fill(crate::ui::theme::with_alpha(theme.warning, 24))
+            .stroke(Stroke::new(1.0, crate::ui::theme::with_alpha(theme.warning, 120)))
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(t!("View only in this session — live updates appear automatically.")).size(12.0).color(theme.warning));
+            });
+        ui.add_space(6.0);
+    }
+    if !peers.is_empty() {
+        Frame::new()
+            .fill(theme.panel_header)
+            .stroke(Stroke::new(1.0, theme.line))
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (name, color) in peers {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, *color);
+                            ui.label(RichText::new(name).font(crate::ui::fonts::semibold(ui.ctx(), 12.0)).color(theme.text));
+                        });
+                    }
+                    let verb = if peers.len() == 1 { t!("is also editing here") } else { t!("are also editing here") };
+                    ui.label(RichText::new(verb).size(12.0).color(theme.text_muted));
+                });
+            });
+        ui.add_space(6.0);
+    }
+}
+
+/// Calm status label in a Builder's footer while in a live session.
+pub fn live_footer_status(ui: &mut Ui, theme: &crate::ui::theme::Theme, in_session: bool, can_edit: bool, pending: bool) {
+    if !in_session {
+        return;
+    }
+    ui.add_space(4.0);
+    if !can_edit {
+        ui.label(RichText::new(t!("View only")).size(12.0).color(theme.warning));
+        return;
+    }
+    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+    ui.painter().circle_filled(dot.center(), 3.5, if pending { theme.accent } else { theme.action });
+    let text = if pending { t!("Syncing…") } else { t!("Live sync on") };
+    ui.label(RichText::new(text).size(12.0).color(theme.text_muted));
+}
 
 /// What a builder is called, in the interface's language.
 pub fn name(kind: Kind) -> &'static str {
@@ -250,5 +397,38 @@ mod tests {
         assert_eq!(open.count(Kind::Layout), 2, "not a second one for the same field");
         assert_eq!(open.get_layout(id_a).unwrap().draft["components"][0]["content"], "Hi", "kept as it was");
         assert!(matches!(actions.as_slice(), [Action::ShowBuilder(Kind::Layout, id)] if *id == id_a));
+    }
+
+    #[test]
+    fn live_keys_and_builder_three_way_merge() {
+        use super::{Kind, LiveBuilderTarget, live_key, merge_builder_value, parse_live_key};
+        use serde_json::json;
+
+        let k = live_key(Kind::Embed, "main", "4", "embed");
+        assert_eq!(k, "embed:main:4:embed");
+        assert_eq!(
+            parse_live_key(&k),
+            Some(LiveBuilderTarget::Block { kind: Kind::Embed, ws: "main".into(), node: "4".into(), field: "embed".into() })
+        );
+        assert_eq!(parse_live_key(super::SLASH_LIVE_KEY), Some(LiveBuilderTarget::Slash));
+        assert_eq!(parse_live_key("bad"), None);
+
+        // No local edits -> adopts remote cleanly.
+        let base = json!({ "title": "Hello", "description": "Old", "color": "#5865F2" });
+        let remote = json!({ "title": "Hello", "description": "Updated by peer", "color": "#5865F2" });
+        assert_eq!(merge_builder_value(&base, &base, &remote), remote);
+
+        // Concurrent edits to different fields -> both survive!
+        let local = json!({ "title": "My title", "description": "Old", "color": "#5865F2" });
+        let merged = merge_builder_value(&base, &local, &remote);
+        assert_eq!(merged["title"], "My title");
+        assert_eq!(merged["description"], "Updated by peer");
+        assert_eq!(merged["color"], "#5865F2");
+
+        // Exact conflict on same field -> preserves what the local user is typing.
+        let conflict_remote = json!({ "title": "Peer title", "description": "Updated by peer", "color": "#5865F2" });
+        let merged_conflict = merge_builder_value(&base, &local, &conflict_remote);
+        assert_eq!(merged_conflict["title"], "My title");
+        assert_eq!(merged_conflict["description"], "Updated by peer");
     }
 }

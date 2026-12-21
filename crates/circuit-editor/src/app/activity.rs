@@ -154,6 +154,7 @@ impl CircuitApp {
             let count = match &tab {
                 Tab::Git => self.bot.git.waiting_count(),
                 Tab::Problems => self.problem_count,
+                Tab::Live => self.bot.live.peer_count(),
                 _ => 0,
             };
             if count > 0 && !lifted {

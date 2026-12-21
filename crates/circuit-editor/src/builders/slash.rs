@@ -122,6 +122,8 @@ pub struct SlashEdit {
     list_open: bool,
     /// While switched to JSON: the command (first word) shown, and its text.
     json: Option<(String, JsonText)>,
+    /// When the draft was last pushed live to the project during a live session.
+    last_sync: Option<std::time::Instant>,
 }
 
 /// Brings commands saved by older versions up to date.
@@ -166,14 +168,49 @@ pub fn follow_project(ed: &mut Editor) {
     if edit.commands == edit.loaded {
         edit.commands = project.clone();
     } else {
-        for c in &mut edit.commands {
-            if let Some(p) = project.iter().find(|p| root_of(&p.name) == root_of(&c.name)) {
-                (c.folder, c.disabled) = (p.folder.clone(), p.disabled);
+        // Per-command 3-way merge so remote additions, removals and edits to
+        // other commands show up live while preserving what this user edited.
+        let mut merged = Vec::new();
+        for c in &edit.commands {
+            let base = edit.loaded.iter().find(|b| b.name == c.name);
+            let remote = project.iter().find(|p| p.name == c.name);
+            match (base, remote) {
+                // Locally unchanged, deleted remotely -> drop.
+                (Some(b), None) if b == c => continue,
+                // Locally unchanged, edited remotely -> adopt remote.
+                (Some(b), Some(r)) if b == c => merged.push(r.clone()),
+                // Edited locally, also present remotely -> keep local edits and
+                // adopt remote folder/disabled if locally unchanged.
+                (Some(b), Some(r)) => {
+                    let mut next = c.clone();
+                    if c.folder == b.folder {
+                        next.folder = r.folder.clone();
+                    }
+                    if c.disabled == b.disabled {
+                        next.disabled = r.disabled;
+                    }
+                    merged.push(next);
+                }
+                // Added locally or deleted remotely while edited locally -> keep.
+                _ => {
+                    let mut next = c.clone();
+                    if let Some(p) = project.iter().find(|p| root_of(&p.name) == root_of(&c.name)) {
+                        (next.folder, next.disabled) = (p.folder.clone(), p.disabled);
+                    }
+                    merged.push(next);
+                }
+            }
+        }
+        // Commands added remotely that weren't in loaded or local draft.
+        for r in &project {
+            if !edit.loaded.iter().any(|b| b.name == r.name) && !merged.iter().any(|c| c.name == r.name) {
+                merged.push(r.clone());
             }
         }
         // The project's order; commands only the draft has stay after them, in theirs.
         let order = roots(&project);
-        edit.commands.sort_by_key(|c| order.iter().position(|r| r == root_of(&c.name)).unwrap_or(usize::MAX));
+        merged.sort_by_key(|c| order.iter().position(|r| r == root_of(&c.name)).unwrap_or(usize::MAX));
+        edit.commands = merged;
     }
     (edit.loaded, edit.seen) = (project, seen);
     // The command that was shown stays the one shown.
@@ -718,11 +755,15 @@ fn problems(cmds: &[SlashCommand]) -> Vec<String> {
 /// The Slash Commands tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor) {
     follow_project(ed);
+    let in_live = ed.in_live_session();
+    let can_edit = ed.live_can_edit_commands();
+    let peers = super::peers_in_builder(ed, super::SLASH_LIVE_KEY);
+    let icons = ed.reg.icons.clone();
     let Some(edit) = &mut ed.slash_edit else { return };
     let theme = ed.theme.clone();
-    let icon = ed.reg.icons.get("slash").cloned();
-    let trash = ed.reg.icons.get("trash").cloned();
-    let eye = ed.reg.icons.get("eye").cloned();
+    let icon = icons.get("slash").cloned();
+    let trash = icons.get("trash").cloned();
+    let eye = icons.get("eye").cloned();
     let issues = problems(&edit.commands);
     let (mut save, mut close, mut cancel) = (false, false, false);
     let json_broken = edit.json.as_ref().is_some_and(|(_, j)| j.error.is_some());
@@ -737,21 +778,35 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor) {
             width: 1300.0,
         },
         |ui, part| match part {
-            Part::Body => body(ui, &theme, edit, &issues, trash.as_deref(), eye.as_deref()),
+            Part::Body => {
+                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, false);
+                body(ui, &theme, edit, &issues, trash.as_deref(), eye.as_deref());
+            }
             Part::Footer => {
-                ui.add_enabled_ui(issues.is_empty() && !json_broken, |ui| {
-                    if kit::primary_button(ui, &theme, t!("Save and close")).clicked() {
-                        (save, close) = (true, true);
+                let valid = issues.is_empty() && !json_broken;
+                let pending = in_live && can_edit && valid && edit.commands != edit.loaded;
+                if in_live && !can_edit {
+                    cancel = kit::secondary_button(ui, &theme, t!("Close")).clicked();
+                } else {
+                    ui.add_enabled_ui(valid, |ui| {
+                        let primary = if in_live { t!("Done") } else { t!("Save and close") };
+                        if kit::primary_button(ui, &theme, primary).clicked() {
+                            (save, close) = (true, true);
+                        }
+                        if kit::secondary_button(ui, &theme, t!("Save")).clicked() {
+                            save = true;
+                        }
+                    });
+                    if !in_live {
+                        cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
                     }
-                    if kit::secondary_button(ui, &theme, t!("Save")).clicked() {
-                        save = true;
-                    }
-                });
-                cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
+                }
                 if json_broken {
                     ui.label(RichText::new(t!("Fix the JSON first")).size(12.0).color(theme.warning));
                 } else if !issues.is_empty() {
                     ui.label(RichText::new(tf!("{count} to fix", count = issues.len())).size(12.0).color(theme.warning));
+                } else {
+                    super::live_footer_status(ui, &theme, in_live, can_edit, pending);
                 }
             }
         },
@@ -765,15 +820,44 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor) {
         if let Some(p) = ed.project.as_mut() {
             let value = serde_json::to_value(&commands).unwrap_or(Value::Null);
             if let Some(edit) = &mut ed.slash_edit {
-                (edit.loaded, edit.seen) = (commands.clone(), Some(value.clone()));
+                (edit.loaded, edit.seen, edit.last_sync) = (commands.clone(), Some(value.clone()), Some(std::time::Instant::now()));
             }
             p.meta.data.insert(DATA_KEY.into(), value);
             ed.edited = true;
+            if in_live {
+                ed.live_revision += 1;
+            }
         }
         ed.refresh_define_ctx();
         ed.log(Level::Success, tf!("Saved {count} slash commands", count = commands.len()));
     } else if cancel {
         ed.slash_edit = None;
+    } else if in_live && can_edit {
+        let sync_now = ed.slash_edit.as_ref().and_then(|edit| {
+            let broken = edit.json.as_ref().is_some_and(|(_, j)| j.error.is_some());
+            if broken || edit.commands == edit.loaded || !problems(&edit.commands).is_empty() {
+                return None;
+            }
+            match edit.last_sync {
+                Some(t) if t.elapsed() < super::LIVE_PUSH_DELAY => {
+                    ui.ctx().request_repaint_after(super::LIVE_PUSH_DELAY.saturating_sub(t.elapsed()));
+                    None
+                }
+                _ => Some(edit.commands.clone()),
+            }
+        });
+        if let Some(commands) = sync_now
+            && let Some(p) = ed.project.as_mut()
+        {
+            let value = serde_json::to_value(&commands).unwrap_or(Value::Null);
+            if let Some(edit) = &mut ed.slash_edit {
+                (edit.loaded, edit.seen, edit.last_sync) = (commands, Some(value.clone()), Some(std::time::Instant::now()));
+            }
+            p.meta.data.insert(DATA_KEY.into(), value);
+            ed.edited = true;
+            ed.live_revision += 1;
+            ed.refresh_define_ctx();
+        }
     }
 }
 

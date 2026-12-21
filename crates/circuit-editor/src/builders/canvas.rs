@@ -299,6 +299,12 @@ pub struct CanvasEdit {
     drag: Option<(Drag, Pos2, [f32; 4])>,
     /// Its number: which tab it's in (see `super::next_id`).
     pub id: u64,
+    /// Normalized project value last synced with (for incoming 3-way merge & live sync).
+    pub(crate) seen: Value,
+    /// When the draft was last pushed live to the project during a live session.
+    last_sync: Option<std::time::Instant>,
+    /// True if the block or workspace was removed externally while this builder is open.
+    missing: bool,
 }
 
 impl super::Draft for CanvasEdit {
@@ -314,8 +320,38 @@ impl CanvasEdit {
     pub fn new(ws: &str, node: &str, key: &str, value: &Value) -> CanvasEdit {
         let draft = CanvasData::from_value(value);
         let selected = (!draft.layers.is_empty()).then(|| draft.layers.len() - 1);
-        CanvasEdit { ws: ws.into(), node: node.into(), key: key.into(), draft, selected, drag: None, id: super::next_id() }
+        let seen = draft.to_value();
+        CanvasEdit { ws: ws.into(), node: node.into(), key: key.into(), draft, selected, drag: None, id: super::next_id(), seen, last_sync: None, missing: false }
     }
+}
+
+/// Syncs incoming project changes into an open Canvas Builder using a 3-way merge.
+pub fn follow_project(ed: &mut Editor, id: u64) {
+    let Some((ws, node, key)) = ed.builders.get_canvas(id).map(|e| (e.ws.clone(), e.node.clone(), e.key.clone())) else { return };
+    let remote = ed.workspace(&ws).and_then(|w| w.nodes.get(&node)).map(|n| {
+        let raw = n.values.get(&key).cloned().or_else(|| ed.reg.block(&n.block).and_then(|d| d.fields.get(&key)).and_then(|f| f.default.clone())).unwrap_or(Value::Null);
+        CanvasData::from_value(&raw).to_value()
+    });
+    let Some(edit) = ed.builders.get_canvas_mut(id) else { return };
+    let Some(proj) = remote else {
+        edit.missing = true;
+        return;
+    };
+    edit.missing = false;
+    if proj == edit.seen {
+        return;
+    }
+    let local = edit.draft.to_value();
+    let merged = super::merge_builder_value(&edit.seen, &local, &proj);
+    if merged != local {
+        edit.draft = CanvasData::from_value(&merged);
+        if edit.draft.layers.is_empty() {
+            edit.selected = None;
+        } else if let Some(s) = edit.selected {
+            edit.selected = Some(s.min(edit.draft.layers.len() - 1));
+        }
+    }
+    edit.seen = proj;
 }
 
 /// Opens the builder for a block's field; an unset field starts from the block's default.
@@ -372,12 +408,18 @@ const SIZES: [(&str, f32, f32); 5] = [(n("Rank card 934 × 282"), 934.0, 282.0),
 
 /// The Canvas Builder tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
-    let Some((ws, node)) = ed.builders.get_canvas(id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
+    follow_project(ed, id);
+    let Some((ws, node, key)) = ed.builders.get_canvas(id).map(|e| (e.ws.clone(), e.node.clone(), e.key.clone())) else { return };
+    let live_key = super::live_key(super::Kind::Canvas, &ws, &node, &key);
+    let in_live = ed.in_live_session();
+    let can_edit = ed.live_can_edit_blocks(&ws);
+    let peers = super::peers_in_builder(ed, &live_key);
+    let reg_icons = ed.reg.icons.clone();
     // Texts offer the values of earlier blocks after `${`.
     let values = std::sync::Arc::new(ed.values_for(&ws, &node));
     crate::editor::values::set_scope(ui.ctx(), Some(values.clone()));
     let theme = ed.theme.clone();
-    let icon = ed.reg.icons.get("palette").cloned();
+    let icon = reg_icons.get("palette").cloned();
     let icons = Icons::new(ed);
     let Some(edit) = ed.builders.get_canvas_mut(id) else { return };
     let (mut apply, mut close, mut cancel) = (false, false, false);
@@ -395,6 +437,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             // In a narrow tab the picture goes on top, the two lists of
             // settings below it, and the preview values to the right one's end.
             Part::Body if ui.available_width() < 250.0 + 12.0 + 420.0 + 12.0 + 300.0 => {
+                super::live_banner(ui, &theme, &reg_icons, &peers, in_live && !can_edit, edit.missing);
                 let room = (dialog::remaining_height(ui, 300.0) * 0.42).max(140.0);
                 preview(ui, &theme, edit, room);
                 ui.add_space(10.0);
@@ -415,6 +458,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
                 });
             }
             Part::Body => {
+                super::live_banner(ui, &theme, &reg_icons, &peers, in_live && !can_edit, edit.missing);
                 let h = dialog::remaining_height(ui, 460.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(250.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -438,11 +482,23 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
                 });
             }
             Part::Footer => {
-                if kit::primary_button(ui, &theme, t!("Apply and close")).clicked() {
-                    (apply, close) = (true, true);
+                let editable = !edit.missing && can_edit;
+                let pending = in_live && editable && edit.draft.to_value() != edit.seen;
+                if in_live && !can_edit {
+                    cancel = kit::secondary_button(ui, &theme, t!("Close")).clicked();
+                } else {
+                    ui.add_enabled_ui(editable, |ui| {
+                        let primary = if in_live { t!("Done") } else { t!("Apply and close") };
+                        if kit::primary_button(ui, &theme, primary).clicked() {
+                            (apply, close) = (true, true);
+                        }
+                        apply |= kit::secondary_button(ui, &theme, t!("Apply")).on_hover_text(t!("Put it on the block and keep editing")).clicked();
+                    });
+                    if !in_live {
+                        cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
+                    }
                 }
-                apply |= kit::secondary_button(ui, &theme, t!("Apply")).on_hover_text(t!("Put it on the block and keep editing")).clicked();
-                cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
+                super::live_footer_status(ui, &theme, in_live, can_edit, pending);
             }
         },
     );
@@ -451,16 +507,50 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         let Some(edit) = ed.builders.get_canvas(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
-            n.values.insert(key, value);
+            n.values.insert(key, value.clone());
             ed.edited = true;
+            if in_live {
+                ed.live_revision += 1;
+            }
             if close {
                 ed.builders.remove(id);
+            } else if let Some(edit) = ed.builders.get_canvas_mut(id) {
+                edit.seen = value;
+                edit.last_sync = Some(std::time::Instant::now());
             }
         } else {
             ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
         ed.builders.remove(id);
+    } else if in_live && can_edit {
+        let sync_now = ed.builders.get_canvas(id).and_then(|edit| {
+            if edit.missing {
+                return None;
+            }
+            let value = edit.draft.to_value();
+            if value == edit.seen {
+                return None;
+            }
+            match edit.last_sync {
+                Some(t) if t.elapsed() < super::LIVE_PUSH_DELAY => {
+                    ui.ctx().request_repaint_after(super::LIVE_PUSH_DELAY.saturating_sub(t.elapsed()));
+                    None
+                }
+                _ => Some((edit.ws.clone(), edit.node.clone(), edit.key.clone(), value)),
+            }
+        });
+        if let Some((ws, node, key, value)) = sync_now
+            && let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node))
+        {
+            n.values.insert(key, value.clone());
+            ed.edited = true;
+            ed.live_revision += 1;
+            if let Some(edit) = ed.builders.get_canvas_mut(id) {
+                edit.seen = value;
+                edit.last_sync = Some(std::time::Instant::now());
+            }
+        }
     }
 }
 

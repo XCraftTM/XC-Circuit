@@ -99,6 +99,8 @@ pub struct CanvasView {
     pub pointer: Option<Pos2>,
     /// A block to center on the next time this canvas is drawn.
     pub focus: Option<String>,
+    /// A scene point to center on the next time this canvas is drawn (e.g. jump to peer cursor).
+    pub focus_pos: Option<Pos2>,
     /// A zoom to take the next time this canvas is drawn (after fitting it,
     /// before centring on `focus`), around the middle of the canvas.
     pub zoom_to: Option<f32>,
@@ -236,7 +238,7 @@ fn edge_push(outer: Rect, p: Pos2) -> Vec2 {
 }
 
 pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
-    let Editor { reg, engine, theme, project, shapes, views, selected, edited, picker, active_workspace, activity, wire_values, multi, selected_notes, recording_frame, define_ctx, node_problems, live_others, builders, selected_wire, prefs, ui_rects, tour_parts, actions, history, .. } = ed;
+    let Editor { reg, engine, theme, project, shapes, views, selected, edited, picker, active_workspace, activity, wire_values, multi, selected_notes, recording_frame, define_ctx, node_problems, live_others, live_edits, builders, selected_wire, prefs, ui_rects, tour_parts, actions, history, .. } = ed;
     let Some(project) = project.as_mut() else { return };
     let mode = reg.mode(&project.meta.mode).or_else(|| reg.modes.first());
     let Some(ws) = project.workspaces.get_mut(ws_key) else {
@@ -456,6 +458,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
         && let Some(l) = layouts.iter().find(|l| l.id == id)
     {
         view.offset = outer.size() / 2.0 - l.rect.center().to_vec2() * view.zoom;
+    }
+    if let Some(pos) = view.focus_pos.take() {
+        view.offset = outer.size() / 2.0 - pos.to_vec2() * view.zoom;
     }
 
     // Pan and zoom.
@@ -767,14 +772,52 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
             painter.rect_stroke(layout.rect.expand(3.0), radius + 3.0, Stroke::new(3.0, with_alpha(theme.action, (lit * 200.0) as u8)), StrokeKind::Outside);
         }
         painter.rect(layout.rect, radius, theme.node, border, StrokeKind::Inside);
-        // Selected by someone else in the session: framed in their colour,
-        // with their name, so two don't work on one block unawares.
-        if let Some(other) = live_others.iter().find(|o| o.ws == ws_key && o.selected.iter().any(|s| s == id)) {
+        // Selected or opened in a builder by someone else in the session:
+        // framed in their colour with their name (and builder kind), so peers
+        // immediately see who is working on a block.
+        let mut peer_match: Option<(&crate::editor::LiveOther, Option<crate::builders::Kind>)> = None;
+        let mut peer_count = 0usize;
+        for other in live_others.iter() {
+            let in_builder = other.builder.as_deref().and_then(crate::builders::parse_live_key).and_then(|t| match t {
+                crate::builders::LiveBuilderTarget::Block { kind, ws, node, .. } if ws == ws_key && node == *id => Some(kind),
+                _ => None,
+            });
+            let is_sel = other.ws == ws_key && other.selected.iter().any(|s| s == id);
+            if in_builder.is_some() || is_sel {
+                peer_count += 1;
+                // Prefer displaying a peer who has a Builder open on this block.
+                if peer_match.is_none() || (in_builder.is_some() && peer_match.is_some_and(|(_, k)| k.is_none())) {
+                    peer_match = Some((other, in_builder));
+                }
+            }
+        }
+        if let Some((other, builder_kind)) = peer_match {
             painter.rect_stroke(layout.rect.expand(3.0), radius + 3.0, Stroke::new(2.0, other.color), StrokeKind::Outside);
-            let galley = painter.layout_no_wrap(other.name.clone(), FontId::proportional(10.5), Color32::WHITE);
+            let mut label = match builder_kind {
+                Some(kind) => format!("{} · {}", other.name, crate::builders::name(kind)),
+                None => other.name.clone(),
+            };
+            if peer_count > 1 {
+                label.push_str(&format!(" +{}", peer_count - 1));
+            }
+            let galley = painter.layout_no_wrap(label, FontId::proportional(10.5), Color32::WHITE);
             let tag = Rect::from_min_size(layout.rect.right_top() + vec2(-galley.size().x - 10.0, -galley.size().y - 9.0), galley.size() + vec2(10.0, 4.0));
             painter.rect_filled(tag, 4.0, other.color);
             painter.galley(tag.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+        }
+        // Recent remote change on this block: smooth fading highlight + compact top-left chip.
+        if let Some(edit) = live_edits.get(&(ws_key.to_string(), id.clone())) {
+            let alpha = edit.alpha();
+            if alpha > 0.0 {
+                let border_col = with_alpha(edit.color, (alpha * 210.0) as u8);
+                painter.rect_stroke(layout.rect.expand(4.0), radius + 4.0, Stroke::new(2.5, border_col), StrokeKind::Outside);
+                let fill = with_alpha(edit.color, (alpha * 235.0) as u8);
+                let ink = with_alpha(Color32::WHITE, (alpha * 255.0) as u8);
+                let galley = painter.layout_no_wrap(format!("{} {}", edit.who, edit.verb), FontId::proportional(10.5), ink);
+                let tag = Rect::from_min_size(layout.rect.left_top() + vec2(0.0, -galley.size().y - 9.0), galley.size() + vec2(10.0, 4.0));
+                painter.rect_filled(tag, 4.0, fill);
+                painter.galley(tag.min + vec2(5.0, 2.0), galley, ink);
+            }
         }
         // How long it took the last time it ran, above its top-right corner, for a while.
         if def.is_some_and(|d| d.kind != BlockKind::Event)

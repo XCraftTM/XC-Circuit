@@ -271,6 +271,12 @@ pub struct EmbedEdit {
     pub set_time: bool,
     /// Its number: which tab it's in (see `super::next_id`).
     pub id: u64,
+    /// Normalized project value last synced with (for incoming 3-way merge & live sync).
+    pub(crate) seen: Value,
+    /// When the draft was last pushed live to the project during a live session.
+    last_sync: Option<std::time::Instant>,
+    /// True if the block or workspace was removed externally while this builder is open.
+    missing: bool,
 }
 
 impl super::Draft for EmbedEdit {
@@ -284,8 +290,37 @@ impl super::Draft for EmbedEdit {
 
 impl EmbedEdit {
     pub fn new(ws: &str, node: &str, key: &str, value: &Value) -> EmbedEdit {
-        EmbedEdit { ws: ws.into(), node: node.into(), key: key.into(), draft: EmbedData::from_value(value), json: None, set_time: false, id: super::next_id() }
+        let draft = EmbedData::from_value(value);
+        let seen = draft.to_value();
+        EmbedEdit { ws: ws.into(), node: node.into(), key: key.into(), draft, json: None, set_time: false, id: super::next_id(), seen, last_sync: None, missing: false }
     }
+}
+
+/// Syncs incoming project changes (e.g. from a live session peer, undo/redo, or MCP)
+/// into an open Embed Builder using a 3-way merge so concurrent edits don't overwrite each other.
+pub fn follow_project(ed: &mut Editor, id: u64) {
+    let Some((ws, node, key)) = ed.builders.get_embed(id).map(|e| (e.ws.clone(), e.node.clone(), e.key.clone())) else { return };
+    let remote = ed.workspace(&ws).and_then(|w| w.nodes.get(&node)).map(|n| EmbedData::from_value(n.values.get(&key).unwrap_or(&Value::Null)).to_value());
+    let Some(edit) = ed.builders.get_embed_mut(id) else { return };
+    let Some(proj) = remote else {
+        edit.missing = true;
+        return;
+    };
+    edit.missing = false;
+    if proj == edit.seen {
+        return;
+    }
+    let local = edit.draft.to_value();
+    let merged = super::merge_builder_value(&edit.seen, &local, &proj);
+    if merged != local {
+        edit.draft = EmbedData::from_value(&merged);
+        if let Some(jt) = &mut edit.json
+            && jt.error.is_none()
+        {
+            *jt = JsonText::new(&edit.draft.to_discord());
+        }
+    }
+    edit.seen = proj;
 }
 
 pub fn open(ed: &mut Editor, ws: &str, node: &str, key: &str) {
@@ -299,14 +334,20 @@ pub fn open(ed: &mut Editor, ws: &str, node: &str, key: &str) {
 
 /// The Embed Builder tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
-    let Some((ws, node)) = ed.builders.get_embed(id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
+    follow_project(ed, id);
+    let Some((ws, node, key)) = ed.builders.get_embed(id).map(|e| (e.ws.clone(), e.node.clone(), e.key.clone())) else { return };
+    let live_key = super::live_key(super::Kind::Embed, &ws, &node, &key);
+    let in_live = ed.in_live_session();
+    let can_edit = ed.live_can_edit_blocks(&ws);
+    let peers = super::peers_in_builder(ed, &live_key);
+    let icons = ed.reg.icons.clone();
     // Texts offer the values of earlier blocks after `{`, and list them on the right.
     let values = std::sync::Arc::new(ed.values_for(&ws, &node));
     crate::editor::values::set_scope(ui.ctx(), Some(values.clone()));
     let bot = ed.bot_profile.shown.clone();
     let Some(edit) = ed.builders.get_embed_mut(id) else { return };
     let theme = ed.theme.clone();
-    let icon = ed.reg.icons.get("embed").cloned();
+    let icon = icons.get("embed").cloned();
     let (mut apply, mut close, mut cancel) = (false, false, false);
     dialog::tab(
         ui,
@@ -322,11 +363,13 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             // Side by side when there's room; in a narrow tab the preview
             // goes on top of the form and the values to its end.
             Part::Body if ui.available_width() < SIDE_BY_SIDE => {
+                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, edit.missing);
                 kit::section(ui, &theme, t!("Preview"));
                 dialog::preview_on_top(ui, "embed-preview", 0.4, |ui| preview_message(ui, &theme, &edit.draft, bot.as_ref()));
                 form_column(ui, &theme, edit, Some(&values));
             }
             Part::Body => {
+                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, edit.missing);
                 ui.horizontal_top(|ui| {
                     let h = dialog::remaining_height(ui, 420.0);
                     ui.allocate_ui_with_layout(vec2(FORM_W, h), egui::Layout::top_down(egui::Align::Min), |ui| form_column(ui, &theme, edit, None));
@@ -338,15 +381,26 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             }
             Part::Footer => {
                 let broken = edit.json.as_ref().is_some_and(|j| j.error.is_some());
-                ui.add_enabled_ui(!broken, |ui| {
-                    if kit::primary_button(ui, &theme, t!("Apply and close")).clicked() {
-                        (apply, close) = (true, true);
+                let editable = !broken && !edit.missing && can_edit;
+                let pending = in_live && editable && edit.draft.to_value() != edit.seen;
+                if in_live && !can_edit {
+                    cancel = kit::secondary_button(ui, &theme, t!("Close")).clicked();
+                } else {
+                    ui.add_enabled_ui(editable, |ui| {
+                        let primary = if in_live { t!("Done") } else { t!("Apply and close") };
+                        if kit::primary_button(ui, &theme, primary).clicked() {
+                            (apply, close) = (true, true);
+                        }
+                        apply |= kit::secondary_button(ui, &theme, t!("Apply")).on_hover_text(t!("Put it on the block and keep editing")).clicked();
+                    });
+                    if !in_live {
+                        cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
                     }
-                    apply |= kit::secondary_button(ui, &theme, t!("Apply")).on_hover_text(t!("Put it on the block and keep editing")).clicked();
-                });
-                cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
+                }
                 if broken {
                     ui.label(RichText::new(t!("Fix the JSON first")).size(12.0).color(theme.warning));
+                } else {
+                    super::live_footer_status(ui, &theme, in_live, can_edit, pending);
                 }
             }
         },
@@ -356,16 +410,52 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         let Some(edit) = ed.builders.get_embed(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
-            n.values.insert(key, value);
+            n.values.insert(key, value.clone());
             ed.edited = true;
+            if in_live {
+                ed.live_revision += 1;
+            }
             if close {
                 ed.builders.remove(id);
+            } else if let Some(edit) = ed.builders.get_embed_mut(id) {
+                edit.seen = value;
+                edit.last_sync = Some(std::time::Instant::now());
             }
         } else {
             ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
         ed.builders.remove(id);
+    } else if in_live && can_edit {
+        // Debounced live sync while editing inside a multiplayer session.
+        let sync_now = ed.builders.get_embed(id).and_then(|edit| {
+            let broken = edit.json.as_ref().is_some_and(|j| j.error.is_some());
+            if edit.missing || broken {
+                return None;
+            }
+            let value = edit.draft.to_value();
+            if value == edit.seen {
+                return None;
+            }
+            match edit.last_sync {
+                Some(t) if t.elapsed() < super::LIVE_PUSH_DELAY => {
+                    ui.ctx().request_repaint_after(super::LIVE_PUSH_DELAY.saturating_sub(t.elapsed()));
+                    None
+                }
+                _ => Some((edit.ws.clone(), edit.node.clone(), edit.key.clone(), value)),
+            }
+        });
+        if let Some((ws, node, key, value)) = sync_now
+            && let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node))
+        {
+            n.values.insert(key, value.clone());
+            ed.edited = true;
+            ed.live_revision += 1;
+            if let Some(edit) = ed.builders.get_embed_mut(id) {
+                edit.seen = value;
+                edit.last_sync = Some(std::time::Instant::now());
+            }
+        }
     }
 }
 

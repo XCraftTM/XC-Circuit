@@ -66,6 +66,7 @@ impl CircuitApp {
         self.bot.export = None;
         self.bot.hosting.project_changed();
         self.bot.git.project_changed();
+        self.ed.live_edits.clear();
         self.restore = Default::default();
         self.stored = Default::default();
         self.closed_tabs.clear();

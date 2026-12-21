@@ -677,6 +677,11 @@ impl eframe::App for CircuitApp {
             crate::bot::BotState::Starting => "starting",
             crate::bot::BotState::Running => "running",
         };
+        self.ed.active_builder = match self.dock.focused() {
+            Some(Tab::Builder(kind, id)) => self.ed.builder_field(*kind, *id).map(|(ws, node, key)| crate::builders::live_key(*kind, ws, node, key)),
+            Some(Tab::SlashCommands) => Some(crate::builders::SLASH_LIVE_KEY.to_string()),
+            _ => None,
+        };
         self.bot.live.poll(&mut self.ed, &ctx, bot);
         // A guest who may asked for the bot to be started or stopped.
         match self.bot.live.power.take() {
@@ -742,7 +747,8 @@ impl eframe::App for CircuitApp {
         // its run time shows for a while, then fades. Failed blocks stay
         // marked, but their mark doesn't move: no repaints.
         self.ed.activity.retain(|_, a| a.error.is_some() || a.live());
-        let glowing = self.ed.activity.values().any(|a| a.glow() > 0.0);
+        self.ed.live_edits.retain(|_, e| e.alpha() > 0.0);
+        let glowing = self.ed.activity.values().any(|a| a.glow() > 0.0) || !self.ed.live_edits.is_empty();
         let next_fade = self.ed.activity.values().filter_map(|a| a.ms).map(|(_, at)| crate::bot::TIME_SHOWN.saturating_sub(at.elapsed())).min();
         // Lighter drawing: the glow fades in a few steps instead of smoothly.
         let step = std::time::Duration::from_millis(if self.ed.theme.lighter.glows { 250 } else { 33 });
@@ -1119,6 +1125,32 @@ fn status_item(ui: &mut egui::Ui, theme: &crate::ui::theme::Theme, dot: Option<e
         x += dot_w;
     }
     ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, theme.status_text);
+    resp
+}
+
+/// Live session status bar entry: green dot, label, plus up to 4 colored peer dots.
+fn status_live_item(ui: &mut egui::Ui, theme: &crate::ui::theme::Theme, text: &str, peer_colors: &[egui::Color32]) -> egui::Response {
+    let font = egui::FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, theme.status_text);
+    let peers_w = if peer_colors.is_empty() { 0.0 } else { 6.0 + peer_colors.len() as f32 * 9.0 };
+    let size = egui::vec2(14.0 + galley.size().x + peers_w + 16.0, ui.available_height());
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    crate::ui::kit::describe(&resp, egui::Role::Button, text);
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 2.0)), 4.0, crate::ui::theme::mix(theme.status_bar, theme.status_text, 0.14));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut x = rect.left() + 8.0;
+    ui.painter().circle_filled(egui::pos2(x + 4.0, rect.center().y), 4.0, theme.action);
+    x += 14.0;
+    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley.clone(), theme.status_text);
+    x += galley.size().x + 8.0;
+    for &c in peer_colors {
+        let center = egui::pos2(x + 3.5, rect.center().y);
+        ui.painter().circle_filled(center, 4.3, theme.status_bar);
+        ui.painter().circle_filled(center, 3.2, c);
+        x += 9.0;
+    }
     resp
 }
 

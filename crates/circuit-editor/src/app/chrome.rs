@@ -174,12 +174,14 @@ impl CircuitApp {
                 self.show_panel(Tab::Problems);
             }
         }
-        // A live session: who is in it.
-        if let Some(text) = self.bot.live.status()
-            && status_item(&mut left, &t, Some(t.action), &text).on_hover_text(t!("Share › Live session…")).clicked()
-        {
-            self.bot.live.open();
-            self.show_shared(Tab::Live);
+        // A live session: who is in it, with colored peer dots and live locations on hover.
+        if let Some(text) = self.bot.live.status() {
+            let peer_colors: Vec<egui::Color32> = self.ed.live_others.iter().take(4).map(|o| o.color).collect();
+            let tip = self.bot.live.status_tooltip(&self.ed);
+            if status_live_item(&mut left, &t, &text, &peer_colors).on_hover_text(tip).clicked() {
+                self.bot.live.open();
+                self.show_shared(Tab::Live);
+            }
         }
 
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -528,6 +530,13 @@ impl CircuitApp {
                     }
                 }
                 Action::ShowBuilder(kind, id) => self.dock.focus(&Tab::Builder(kind, id)),
+                Action::OpenSlashCommands => {
+                    if self.dock.contains(&Tab::SlashCommands) {
+                        self.dock.focus(&Tab::SlashCommands);
+                    } else {
+                        place_panel(&mut self.dock, Tab::SlashCommands);
+                    }
+                }
             }
         }
         self.drop_placeholder();

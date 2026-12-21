@@ -28,6 +28,10 @@ const PAST: usize = 64;
 
 /// A project as the session sees it: its documents by key.
 pub type Docs = BTreeMap<String, Value>;
+/// One outgoing host message: `(recipient_id_or_all, msg)`.
+pub type Outgoing = (Option<String>, Msg);
+/// One changed document: `(key, before, after)`.
+pub type DocDiff = (String, Option<Value>, Option<Value>);
 
 /// Which workspaces a guest may change the blocks of.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +95,32 @@ pub struct Presence {
     /// The blocks they have selected there.
     #[serde(default)]
     pub selected: Vec<String>,
+    /// Which builder they currently have focused (`"{kind}:{ws}:{node}:{field}"` or `"slash"`).
+    #[serde(default)]
+    pub builder: Option<String>,
+}
+
+/// One entry in the session's shared activity log: who did what, and where.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    /// Who: `"host"` or a guest's id.
+    pub who_id: String,
+    /// Their display name.
+    pub who: String,
+    /// Short plain-English description (e.g. `"Added Send Message (#4) in Main"`).
+    pub summary: String,
+    /// Workspace key, when applicable (for clicking "Show").
+    #[serde(default)]
+    pub ws: Option<String>,
+    /// Block id, when applicable (for clicking "Show").
+    #[serde(default)]
+    pub node: Option<String>,
+    /// Builder target key (e.g. `"embed:main:4:embed"` or `"slash"`), when applicable.
+    #[serde(default)]
+    pub builder: Option<String>,
+    /// Short action label for the canvas highlight chip (e.g. `"added"`, `"edited"`, `"edited Embed"`).
+    #[serde(default)]
+    pub verb: Option<String>,
 }
 
 /// What a guest with the leave for it asks of the bot at the host's.
@@ -131,6 +161,9 @@ pub enum Msg {
         ticket: String,
         #[serde(default)]
         plugins: Vec<(String, String)>,
+        /// The id this guest is known by in the session (for matching presence & activity).
+        #[serde(default)]
+        your_id: String,
     },
     /// The host doesn't let the guest in.
     Refused { why: String },
@@ -172,6 +205,8 @@ pub enum Msg {
     /// its files by path (as base64), as JSON text cut into pieces. The
     /// guest's app asks before it loads any of it.
     Plugin { id: String, version: String, part: usize, parts: usize, text: String },
+    /// Shared session activity log entries (who changed what).
+    Activity { entries: Vec<ActivityEntry> },
 }
 
 fn merge(key: &str, base: Option<&Value>, mine: &Value, theirs: &Value, keep: Side) -> Value {
@@ -249,6 +284,8 @@ pub struct HostTurn {
     pub notice: Option<String>,
     /// A guest arrived (or came back) and was let in.
     pub arrived: bool,
+    /// Who caused `changed`, `power`, or `arrived`: `(guest_id, guest_name)`.
+    pub actor: Option<(String, String)>,
 }
 
 pub struct HostSide {
@@ -277,6 +314,10 @@ impl HostSide {
 
     pub fn docs(&self) -> &Docs {
         &self.docs
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     fn record(&mut self, key: &str, state: Option<Value>) -> u64 {
@@ -315,16 +356,25 @@ impl HostSide {
     /// The host changed the project themself: `now` is all of it. Gives the
     /// news for the guests.
     pub fn local(&mut self, now: &Docs) -> Vec<(Option<String>, Msg)> {
+        self.local_diff(now).0
+    }
+
+    /// Like [`Self::local`], also returning `(key, before, after)` for each
+    /// document that changed (so the host can record an activity log).
+    pub fn local_diff(&mut self, now: &Docs) -> (Vec<Outgoing>, Vec<DocDiff>) {
         let keys: BTreeSet<String> = self.docs.keys().chain(now.keys()).cloned().collect();
         let mut out = Vec::new();
+        let mut diffs = Vec::new();
         for key in keys {
             if self.docs.get(&key) != now.get(&key) {
+                let before = self.docs.get(&key).cloned();
                 let state = now.get(&key).cloned();
                 let rev = self.record(&key, state.clone());
-                out.push((None, Msg::Update { key, rev, state }));
+                out.push((None, Msg::Update { key: key.clone(), rev, state: state.clone() }));
+                diffs.push((key, before, state));
             }
         }
-        out
+        (out, diffs)
     }
 
     /// A guest is gone: left, or their connection dropped. With their
@@ -399,7 +449,8 @@ impl HostSide {
                 };
                 let guest = known.unwrap_or_else(|| Guest { name: if name.is_empty() { "Guest".into() } else { name }, perms: Perms::default() });
                 let ticket = new_ticket();
-                turn.send.push((to, Msg::Welcome { host: self.name.clone(), files: files.clone(), docs: self.docs.clone(), rev: self.rev, perms: guest.perms.clone(), ticket: ticket.clone(), plugins: self.plugins.clone() }));
+                turn.send.push((to, Msg::Welcome { host: self.name.clone(), files: files.clone(), docs: self.docs.clone(), rev: self.rev, perms: guest.perms.clone(), ticket: ticket.clone(), plugins: self.plugins.clone(), your_id: from.to_string() }));
+                turn.actor = Some((from.to_string(), guest.name.clone()));
                 self.issued.insert(from.to_string(), ticket);
                 self.guests.insert(from.to_string(), guest);
                 turn.arrived = true;
@@ -447,10 +498,12 @@ impl HostSide {
                     (Some(mine), Some(theirs)) => Some(merge(&key, base.as_ref(), mine, theirs, Side::Mine)),
                     (None, None) => None,
                 };
+                let actor_name = guest.name.clone();
                 if merged != now {
                     let rev = self.record(&key, merged.clone());
                     turn.send.push((None, Msg::Update { key: key.clone(), rev, state: merged.clone() }));
                     turn.changed.push((key, now, merged));
+                    turn.actor = Some((from.to_string(), actor_name));
                 } else if merged != state {
                     // Nothing of it was new, or the host's side won: the
                     // guest's copy follows.
@@ -471,6 +524,7 @@ impl HostSide {
                 let Some(guest) = self.guests.get(from) else { return turn };
                 if guest.perms.power {
                     turn.power = Some(action);
+                    turn.actor = Some((from.to_string(), guest.name.clone()));
                     turn.notice = Some(format!("{} {} the bot", guest.name, if action == Power::Start { "started" } else { "stopped" }));
                 } else {
                     turn.send.push((to, Msg::Refused { why: "You may not start or stop the bot in this session.".into() }));
@@ -534,6 +588,8 @@ pub struct GuestTurn {
     /// The messages that only carry something to show ([`Msg::Profile`],
     /// [`Msg::Servers`], [`Msg::Ran`], [`Msg::Values`]), as they came.
     pub show: Vec<Msg>,
+    /// Shared activity log entries received from the host.
+    pub activity: Vec<ActivityEntry>,
 }
 
 /// One document changed by the host, for the guest's project to follow.
@@ -554,6 +610,8 @@ pub struct GuestSide {
     proposed: HashMap<String, Option<Value>>,
     pub perms: Perms,
     pub host: String,
+    /// The id the host knows this guest by.
+    pub my_id: String,
     /// What lets this guest back in as themself.
     ticket: Option<String>,
 }
@@ -592,7 +650,7 @@ impl GuestSide {
     pub fn receive(&mut self, msg: Msg, now: &Docs) -> GuestTurn {
         let mut turn = GuestTurn::default();
         match msg {
-            Msg::Welcome { host, files, docs, rev, perms, ticket, plugins } => {
+            Msg::Welcome { host, files, docs, rev, perms, ticket, plugins, your_id } => {
                 let docs: Docs = docs.into_iter().filter(|(k, _)| valid_doc_key(k)).collect();
                 let again = !self.host.is_empty();
                 if again {
@@ -624,6 +682,7 @@ impl GuestSide {
                 self.proposed.clear();
                 self.perms = perms;
                 self.host = host;
+                self.my_id = your_id;
                 self.ticket = Some(ticket).filter(|t| !t.is_empty());
                 turn.plugins = plugins;
             }
@@ -633,6 +692,7 @@ impl GuestSide {
             Msg::Gone { id } => turn.gone = Some(id),
             Msg::Console { lines } => turn.console = lines,
             Msg::Bot { state } => turn.bot = Some(state),
+            Msg::Activity { entries } => turn.activity.extend(entries),
             msg @ (Msg::Profile { .. } | Msg::Servers { .. } | Msg::Ran { .. } | Msg::Values { .. } | Msg::Plugin { .. }) => turn.show.push(msg),
             Msg::Perms { perms } => {
                 self.perms = perms;
@@ -953,9 +1013,9 @@ mod tests {
         let files = t.files.clone();
         // A guest's pointer goes to the host and the other guest, with the
         // name the host knows them by, whatever they sent.
-        let here = Presence { id: "host".into(), name: "Someone else".into(), ws: Some("main".into()), at: Some([10.0, 20.0]), selected: vec!["1".into()] };
+        let here = Presence { id: "host".into(), name: "Someone else".into(), ws: Some("main".into()), at: Some([10.0, 20.0]), selected: vec!["1".into()], builder: Some("embed:main:1:embed".into()) };
         let turn = t.host.receive("g1", Msg::Presence(here), &files);
-        let seen = Presence { id: "g1".into(), name: "Grace".into(), ws: Some("main".into()), at: Some([10.0, 20.0]), selected: vec!["1".into()] };
+        let seen = Presence { id: "g1".into(), name: "Grace".into(), ws: Some("main".into()), at: Some([10.0, 20.0]), selected: vec!["1".into()], builder: Some("embed:main:1:embed".into()) };
         assert_eq!(turn.presence, Some(seen.clone()));
         assert_eq!(turn.send, vec![(Some("g2".to_string()), Msg::Presence(seen.clone()))]);
         let got = t.guests.get_mut("g2").unwrap().0.receive(Msg::Presence(seen.clone()), &Docs::new());
@@ -984,6 +1044,38 @@ mod tests {
         // Older apps' leave has no word on servers and values: no.
         let old: Perms = serde_json::from_str(r#"{ "power": true }"#).unwrap();
         assert!(old.power && !old.servers && !old.values);
+        assert!(unpack_check_activity_and_diff(&mut t));
+    }
+
+    fn unpack_check_activity_and_diff(t: &mut Table) -> bool {
+        // Activity entries round-trip and arrive in GuestTurn::activity.
+        let entry = ActivityEntry {
+            who_id: "g1".into(),
+            who: "Grace".into(),
+            summary: "Edited Embed on Send Message (#1) in Main".into(),
+            ws: Some("main".into()),
+            node: Some("1".into()),
+            builder: Some("embed:main:1:embed".into()),
+            verb: Some("edited Embed".into()),
+        };
+        let msg = Msg::Activity { entries: vec![entry.clone()] };
+        let raw = serde_json::to_string(&msg).unwrap();
+        let back: Msg = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back, msg);
+        let turn = t.guests.get_mut("g1").unwrap().0.receive(back, &Docs::new());
+        assert_eq!(turn.activity, vec![entry]);
+        assert_eq!(t.guests["g1"].0.my_id, "g1");
+        assert_eq!(t.host.name(), "Ada");
+        // local_diff returns both outgoing Update messages and (key, before, after) diffs.
+        let mut next_docs = t.host_docs.clone();
+        next_docs.get_mut("main").unwrap()["nodes"]["1"]["values"]["message"] = "updated".into();
+        let (send, diffs) = t.host.local_diff(&next_docs);
+        assert_eq!(send.len(), 1);
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].0, "main");
+        assert_eq!(diffs[0].1.as_ref().unwrap()["nodes"]["1"]["values"]["message"], "one");
+        assert_eq!(diffs[0].2.as_ref().unwrap()["nodes"]["1"]["values"]["message"], "updated");
+        true
     }
 
     #[test]
