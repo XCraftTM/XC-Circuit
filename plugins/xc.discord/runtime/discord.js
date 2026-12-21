@@ -326,6 +326,7 @@ function toDiscordOption(o) {
   if (text && o.minLength != null) out.min_length = Number(o.minLength);
   if (text && maxLength != null) out.max_length = Math.max(1, Number(maxLength));
   if (o.type === "channel" && (o.channelTypes || []).length) out.channel_types = o.channelTypes.map((t) => CHANNEL_TYPES[t]).filter((n) => n !== undefined);
+  if (o.type === "attachment" && (o.fileTypes || []).length) out.file_types = o.fileTypes.map((s) => String(s).trim()).filter(Boolean).slice(0, 10);
   if (o.autocomplete && !out.choices && (text || numeric)) out.autocomplete = true;
   return out;
 }
@@ -406,6 +407,7 @@ function comparable(c, ours) {
     autocomplete: !!o.autocomplete,
     choices: (o.choices || []).map((ch) => ({ name: ch.name, value: ch.value, name_localizations: locales(ch.name_localizations) })),
     channel_types: [...(o.channel_types || [])].sort(),
+    file_types: [...(o.file_types || [])].sort(),
     min_value: o.min_value ?? null,
     max_value: o.max_value ?? null,
     min_length: o.min_length ?? null,
@@ -472,7 +474,17 @@ async function registerCommands(rt, client) {
     const v = node.inline();
     const name = String(v.name || "").trim().slice(0, 32);
     const type = v.target === "message" ? 3 : 2;
-    if (name) commands.set(`menu:${type}:${name}`, { name, type });
+    if (!name) continue;
+    const entry = { name, type };
+    const contexts = (Array.isArray(v.contexts) && v.contexts.length ? v.contexts : []).map((c) => CONTEXTS[c]).filter((n) => n !== undefined);
+    if (contexts.length) entry.contexts = contexts;
+    const installs = (Array.isArray(v.installs) && v.installs.length ? v.installs : []).map((c) => INSTALLS[c]).filter((n) => n !== undefined);
+    if (installs.length) entry.integration_types = installs;
+    const permNames = Array.isArray(v.permissions) ? v.permissions : [];
+    const permBits = permNames.map(bits).filter((b) => b !== undefined).reduce((all, b) => all | BigInt(b), 0n);
+    if (permBits) entry.default_member_permissions = permBits.toString();
+    if (v.nsfw) entry.nsfw = true;
+    commands.set(`menu:${type}:${name}`, entry);
   }
   const list = [...commands.values()];
   const devServer = String(rt.setting("devServer") || "").trim();

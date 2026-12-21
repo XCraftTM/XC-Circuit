@@ -84,6 +84,9 @@ pub struct SlashOption {
     /// Channels: the kinds that can be picked; none: all.
     #[serde(rename = "channelTypes", skip_serializing_if = "Vec::is_empty")]
     pub channel_types: Vec<String>,
+    /// Files (attachments): allowed file types (up to 10: image, video, audio, .pdf, MIME).
+    #[serde(rename = "fileTypes", skip_serializing_if = "Vec::is_empty")]
+    pub file_types: Vec<String>,
     /// Suggestions come from an Autocomplete block while people type.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub autocomplete: bool,
@@ -103,6 +106,7 @@ impl Default for SlashOption {
             min_length: None,
             max_length: None,
             channel_types: Vec::new(),
+            file_types: Vec::new(),
             autocomplete: false,
         }
     }
@@ -124,7 +128,7 @@ pub(crate) fn permission(name: &str) -> Option<(&'static str, u32)> {
     PERMISSIONS.iter().find(|p| p.0 == name).map(|p| (crate::i18n::t(p.1), p.2))
 }
 
-const PERMISSIONS: [(&str, &str, u32); 50] = [
+const PERMISSIONS: [(&str, &str, u32); 52] = [
     ("Administrator", n("Administrator"), 3),
     ("ManageGuild", n("Manage Server"), 5),
     ("ManageRoles", n("Manage Roles"), 28),
@@ -159,6 +163,7 @@ const PERMISSIONS: [(&str, &str, u32); 50] = [
     ("SendVoiceMessages", n("Send Voice Messages"), 46),
     ("SendPolls", n("Create Polls"), 49),
     ("PinMessages", n("Pin Messages"), 51),
+    ("BypassSlowmode", n("Bypass Slowmode"), 52),
     ("UseApplicationCommands", n("Use Application Commands"), 31),
     ("UseExternalApps", n("Use External Apps"), 50),
     ("UseEmbeddedActivities", n("Use Activities"), 39),
@@ -175,6 +180,7 @@ const PERMISSIONS: [(&str, &str, u32); 50] = [
     ("RequestToSpeak", n("Request to Speak"), 32),
     ("UseSoundboard", n("Use Soundboard"), 42),
     ("UseExternalSounds", n("Use External Sounds"), 45),
+    ("SetVoiceChannelStatus", n("Set Voice Channel Status"), 48),
 ];
 
 /// Where a command can be used, with Discord's number for it.
@@ -456,6 +462,10 @@ fn option_json(o: &SlashOption) -> Value {
         let types: Vec<u64> = o.channel_types.iter().filter_map(|t| CHANNEL_TYPES.iter().find(|c| c.0 == t)).map(|c| c.1).collect();
         out.insert("channel_types".into(), json!(types));
     }
+    if o.kind == "attachment" && !o.file_types.is_empty() {
+        let types: Vec<&String> = o.file_types.iter().take(10).collect();
+        out.insert("file_types".into(), json!(types));
+    }
     if o.autocomplete && o.choices.is_empty() && (text || numeric) {
         out.insert("autocomplete".into(), json!(true));
     }
@@ -569,6 +579,7 @@ fn parse_option(v: &Value) -> Result<SlashOption, String> {
         min_length: v.get("min_length").and_then(Value::as_u64).map(|n| n as u32),
         max_length: v.get("max_length").and_then(Value::as_u64).map(|n| n as u32),
         channel_types: names("channel_types").iter().filter_map(Value::as_u64).filter_map(|n| CHANNEL_TYPES.iter().find(|c| c.1 == n)).map(|c| c.0.to_string()).collect(),
+        file_types: names("file_types").iter().filter_map(Value::as_str).map(str::to_string).collect(),
         autocomplete: v.get("autocomplete").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -800,6 +811,9 @@ fn problems(cmds: &[SlashCommand]) -> Vec<String> {
             }
             if o.choices.len() > 25 {
                 out.push(tf!("{option}: at most 25 choices", option = at));
+            }
+            if o.kind == "attachment" && o.file_types.len() > 10 {
+                out.push(tf!("{option}: at most 10 file types", option = at));
             }
             let numeric = matches!(o.kind.as_str(), "integer" | "number");
             for ch in &o.choices {
@@ -1272,6 +1286,16 @@ fn option_card(ui: &mut Ui, theme: &Theme, o: &mut SlashOption, i: usize, count:
             });
         } else if o.kind == "channel" {
             pick_row(ui, theme, t!("Channel kinds"), &CHANNEL_TYPES, &mut o.channel_types, t!("Every kind"));
+        } else if o.kind == "attachment" {
+            ui.horizontal(|ui| {
+                ui.set_min_height(crate::ui::kit::input_height(ui));
+                let name = ui.label(RichText::new(t!("Allowed file types")).size(12.0).color(theme.text_muted)).id;
+                let mut text = o.file_types.join(", ");
+                let w = ui.available_width();
+                if ui.add(crate::ui::kit::TextLine::new(&mut text).hint(t!("Optional: image, video, audio, .pdf")).width(w)).labelled_by(name).changed() {
+                    o.file_types = text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                }
+            });
         }
         if (texty || numeric) && !o.autocomplete {
             choices(ui, theme, o, numeric);
