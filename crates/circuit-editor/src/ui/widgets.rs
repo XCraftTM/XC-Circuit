@@ -111,7 +111,7 @@ fn pick_button(ui: &mut Ui, id: egui::Id, pick: crate::bot::servers::Pick, value
                         if items.is_empty() {
                             continue;
                         }
-                        ui.label(egui::RichText::new(s.name.to_uppercase()).small().weak());
+                        ui.label(egui::RichText::new(s.name.as_str()).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(ui.visuals().weak_text_color()));
                         for (item_id, label) in items {
                             if kit::option(ui, item_id == current, &label).clicked() {
                                 picked = Some(item_id);
@@ -324,7 +324,7 @@ fn select(ui: &mut Ui, id: egui::Id, field: &FieldDef, value: &mut Value, width:
         for (group, key, text) in &choices {
             if group.as_ref() != last_group {
                 if let Some(g) = group {
-                    ui.label(egui::RichText::new(g.to_uppercase()).small().weak());
+                    ui.label(egui::RichText::new(g.as_str()).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(ui.visuals().weak_text_color()));
                 }
                 last_group = group.as_ref();
             }
@@ -371,7 +371,7 @@ fn select_or_custom(ui: &mut Ui, id: egui::Id, field: &FieldDef, value: &mut Val
                 for (group, key, text) in &choices {
                     if group.as_ref() != last_group {
                         if let Some(g) = group {
-                            ui.label(egui::RichText::new(g.to_uppercase()).small().weak());
+                            ui.label(egui::RichText::new(g.as_str()).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(ui.visuals().weak_text_color()));
                         }
                         last_group = group.as_ref();
                     }
@@ -478,7 +478,7 @@ fn multiselect(ui: &mut Ui, id: egui::Id, field: &FieldDef, value: &mut Value, w
                     }
                     if group.as_ref() != last_group {
                         if let Some(g) = group {
-                            ui.label(egui::RichText::new(g.to_uppercase()).small().weak());
+                            ui.label(egui::RichText::new(g.as_str()).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(ui.visuals().weak_text_color()));
                         }
                         last_group = group.as_ref();
                     }

@@ -10,17 +10,26 @@ use std::path::Path;
 use eframe::egui::{self, Align, Color32, ComboBox, CursorIcon, FontId, Frame, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::editor::file_uri;
+use crate::ui::fonts;
 pub use crate::ui::inputs::{TextArea, TextLine, input_height};
-use crate::ui::theme::{Theme, mix, with_alpha};
+use crate::ui::theme::{Theme, contrast_ink, mix, with_alpha};
+
+/// Four-step corner radius scale used across the desktop interface:
+/// small (keycaps, status tags, checkboxes), medium (buttons, inputs, nav rows),
+/// large (cards, menus, popups), extra-large (modal dialogs).
+pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS_MD: f32 = 6.0;
+pub const RADIUS_LG: f32 = 8.0;
+pub const RADIUS_XL: f32 = 12.0;
 
 // ── From ui/dialog.rs ────────────────────────────────────────────────
 
-/// A small uppercase heading that starts a group of fields. Its label can
+/// A quiet section heading that starts a group of fields. Its label can
 /// name a control under it ([`labelled`]).
 pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
+    ui.add_space(8.0);
+    let label = ui.label(RichText::new(title).font(fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
     ui.add_space(4.0);
-    let label = ui.label(RichText::new(title.to_uppercase()).size(10.5).strong().color(theme.text_muted));
-    ui.add_space(2.0);
     label
 }
 
@@ -31,7 +40,7 @@ pub fn field<R>(ui: &mut Ui, theme: &Theme, label: &str, help: Option<&str>, add
     if let Some(h) = help {
         ui.label(RichText::new(h).size(11.5).color(theme.text_muted));
     }
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     r
 }
 
@@ -62,27 +71,24 @@ pub fn styled_button(ui: &mut Ui, theme: &Theme, button: egui::Button, fill: Col
 }
 
 pub fn primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
-    let ink = if theme.dark { Color32::from_rgb(0, 24, 28) } else { Color32::WHITE };
-    let button = egui::Button::new(RichText::new(text).strong().color(ink)).corner_radius(7).min_size(vec2(96.0, ui.spacing().interact_size.y.max(32.0)));
+    let ink = contrast_ink(theme.accent);
+    let button = egui::Button::new(RichText::new(text).font(fonts::semibold(ui.ctx(), 13.0)).color(ink)).corner_radius(RADIUS_MD as u8).min_size(vec2(96.0, ui.spacing().interact_size.y.max(32.0)));
     styled_button(ui, theme, button, theme.accent, Stroke::NONE)
 }
 
-/// A framed button for actions inside a row or a panel. Every such button
-/// has this size: as tall as a text box, so buttons, boxes and dropdowns in a
-/// row line up, and easy to hit with a finger.
-/// A rounded chip for filtering a list (the block picker's kinds, the
-/// console's levels): filled in `color` when chosen.
+/// A compact chip for filtering a list (the block picker's kinds, the
+/// console's levels): tinted in `color` when chosen.
 pub fn filter_chip(ui: &mut Ui, theme: &Theme, label: &str, color: Color32, on: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), if on { color } else { theme.text_muted });
-    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(20.0, 8.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::click());
     let fill = if on {
-        with_alpha(color, 40)
+        with_alpha(color, 30)
     } else if resp.hovered() {
         theme.panel_header
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect(rect, 99.0, fill, Stroke::new(1.0, if on { with_alpha(color, 120) } else { theme.line }), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, RADIUS_MD, fill, Stroke::new(1.0, if on { with_alpha(color, 130) } else { theme.line }), egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, if on || resp.hovered() { color } else { theme.text_muted });
     describe_selected(&resp, Role::Button, on, label);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -99,7 +105,7 @@ pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
 
 pub fn framed(ui: &mut Ui, theme: &Theme, text: RichText) -> Response {
     let h = crate::ui::inputs::input_height(ui).max(ui.spacing().interact_size.y);
-    let button = egui::Button::new(text.size(13.0)).wrap_mode(egui::TextWrapMode::Extend).corner_radius(7).min_size(vec2(h, h));
+    let button = egui::Button::new(text.size(13.0)).wrap_mode(egui::TextWrapMode::Extend).corner_radius(RADIUS_MD as u8).min_size(vec2(h, h));
     styled_button(ui, theme, button, theme.panel, Stroke::new(1.0, theme.node_border))
 }
 
@@ -116,7 +122,7 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Option<&Path>, fallback: &s
         theme.panel
     };
     let ink = if ui.is_enabled() { theme.text } else { theme.text_muted };
-    ui.painter().rect(rect, 7.0, fill, Stroke::new(1.0, theme.node_border), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, RADIUS_MD, fill, Stroke::new(1.0, theme.node_border), egui::StrokeKind::Inside);
     match icon {
         Some(path) => egui::Image::from_uri(file_uri(path)).tint(ink).paint_at(ui, rect.shrink(9.0)),
         None => {
@@ -136,7 +142,7 @@ pub fn row_icon(ui: &mut Ui, theme: &Theme, icon: Option<&Path>, fallback: &str,
     let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
     let enabled = ui.is_enabled();
     if resp.hovered() && enabled {
-        ui.painter().rect_filled(rect, 5.0, mix(theme.panel, theme.text, 0.1));
+        ui.painter().rect_filled(rect, RADIUS_SM, mix(theme.panel, theme.text, 0.1));
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let ink = if !enabled { with_alpha(theme.text_muted, 110) } else if resp.hovered() { theme.text } else { theme.text_muted };
@@ -166,50 +172,129 @@ pub fn link(ui: &mut Ui, theme: &Theme, text: &str, font: FontId) -> Response {
 }
 
 pub fn secondary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
-    styled_button(ui, theme, egui::Button::new(RichText::new(text).color(theme.text)).corner_radius(7).min_size(vec2(84.0, ui.spacing().interact_size.y.max(32.0))), theme.panel, Stroke::new(1.0, theme.node_border))
+    styled_button(ui, theme, egui::Button::new(RichText::new(text).color(theme.text)).corner_radius(RADIUS_MD as u8).min_size(vec2(84.0, ui.spacing().interact_size.y.max(32.0))), theme.panel, Stroke::new(1.0, theme.node_border))
 }
 
-/// A card with a title, a description and a switch on the right.
+/// A row with a title, a description and a switch on the right, separated by a hairline.
 pub fn toggle_row(ui: &mut Ui, theme: &Theme, on: &mut bool, title: &str, description: &str) -> Response {
     let mut resp = None;
-    Frame::new()
-        .fill(theme.panel_header)
-        .stroke(Stroke::new(1.0, theme.line))
-        .corner_radius(9)
-        .inner_margin(Margin::symmetric(14, 11))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let name = ui
-                    .vertical(|ui| {
-                        ui.set_width(ui.available_width() - 48.0);
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        let name = ui.label(RichText::new(title).size(13.0).color(theme.text));
-                        ui.label(RichText::new(description).size(11.5).color(theme.text_muted));
-                        name.id
-                    })
-                    .inner;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    resp = Some(labelled(ui, name, |ui| toggle(ui, on, theme)));
-                });
+    let row = Frame::new().inner_margin(Margin::symmetric(0, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let name = ui
+                .vertical(|ui| {
+                    ui.set_width((ui.available_width() - 48.0).max(80.0));
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let name = ui.label(RichText::new(title).size(13.0).color(theme.text));
+                    ui.label(RichText::new(description).size(11.5).color(theme.text_muted));
+                    name.id
+                })
+                .inner;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                resp = Some(labelled(ui, name, |ui| toggle(ui, on, theme)));
             });
         });
-    ui.add_space(8.0);
+    });
+    ui.painter().hline(row.response.rect.x_range(), row.response.rect.bottom(), Stroke::new(1.0, theme.line));
     resp.unwrap()
 }
 
-/// A rounded tag such as "Saved" or "Not set".
+/// A compact status tag such as "Saved" or "Not set".
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
-    Frame::new().fill(with_alpha(color, 40)).corner_radius(99).inner_margin(Margin::symmetric(8, 2)).show(ui, |ui| {
-        ui.label(RichText::new(text).size(11.0).strong().color(color));
+    Frame::new().fill(with_alpha(color, 26)).stroke(Stroke::new(1.0, with_alpha(color, 70))).corner_radius(RADIUS_SM as u8).inner_margin(Margin::symmetric(6, 2)).show(ui, |ui| {
+        ui.label(RichText::new(text).font(fonts::semibold(ui.ctx(), 11.0)).color(color));
     });
 }
 
 /// A quiet box for read-only text such as a folder path.
 pub fn readout(ui: &mut Ui, theme: &Theme, text: &str) {
-    Frame::new().fill(theme.field).corner_radius(6).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+    Frame::new().fill(theme.field).corner_radius(RADIUS_MD as u8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(theme.text)).truncate());
+    });
+}
+
+/// Splits a shortcut such as `"Ctrl+Shift+P"` or `"Ctrl++"` into key labels.
+pub fn split_shortcut(shortcut: &str) -> Vec<&str> {
+    let mut keys = Vec::new();
+    let mut rest = shortcut.trim();
+    while !rest.is_empty() {
+        if rest == "+" {
+            keys.push("+");
+            break;
+        }
+        match rest.find('+') {
+            Some(0) => {
+                keys.push("+");
+                rest = rest[1..].trim_start_matches('+');
+            }
+            Some(i) => {
+                let part = rest[..i].trim();
+                if !part.is_empty() {
+                    keys.push(part);
+                }
+                rest = &rest[i + 1..];
+                if rest == "+" {
+                    keys.push("+");
+                    break;
+                }
+            }
+            None => {
+                let part = rest.trim();
+                if !part.is_empty() {
+                    keys.push(part);
+                }
+                break;
+            }
+        }
+    }
+    keys
+}
+
+/// Paints a shortcut as monospace keycaps right-aligned to `right_center`.
+/// Returns the total width drawn so callers can clip text before it.
+pub fn paint_keycaps(painter: &egui::Painter, right_center: egui::Pos2, shortcut: &str, theme: &Theme) -> f32 {
+    let keys = split_shortcut(shortcut);
+    if keys.is_empty() {
+        return 0.0;
+    }
+    let font = FontId::monospace(10.5);
+    let h = 20.0;
+    let gap = 4.0;
+    let galleys: Vec<_> = keys.iter().map(|k| painter.layout_no_wrap((*k).to_string(), font.clone(), theme.text_muted)).collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| (g.size().x + 10.0).max(20.0)).collect();
+    let total = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1) as f32);
+    let mut x = right_center.x - total;
+    for (g, w) in galleys.into_iter().zip(widths) {
+        let rect = Rect::from_min_size(pos2(x, right_center.y - h / 2.0), vec2(w, h));
+        painter.rect(rect, RADIUS_SM, theme.panel_header, Stroke::new(1.0, theme.line), egui::StrokeKind::Inside);
+        painter.hline((rect.left() + 2.0)..=(rect.right() - 2.0), rect.bottom() - 1.0, Stroke::new(1.0, mix(theme.line, theme.text, 0.08)));
+        painter.galley(rect.center() - g.size() / 2.0, g, theme.text_muted);
+        x += w + gap;
+    }
+    total
+}
+
+/// Draws a shortcut (or alternatives separated by `" / "`) inline as monospace
+/// keycaps, for shortcuts lists and hints.
+pub fn keycaps(ui: &mut Ui, shortcut: &str, theme: &Theme) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let font = FontId::monospace(11.0);
+        let h = 22.0;
+        for (i, part) in shortcut.split(" / ").enumerate() {
+            if i > 0 {
+                ui.label(RichText::new("/").size(11.0).color(theme.text_muted));
+            }
+            for key in split_shortcut(part) {
+                let galley = ui.painter().layout_no_wrap(key.to_string(), font.clone(), theme.text);
+                let w = (galley.size().x + 12.0).max(22.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                ui.painter().rect(rect, RADIUS_SM, theme.field, Stroke::new(1.0, theme.line), egui::StrokeKind::Inside);
+                ui.painter().hline((rect.left() + 2.0)..=(rect.right() - 2.0), rect.bottom() - 1.0, Stroke::new(1.0, mix(theme.line, theme.text, 0.08)));
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, theme.text);
+            }
+        }
     });
 }
 
@@ -329,10 +414,10 @@ pub fn multi_select<K: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, id_salt: e
     changed
 }
 
-/// A pill-shaped on/off switch in the theme's Action green, one size
-/// everywhere: big enough to hit with a finger.
+/// A pill-shaped on/off switch in the theme's accent colour, one size
+/// everywhere: compact, clear and easy to hit.
 pub fn toggle(ui: &mut Ui, on: &mut bool, theme: &Theme) -> Response {
-    let size = vec2(44.0, 24.0);
+    let size = vec2(40.0, 22.0);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -341,14 +426,21 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, theme: &Theme) -> Response {
     describe_selected(&response, Role::Switch, *on, "");
     let response = named(ui, response);
     let t = ui.ctx().animate_bool_responsive(response.id, *on);
-    let bg = crate::ui::theme::mix(theme.field, theme.action, t);
+    let bg = crate::ui::theme::mix(theme.field, theme.accent, t);
     let painter = ui.painter();
-    painter.rect_filled(rect, rect.height() / 2.0, bg);
-    let r = rect.height() / 2.0 - 2.5;
-    let x = egui::lerp((rect.left() + r + 2.5)..=(rect.right() - r - 2.5), t);
-    let knob = if *on { Color32::from_rgb(4, 33, 13) } else { theme.text_muted };
+    let border = if *on {
+        Stroke::NONE
+    } else if response.hovered() {
+        Stroke::new(1.0, theme.text_muted)
+    } else {
+        Stroke::new(1.0, theme.line)
+    };
+    painter.rect(rect, rect.height() / 2.0, bg, border, egui::StrokeKind::Inside);
+    let r = rect.height() / 2.0 - 3.0;
+    let x = egui::lerp((rect.left() + r + 3.0)..=(rect.right() - r - 3.0), t);
+    let knob = if *on { contrast_ink(theme.accent) } else { theme.text_muted };
     painter.circle_filled(egui::pos2(x, rect.center().y), r, knob);
-    response
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 // ── From pages/settings.rs ───────────────────────────────────────────
@@ -359,9 +451,9 @@ pub fn nav_item(ui: &mut Ui, theme: &Theme, icon: Option<&std::path::Path>, name
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     describe_selected(&resp, Role::Button, selected, name);
     if selected {
-        ui.painter().rect_filled(rect, 6.0, with_alpha(theme.accent, 38));
+        ui.painter().rect_filled(rect, RADIUS_MD, with_alpha(theme.accent, 28));
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 6.0, theme.panel_header);
+        ui.painter().rect_filled(rect, RADIUS_MD, theme.panel_header);
     }
     let tint = if selected { theme.accent } else { theme.text_muted };
     if let Some(path) = icon {
@@ -369,20 +461,21 @@ pub fn nav_item(ui: &mut Ui, theme: &Theme, icon: Option<&std::path::Path>, name
     }
     let mut right = rect.right() - 8.0;
     if let Some((text, color)) = &badge {
-        let galley = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(11.0), theme.panel);
+        let ink = contrast_ink(*color);
+        let galley = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(11.0), ink);
         let size = vec2((galley.size().x + 10.0).max(18.0), 18.0);
         let pill = Rect::from_center_size(pos2(right - size.x / 2.0, rect.center().y), size);
-        ui.painter().rect_filled(pill, 9.0, *color);
-        ui.painter().galley(pill.center() - galley.size() / 2.0, galley, theme.panel);
+        ui.painter().rect_filled(pill, RADIUS_SM, *color);
+        ui.painter().galley(pill.center() - galley.size() / 2.0, galley, ink);
         right = pill.left() - 6.0;
     }
     // A name too long for the list is cut short; the whole name shows on hover.
-    let font = FontId::proportional(13.5);
+    let font = if selected { fonts::semibold(ui.ctx(), 13.0) } else { FontId::proportional(13.0) };
     let color = if selected { theme.text } else { theme.text_muted };
-    let galley = ui.painter().layout(name.to_string(), font, color, f32::INFINITY);
+    let galley = ui.painter().layout(name.to_string(), font.clone(), color, f32::INFINITY);
     let room = right - (rect.left() + 36.0);
     let resp = if galley.size().x > room {
-        let job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(room), ..egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.5), color) };
+        let job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(room), ..egui::text::LayoutJob::simple_singleline(name.to_string(), font, color) };
         let cut = ui.painter().layout_job(job);
         ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - cut.size().y / 2.0), cut, color);
         resp.on_hover_text(name)
@@ -395,14 +488,15 @@ pub fn nav_item(ui: &mut Ui, theme: &Theme, icon: Option<&std::path::Path>, name
 
 /// A group heading.
 pub fn group(ui: &mut Ui, theme: &Theme, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme.text_muted));
-    ui.add_space(6.0);
+    ui.add_space(16.0);
+    ui.label(RichText::new(title).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
+    ui.add_space(4.0);
 }
 
-/// One setting: its name and description on the left, the control on the right.
+/// One setting: its name and description on the left, the control on the right,
+/// separated from the next row by a hairline rule.
 pub fn setting_row(ui: &mut Ui, theme: &Theme, title: &str, description: &str, control: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).corner_radius(8).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+    let row = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 12)).show(ui, |ui| {
         let inner = ui.available_width();
         ui.set_width(inner);
         // The control's width as drawn last time: the text takes the rest. When
@@ -424,7 +518,7 @@ pub fn setting_row(ui: &mut Ui, theme: &Theme, title: &str, description: &str, c
         };
         let drawn = if stacked {
             let name = text(ui);
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(inner);
                 labelled(ui, name, control);
@@ -465,20 +559,21 @@ pub fn setting_row(ui: &mut Ui, theme: &Theme, title: &str, description: &str, c
             ui.ctx().request_repaint();
         }
     });
-    ui.add_space(8.0);
+    ui.painter().hline(row.response.rect.x_range(), row.response.rect.bottom(), Stroke::new(1.0, theme.line));
 }
 
 // ── From bot/settings.rs ─────────────────────────────────────────────
 
-/// A setting's box: its name, description and control stacked.
+/// A stacked setting section: its name, description and control vertically,
+/// aligned with [`setting_row`] and separated by a hairline rule.
 pub fn setting_card(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).corner_radius(8).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+    let row = Frame::new().inner_margin(Margin::symmetric(0, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         // A setting_title in it names the control under it.
         with_name(ui, Name::Later, add);
     });
-    ui.add_space(8.0);
+    ui.painter().hline(row.response.rect.x_range(), row.response.rect.bottom(), Stroke::new(1.0, theme.line));
 }
 
 /// A setting's name and description, above its control. In a
@@ -493,37 +588,36 @@ pub fn setting_title(ui: &mut Ui, theme: &Theme, label: &str, description: &str)
     if !description.is_empty() {
         ui.label(RichText::new(description).size(11.5).color(theme.text_muted));
     }
-    ui.add_space(5.0);
+    ui.add_space(4.0);
 }
 
 /// What's wrong with a value, under it.
 pub fn problem_text(ui: &mut Ui, theme: &Theme, problem: Option<String>) {
     if let Some(p) = problem {
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         ui.label(RichText::new(p).size(11.5).color(theme.error));
     }
 }
 
 /// A box of text in a colour for its `tone`: info, warning or success.
 pub fn note(ui: &mut Ui, icons: &std::collections::HashMap<String, std::path::PathBuf>, theme: &Theme, tone: &str, title: &str, text: &str) {
-    use crate::ui::theme::with_alpha;
     let (color, icon) = match tone {
         "warning" => (theme.warning, "alert"),
         "success" => (theme.action, "check"),
         _ => (theme.accent, "info"),
     };
-    Frame::new().fill(with_alpha(color, 22)).stroke(Stroke::new(1.0, with_alpha(color, 90))).corner_radius(8).inner_margin(Margin::symmetric(14, 11)).show(ui, |ui| {
+    Frame::new().fill(with_alpha(color, 20)).stroke(Stroke::new(1.0, with_alpha(color, 80))).corner_radius(RADIUS_LG as u8).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = 12.0;
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
             if let Some(path) = icons.get(icon) {
                 egui::Image::from_uri(crate::editor::file_uri(path)).tint(color).paint_at(ui, r);
             }
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 if !title.is_empty() {
-                    ui.label(RichText::new(title).size(13.5).strong().color(theme.text));
+                    ui.label(RichText::new(title).font(fonts::semibold(ui.ctx(), 13.5)).color(theme.text));
                 }
                 if !text.is_empty() {
                     ui.label(RichText::new(text).size(12.5).color(theme.text));
@@ -796,8 +890,8 @@ pub fn checkbox_mixed(ui: &mut Ui, theme: &Theme, on: &mut bool, mixed: bool, te
     } else {
         Stroke::new(1.0, theme.line)
     };
-    painter.rect(b, 4.0, fade(fill), stroke, egui::StrokeKind::Inside);
-    let ink = if theme.dark { Color32::from_rgb(0, 24, 28) } else { Color32::WHITE };
+    painter.rect(b, RADIUS_SM, fade(fill), stroke, egui::StrokeKind::Inside);
+    let ink = contrast_ink(theme.accent);
     if mixed && !*on {
         painter.line_segment([b.left_center() + vec2(4.5, 0.0), b.right_center() - vec2(4.5, 0.0)], Stroke::new(2.0, ink));
     } else if *on {
@@ -820,7 +914,7 @@ pub fn radio(ui: &mut Ui, theme: &Theme, selected: bool, text: impl Into<egui::W
     let painter = ui.painter();
     if selected {
         painter.circle_filled(c, side / 2.0, theme.accent);
-        painter.circle_filled(c, 3.5, if theme.dark { Color32::from_rgb(0, 24, 28) } else { Color32::WHITE });
+        painter.circle_filled(c, 3.5, contrast_ink(theme.accent));
     } else {
         painter.circle(c, side / 2.0 - 0.5, theme.field, Stroke::new(1.0, if resp.hovered() { theme.text_muted } else { theme.line }));
     }
@@ -1037,5 +1131,15 @@ mod tests {
             });
         });
         assert!(!frames[4..].contains(&true), "wrapped setting_row must settle: {frames:?}");
+    }
+
+    #[test]
+    fn split_shortcut_handles_modifiers_and_plus() {
+        assert_eq!(split_shortcut("Ctrl+P"), vec!["Ctrl", "P"]);
+        assert_eq!(split_shortcut("Ctrl+Shift+T"), vec!["Ctrl", "Shift", "T"]);
+        assert_eq!(split_shortcut("Ctrl++"), vec!["Ctrl", "+"]);
+        assert_eq!(split_shortcut("Ctrl+-"), vec!["Ctrl", "-"]);
+        assert_eq!(split_shortcut("F5"), vec!["F5"]);
+        assert!(split_shortcut("  ").is_empty());
     }
 }

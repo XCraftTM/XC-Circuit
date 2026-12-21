@@ -161,8 +161,9 @@ impl CircuitApp {
                 let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(9.5), egui::Color32::WHITE);
                 let size = egui::vec2((galley.size().x + 8.0).max(16.0), 15.0);
                 let badge = egui::Rect::from_center_size(resp.rect.center() + egui::vec2(9.0, 9.0), size);
-                ui.painter().rect_filled(badge, 8.0, if tab == Tab::Problems { t.warning } else { t.accent });
-                let ink = if tab == Tab::Problems { egui::Color32::from_rgb(40, 26, 0) } else { egui::Color32::from_rgb(4, 24, 30) };
+                let bg = if tab == Tab::Problems { t.warning } else { t.accent };
+                let ink = crate::ui::theme::contrast_ink(bg);
+                ui.painter().rect_filled(badge, crate::ui::kit::RADIUS_SM, bg);
                 ui.painter().galley_with_override_text_color(badge.center() - galley.size() / 2.0, galley, ink);
             }
             slots.push((key.clone(), resp.rect));
@@ -545,7 +546,7 @@ impl CircuitApp {
             }
             x += 14.0;
         }
-        ui.painter().text(egui::pos2(x, head_rect.center().y), egui::Align2::LEFT_CENTER, heading.to_uppercase(), egui::FontId::proportional(11.0), ink);
+        ui.painter().text(egui::pos2(x, head_rect.center().y), egui::Align2::LEFT_CENTER, &heading, crate::ui::fonts::semibold(ui.ctx(), 12.0), ink);
         if head.clicked() && split {
             self.side_folded = if folded { None } else { Some(lower) };
         }

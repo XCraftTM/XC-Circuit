@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use circuit_plugins::Registry;
 use eframe::egui::{self, Align, Color32, CursorIcon, Layout, RichText, Sense, Stroke, Ui, vec2};
 
+use crate::ui::fonts;
 use crate::ui::kit;
-use crate::ui::theme::{Theme, with_alpha};
+use crate::ui::theme::{Theme, contrast_ink, with_alpha};
 
 /// What was picked on the page.
 pub enum Pick {
@@ -145,37 +146,50 @@ pub fn show(ui: &mut Ui, theme: &Theme, state: &mut StartPage, recent: &[String]
 /// One recent project: click to open; × takes it off the list.
 fn recent_row(ui: &mut Ui, theme: &Theme, i: usize, e: &Entry) -> Option<Pick> {
     let mut pick = None;
-    let h = 52.0;
+    let h = 56.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     crate::ui::kit::describe(&resp, egui::Role::Button, &format!("{}, {}", e.name, e.path));
-    let remove = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(26.0, 26.0));
+    let remove = egui::Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(26.0, 26.0));
     let x = ui.interact(remove, ui.scope_id().with(("recent-forget", i)), Sense::click());
     crate::ui::kit::describe(&x, egui::Role::Button, &format!("{}: {}", t!("Remove from the list"), e.name));
     let x = x.on_hover_text(t!("Remove from the list"));
     let hovered = resp.hovered() || x.hovered();
+    let p = ui.painter();
     if hovered {
-        ui.painter().rect_filled(rect, 8.0, theme.panel_header);
+        p.rect_filled(rect, kit::RADIUS_MD, theme.panel_header);
+    } else {
+        p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, with_alpha(theme.line, 140)));
     }
     let dim = |c: Color32| if e.exists { c } else { with_alpha(c, 110) };
-    let p = ui.painter();
-    let picture = egui::Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), vec2(28.0, 28.0));
-    p.rect_filled(picture, 6.0, dim(if e.exists { tint(&e.name) } else { theme.text_muted }));
-    p.text(picture.center(), egui::Align2::CENTER_CENTER, initials(&e.name), egui::FontId::proportional(11.5), Color32::WHITE);
+    let badge_bg = dim(if e.exists { tint(&e.name) } else { theme.text_muted });
+    let picture = egui::Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(28.0, 28.0));
+    p.rect_filled(picture, kit::RADIUS_MD, badge_bg);
+    p.text(picture.center(), egui::Align2::CENTER_CENTER, initials(&e.name), fonts::semibold(ui.ctx(), 11.5), contrast_ink(badge_bg));
     let x0 = picture.right() + 12.0;
-    p.text(egui::pos2(x0, rect.top() + 9.0), egui::Align2::LEFT_TOP, &e.name, egui::FontId::proportional(14.0), dim(theme.text));
-    let mut sub = if e.exists { e.path.clone() } else { tf!("{path} (moved or deleted)", path = e.path) };
-    if e.exists && !e.kind.is_empty() {
-        sub = format!("{} · {sub}", e.kind);
-    }
+
+    // Quiet monospace Git branch tag on the right (before the × button).
+    let mut right_edge = remove.left() - 8.0;
     if let Some(branch) = e.branch.as_ref().filter(|_| e.exists) {
-        sub = format!("{sub} · {branch}");
+        let galley = p.layout_no_wrap(branch.clone(), egui::FontId::monospace(10.5), theme.text_muted);
+        let w = (galley.size().x + 12.0).min(120.0);
+        let tag = egui::Rect::from_center_size(egui::pos2(right_edge - w / 2.0, rect.center().y), vec2(w, 20.0));
+        p.rect(tag, kit::RADIUS_SM, theme.field, Stroke::new(1.0, theme.line), egui::StrokeKind::Inside);
+        p.with_clip_rect(tag.shrink2(vec2(4.0, 0.0))).galley(tag.center() - galley.size() / 2.0, galley, theme.text_muted);
+        right_edge = tag.left() - 10.0;
     }
-    let clip = rect.with_min_x(x0).with_max_x(remove.left() - 6.0);
-    p.with_clip_rect(clip).text(egui::pos2(x0, rect.bottom() - 10.0), egui::Align2::LEFT_BOTTOM, sub, egui::FontId::proportional(11.5), dim(theme.text_muted));
+
+    let clip = rect.with_min_x(x0).with_max_x(right_edge.max(x0 + 40.0));
+    let cp = p.with_clip_rect(clip);
+    let name_rect = cp.text(egui::pos2(x0, rect.top() + 10.0), egui::Align2::LEFT_TOP, &e.name, fonts::semibold(ui.ctx(), 13.5), dim(theme.text));
+    if e.exists && !e.kind.is_empty() {
+        cp.text(egui::pos2(name_rect.right() + 8.0, name_rect.center().y), egui::Align2::LEFT_CENTER, &e.kind, egui::FontId::proportional(11.5), dim(theme.text_muted));
+    }
+    let sub = if e.exists { e.path.clone() } else { tf!("{path} (moved or deleted)", path = e.path) };
+    cp.text(egui::pos2(x0, rect.bottom() - 10.0), egui::Align2::LEFT_BOTTOM, sub, egui::FontId::proportional(11.5), dim(theme.text_muted));
     if hovered || !e.exists {
         let c = if x.hovered() { theme.error } else { theme.text_muted };
         if x.hovered() {
-            p.rect(remove, 6.0, with_alpha(theme.error, 30), Stroke::NONE, egui::StrokeKind::Inside);
+            p.rect(remove, kit::RADIUS_SM, with_alpha(theme.error, 30), Stroke::NONE, egui::StrokeKind::Inside);
         }
         p.text(remove.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(16.0), c);
     }

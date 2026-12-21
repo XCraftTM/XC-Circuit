@@ -3,11 +3,12 @@
 
 use eframe::egui::{self, Align, Align2, Color32, CursorIcon, FontId, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
+use crate::ui::fonts;
 use crate::ui::kit;
 use crate::editor::{Editor, Level};
 use crate::i18n::n;
 use crate::editor::prefs::{ACCENTS, UI_SCALES};
-use crate::ui::theme::{Theme, mix, with_alpha};
+use crate::ui::theme::{Theme, contrast_ink, mix, with_alpha};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -107,8 +108,8 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor, view: &mut SettingsView, asks: &mut Vec<
         let nav = Rect::from_min_size(full.min, vec2(NAV_W, full.height()));
         ui.painter().rect_filled(nav, 0.0, theme.frame);
         ui.painter().vline(nav.right(), nav.y_range(), Stroke::new(1.0, theme.line));
-        let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(vec2(8.0, 14.0))).layout(Layout::top_down(Align::Min)));
-        nav_ui.label(RichText::new(t!("SETTINGS")).size(11.0).strong().color(theme.text_muted));
+        let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(vec2(8.0, 12.0))).layout(Layout::top_down(Align::Min)));
+        nav_ui.label(RichText::new(t!("Settings")).font(fonts::semibold(nav_ui.ctx(), 12.0)).color(theme.text_muted));
         nav_ui.add_space(8.0);
         for (section, name, icon) in Section::ALL {
             if kit::nav_item(&mut nav_ui, &theme, ed.reg.icons.get(icon).map(|p| p.as_path()), crate::i18n::t(name), view.section == section, None).clicked() {
@@ -120,15 +121,15 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor, view: &mut SettingsView, asks: &mut Vec<
     };
 
     // The section's settings.
-    let side = if narrow { 16 } else { 32 };
+    let side = if narrow { 16 } else { 24 };
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
     ScrollArea::vertical().id_salt(("settings", view.section as u8)).auto_shrink([false, false]).show(&mut content_ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin { left: side, right: side, top: 24, bottom: 32 }).show(ui, |ui| {
             // At most this wide, and never wider than the page (set_max_width sets the width).
             ui.set_max_width(ui.available_width().min(CONTENT_MAX));
             let title = Section::ALL.iter().find(|(s, ..)| *s == view.section).map(|(_, n, _)| crate::i18n::t(n)).unwrap_or("");
-            ui.label(RichText::new(title).size(22.0).strong().color(theme.text));
-            ui.add_space(14.0);
+            ui.label(RichText::new(title).font(fonts::semibold(ui.ctx(), 20.0)).color(theme.text));
+            ui.add_space(4.0);
             match view.section {
                 Section::Appearance => appearance(ui, ed, &theme, view),
                 Section::Editor => editor(ui, ed, &theme, view, asks),
@@ -180,11 +181,10 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVi
     if view.new_translation.is_some() {
         new_translation(ui.ctx(), ed, theme, view);
     }
-    ui.add_space(14.0);
     kit::group(ui, theme, t!("Theme"));
     theme_cards(ui, ed, theme);
     let current = ed.theme.id.clone();
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 
     kit::setting_row(ui, theme, t!("Accent color"), t!("Used for selections, highlights and the open tab. Changes show right away."), |ui| {
         if ed.prefs.accent.is_some() && crate::ui::kit::button(ui, theme, t!("Reset")).on_hover_text(t!("Use the theme's own accent")).clicked() {
@@ -200,8 +200,9 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVi
             ed.theme.apply(&ctx);
         }
     });
-    accent_swatches(ui, ed, theme, 16.0);
-    ui.add_space(14.0);
+    ui.add_space(8.0);
+    accent_swatches(ui, ed, theme, 0.0);
+    ui.add_space(4.0);
 
     kit::group(ui, theme, t!("Interface"));
     kit::setting_row(ui, theme, t!("Touch mode"), t!("Bigger buttons and more room between them, for touch screens and pens."), |ui| {
@@ -211,11 +212,11 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVi
         }
     });
     kit::setting_row(ui, theme, t!("Interface size"), t!("Makes all text and controls bigger or smaller."), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         for s in UI_SCALES.iter().rev() {
             let selected = (ed.prefs.ui_scale - s).abs() < 0.01;
-            let text = RichText::new(format!("{:.0}%", s * 100.0)).size(12.0).color(if selected { Color32::from_rgb(0, 24, 28) } else { theme.text });
-            let b = egui::Button::new(text).min_size(vec2(52.0, crate::ui::kit::input_height(ui)));
+            let text = RichText::new(format!("{:.0}%", s * 100.0)).size(12.0).color(if selected { contrast_ink(theme.accent) } else { theme.text });
+            let b = egui::Button::new(text).corner_radius(kit::RADIUS_MD as u8).min_size(vec2(52.0, crate::ui::kit::input_height(ui)));
             if crate::ui::kit::styled_button(ui, theme, b, if selected { theme.accent } else { theme.field }, Stroke::NONE).clicked() && !selected {
                 ed.prefs.ui_scale = *s;
                 ctx.set_zoom_factor(*s);
@@ -269,7 +270,7 @@ pub fn theme_card(ui: &mut Ui, t: &Theme, page: &Theme, selected: bool, accent_o
     p.add(egui::epaint::CubicBezierShape::from_points_stroke([a, a + vec2(10.0, 0.0), b - vec2(10.0, 0.0), b], false, Color32::TRANSPARENT, Stroke::new(2.0, t.action)));
     let border = if selected { Stroke::new(2.0, page.accent) } else if resp.hovered() { Stroke::new(1.0, page.text_muted) } else { Stroke::new(1.0, page.line) };
     p.rect_stroke(preview, 8.0, border, StrokeKind::Outside);
-    p.text(pos2(rect.left() + 2.0, preview.bottom() + 12.0), Align2::LEFT_CENTER, &t.name, FontId::proportional(13.0), page.text);
+    p.text(pos2(rect.left() + 2.0, preview.bottom() + 12.0), Align2::LEFT_CENTER, &t.name, fonts::semibold(ui.ctx(), 13.0), page.text);
     p.text(pos2(rect.right() - 2.0, preview.bottom() + 12.0), Align2::RIGHT_CENTER, if t.dark { t!("Dark") } else { t!("Light") }, FontId::proportional(11.0), page.text_muted);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -514,7 +515,7 @@ fn bot(ui: &mut Ui, ed: &mut Editor, theme: &Theme, asks: &mut Vec<Ask>) {
         }
     });
     if let Some(p) = &ed.project {
-        kit::group(ui, theme, &format!("This project · {}", p.meta.name));
+        kit::group(ui, theme, &tf!("Project: {name}", name = p.meta.name));
         kit::setting_row(ui, theme, t!("Bot settings"), t!("Token and the other settings of this project's bot."), |ui| {
             if crate::ui::kit::button(ui, theme, t!("Open…")).clicked() {
                 asks.push(Ask::BotSettings);
@@ -599,13 +600,14 @@ const SHORTCUTS: [(&str, &str); 7] = [
 /// A shortcut's box, its label centred on the letters themselves (a plain
 /// button centres the text's line, which sits high in the monospace font).
 fn key_chip(ui: &mut Ui, text: &str, fill: Color32, stroke: Stroke, ink: Color32) -> egui::Response {
-    let font = FontId::monospace(12.0);
+    let font = FontId::monospace(11.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), ink);
-    let size = vec2((galley.size().x + 22.0).max(64.0), 24.0);
+    let size = vec2((galley.size().x + 20.0).max(56.0), 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     kit::describe(&resp, egui::Role::Button, text);
     let fill = if resp.hovered() { mix(fill, theme_hover(ui), 0.12) } else { fill };
-    ui.painter().rect(rect, 5.0, fill, stroke, StrokeKind::Inside);
+    ui.painter().rect(rect, kit::RADIUS_SM, fill, stroke, StrokeKind::Inside);
+    ui.painter().hline((rect.left() + 2.0)..=(rect.right() - 2.0), rect.bottom() - 1.0, Stroke::new(1.0, mix(stroke.color, ink, 0.12)));
     // Capitals' height decides the middle, so "Ctrl+," and "F5" sit alike.
     let caps = ui.painter().layout_no_wrap("H".into(), font, ink).mesh_bounds;
     let at = pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - caps.center().y);
@@ -695,7 +697,7 @@ fn shortcuts(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVie
         let mut start: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let mut reset = false;
-        egui::Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+        let row = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             // A row as tall as the key boxes, with the name centred on them.
             let row_w = ui.available_width();
@@ -745,7 +747,7 @@ fn shortcuts(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVie
                 ui.label(RichText::new(note).size(11.5).color(theme.warning));
             }
         });
-        ui.add_space(6.0);
+        ui.painter().hline(row.response.rect.x_range(), row.response.rect.bottom(), Stroke::new(1.0, theme.line));
         if let Some(slot) = start {
             view.recording = Some((action, slot));
             view.shortcut_note = None;
@@ -762,13 +764,11 @@ fn shortcuts(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVie
     }
 
     kit::group(ui, theme, t!("Mouse and fixed keys"));
-    egui::Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).corner_radius(8).inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        egui::Grid::new("shortcuts").num_columns(2).spacing(vec2(24.0, 10.0)).show(ui, |ui| {
+        egui::Grid::new("shortcuts").num_columns(2).spacing(vec2(24.0, 12.0)).show(ui, |ui| {
             for (keys, what) in SHORTCUTS {
-                egui::Frame::new().fill(theme.field).corner_radius(5).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                    ui.label(RichText::new(crate::i18n::t(keys)).monospace().size(12.0).color(theme.text));
-                });
+                kit::keycaps(ui, crate::i18n::t(keys), theme);
                 ui.label(RichText::new(crate::i18n::t(what)).size(13.0).color(theme.text));
                 ui.end_row();
             }
@@ -777,16 +777,17 @@ fn shortcuts(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVie
 }
 
 fn about(ui: &mut Ui, ed: &Editor, theme: &Theme) {
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add(egui::Image::new(egui::include_image!("../../assets/icon.svg")).fit_to_exact_size(vec2(56.0, 56.0)));
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         ui.vertical(|ui| {
-            ui.label(RichText::new(t!("XC™ Circuit")).size(20.0).strong().color(theme.text));
+            ui.label(RichText::new(t!("XC™ Circuit")).font(fonts::semibold(ui.ctx(), 20.0)).color(theme.text));
             ui.label(RichText::new(tf!("Version {version}", version = env!("CARGO_PKG_VERSION"))).color(theme.text_muted));
             ui.label(RichText::new(t!("Build bots by connecting blocks.")).color(theme.text));
         });
     });
-    ui.add_space(14.0);
+    ui.add_space(12.0);
     kit::group(ui, theme, t!("Where things are kept"));
     let data = crate::bot::app_data_dir();
     for (title, path) in [(t!("App data"), data.clone()), (t!("npm packages"), data.join("packages")), (t!("Plugins you install"), data.join("plugins"))] {

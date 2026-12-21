@@ -5,6 +5,7 @@ use circuit_core::PinMode;
 use eframe::egui::{self, Color32, Frame, Margin, RichText, ScrollArea, Ui};
 use serde_json::Value;
 
+use crate::ui::fonts;
 use crate::ui::kit;
 use crate::editor::{Editor, Level, node_shape};
 use crate::ui::theme::with_alpha;
@@ -70,8 +71,21 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
                     ui.add(egui::Image::from_uri(crate::editor::file_uri(&path)).tint(theme.text).fit_to_exact_size(egui::vec2(20.0, 20.0)));
                 }
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&def.name).strong().size(15.0));
-                    ui.label(RichText::new(tf!("by {author} · v{version} · #{id}", author = def.author, version = def.version, id = node_id)).size(11.0).color(theme.text_muted));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&def.name).font(fonts::semibold(ui.ctx(), 14.5)).color(theme.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            Frame::new()
+                                .fill(theme.field)
+                                .stroke(egui::Stroke::new(1.0, theme.line))
+                                .corner_radius(kit::RADIUS_SM as u8)
+                                .inner_margin(Margin::symmetric(6, 1))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(format!("#{node_id}")).monospace().size(10.5).color(theme.text_muted));
+                                });
+                        });
+                    });
+                    ui.label(RichText::new(tf!("by {author} (v{version})", author = def.author, version = def.version)).size(11.0).color(theme.text_muted));
                 });
             });
             ui.add_space(4.0);
@@ -115,9 +129,9 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
                     });
                     if let Some(src) = &source {
                         let from = ws.nodes.get(&src.node).and_then(|n| reg.block(&n.block)).map(|d| d.name.clone()).unwrap_or_default();
-                        Frame::new().fill(theme.field).corner_radius(6).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
+                        Frame::new().fill(theme.field).corner_radius(kit::RADIUS_MD as u8).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(tf!("Connected · {block} ({pin})", block = from, pin = src.pin));
+                            ui.label(tf!("Connected to {block} ({pin})", block = from, pin = src.pin));
                         });
                     } else if pinned && f.label.as_deref().is_some_and(|l| l.starts_with("${")) {
                         // A text's {name} input: connecting it is up to you.
@@ -178,7 +192,7 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
         if !shape.outputs.is_empty() {
             ui.separator();
             padded(ui, |ui| {
-                ui.label(RichText::new(t!("OUTPUTS")).size(11.0).strong().color(theme.text_muted));
+                ui.label(RichText::new(t!("Outputs")).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
                 for (k, o) in &shape.outputs {
                     ui.horizontal(|ui| {
                         let color = theme.pin_color(&o.ty, reg);
@@ -583,10 +597,16 @@ pub fn problems(ui: &mut Ui, ed: &mut Editor, items: &[ProblemItem]) {
             if items.is_empty() {
                 ui.label(RichText::new(t!("No problems")).color(theme.text_muted));
             }
+            let alert = ed.reg.icons.get("alert").cloned();
             for (source, message, target) in items {
                 // Wrapping: a long message (or a narrow panel) goes on to more lines.
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("⚠").color(theme.warning));
+                    if let Some(path) = &alert {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
+                        egui::Image::from_uri(crate::editor::file_uri(path)).tint(theme.warning).paint_at(ui, egui::Rect::from_center_size(r.center(), egui::vec2(14.0, 14.0)));
+                    } else {
+                        ui.label(RichText::new("!").font(fonts::semibold(ui.ctx(), 12.0)).color(theme.warning));
+                    }
                     let resp = ui.add(egui::Label::new(RichText::new(message.as_str())).sense(egui::Sense::click()));
                     ui.label(RichText::new(source.as_str()).size(11.0).color(with_alpha(theme.text_muted, 200)));
                     if let Some(t) = target

@@ -157,7 +157,7 @@ impl CircuitApp {
                 }
             }).response);
             tops.push(ui.menu_button(t!("View"), |ui| {
-                ui.label(RichText::new(t!("SIDE BAR")).size(10.5).color(theme.text_muted));
+                ui.label(RichText::new(t!("Side bar")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
                 for view in SideView::ALL {
                     let tab = Tab::Side(view);
                     let mut open = self.panel_present(&tab);
@@ -166,7 +166,7 @@ impl CircuitApp {
                     }
                 }
                 ui.separator();
-                ui.label(RichText::new(t!("PANELS")).size(10.5).color(theme.text_muted));
+                ui.label(RichText::new(t!("Panels")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
                 for (tab, name) in Tab::PANELS {
                     let name = crate::i18n::t(name);
                     let mut open = self.panel_present(&tab);
@@ -175,7 +175,7 @@ impl CircuitApp {
                     }
                 }
                 ui.separator();
-                ui.label(RichText::new(t!("LAYOUT")).size(10.5).color(theme.text_muted));
+                ui.label(RichText::new(t!("Layout")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
                 for part in WindowPart::ALL {
                     let mut on = self.part_shown(part);
                     if kit::checkbox(ui, &theme, &mut on, part.name()).clicked() {
@@ -183,7 +183,7 @@ impl CircuitApp {
                     }
                 }
                 ui.separator();
-                ui.label(RichText::new(t!("THEME")).size(10.5).color(theme.text_muted));
+                ui.label(RichText::new(t!("Theme")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
                 let themes: Vec<(String, String)> = self.ed.reg.themes.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
                 for (id, name) in themes {
                     if kit::radio(ui, &theme, self.ed.theme.id == id, name).clicked() {
@@ -264,7 +264,7 @@ impl CircuitApp {
                         continue;
                     }
                     any = true;
-                    ui.label(RichText::new(p.name.to_uppercase()).size(10.5).color(theme.text_muted));
+                    ui.label(RichText::new(p.name.as_str()).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
                     let (id, commands, panels) = (p.id.clone(), p.commands().to_vec(), p.panels().to_vec());
                     for c in commands {
                         let mut b = kit::menu_item(ui, &c.title, None, true);
@@ -382,7 +382,7 @@ impl CircuitApp {
             BotState::Starting => t!("Starting…"),
             BotState::Running => t!("Restart"),
         };
-        let run = egui::Button::new(RichText::new(label).strong().color(egui::Color32::from_rgb(4, 33, 13)));
+        let run = egui::Button::new(RichText::new(label).font(crate::ui::fonts::semibold(ui.ctx(), 12.5)).color(crate::ui::theme::contrast_ink(theme.action))).corner_radius(kit::RADIUS_MD as u8);
         let run = ui.add_enabled_ui(self.ed.project.is_some(), |ui| crate::ui::kit::styled_button(ui, &theme, run, theme.action, egui::Stroke::NONE)).inner;
         self.ed.ui_rects.insert("run".into(), run.rect);
         let run_tip = if remote { t!("Upload what changed and start the bot on its remote (F5)") } else { t!("Run the bot (F5)") };

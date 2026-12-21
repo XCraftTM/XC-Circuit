@@ -1115,6 +1115,28 @@ fn status_item(ui: &mut egui::Ui, theme: &crate::ui::theme::Theme, dot: Option<e
     resp
 }
 
+/// A status bar entry with an SVG icon before its text.
+fn status_icon_item(ui: &mut egui::Ui, theme: &crate::ui::theme::Theme, icon: Option<&Path>, tint: egui::Color32, text: &str) -> egui::Response {
+    let font = egui::FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, theme.status_text);
+    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+    let size = egui::vec2(galley.size().x + icon_w + 16.0, ui.available_height());
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    crate::ui::kit::describe(&resp, egui::Role::Button, text);
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 2.0)), 4.0, crate::ui::theme::mix(theme.status_bar, theme.status_text, 0.14));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut x = rect.left() + 8.0;
+    if let Some(path) = icon {
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(x + 6.5, rect.center().y), egui::vec2(13.0, 13.0));
+        egui::Image::from_uri(crate::editor::file_uri(path)).tint(tint).paint_at(ui, icon_rect);
+        x += icon_w;
+    }
+    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, theme.status_text);
+    resp
+}
+
 /// The texts typed into a block, for the search: (field label, text). Texts
 /// inside embeds, layouts and lists count; picked choices don't.
 pub(crate) fn block_texts(def: Option<&circuit_core::block::BlockDef>, values: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, String)> {

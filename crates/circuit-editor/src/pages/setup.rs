@@ -10,10 +10,11 @@ use circuit_runner::node::MIN_NODE_MAJOR;
 use circuit_runner::node_setup::{self, NodeInstall};
 use eframe::egui::{self, Align, Align2, Color32, CursorIcon, FontId, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::ui::fonts;
 use crate::ui::kit;
 use crate::editor::{Editor, file_uri};
 use crate::i18n::n;
-use crate::ui::theme::{Theme, mix, with_alpha};
+use crate::ui::theme::{Theme, contrast_ink, mix, with_alpha};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -249,11 +250,11 @@ fn steps_bar(ui: &mut Ui, theme: &Theme, current: Step) {
             let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
             let fill = if active || done { theme.accent } else { theme.field };
             ui.painter().circle_filled(r.center(), 11.0, fill);
-            let ink = if active || done { Color32::from_rgb(0, 24, 28) } else { theme.text_muted };
+            let ink = if active || done { contrast_ink(theme.accent) } else { theme.text_muted };
             if done {
                 check_mark(ui, r.center(), 9.0, ink);
             } else {
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(12.0), ink);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), fonts::semibold(ui.ctx(), 11.5), ink);
             }
             ui.label(RichText::new(crate::i18n::t(name)).size(13.0).color(if active { theme.text } else { theme.text_muted }));
             if i + 1 < Step::ALL.len() {
@@ -269,10 +270,10 @@ fn check_mark(ui: &Ui, center: egui::Pos2, size: f32, color: Color32) {
 }
 
 fn title(ui: &mut Ui, theme: &Theme, text: &str, sub: &str) {
-    ui.label(RichText::new(text).size(26.0).strong().color(theme.text));
+    ui.label(RichText::new(text).font(fonts::semibold(ui.ctx(), 24.0)).color(theme.text));
     ui.add_space(4.0);
-    ui.label(RichText::new(sub).size(14.0).color(theme.text_muted));
-    ui.add_space(18.0);
+    ui.label(RichText::new(sub).size(13.5).color(theme.text_muted));
+    ui.add_space(16.0);
 }
 
 fn icon(ui: &Ui, ed: &Editor, name: &str, center: egui::Pos2, size: f32, tint: Color32) {
@@ -282,46 +283,49 @@ fn icon(ui: &Ui, ed: &Editor, name: &str, center: egui::Pos2, size: f32, tint: C
 }
 
 fn card(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(theme.panel).stroke(Stroke::new(1.0, theme.line)).corner_radius(10).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+    egui::Frame::new().fill(theme.panel).stroke(Stroke::new(1.0, theme.line)).corner_radius(kit::RADIUS_LG as u8).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 }
 
 fn welcome(ui: &mut Ui, ed: &mut Editor, theme: &Theme) {
-    ui.add_space(20.0);
+    ui.add_space(16.0);
     ui.vertical_centered(|ui| {
-        ui.add(egui::Image::new(egui::include_image!("../../assets/icon.svg")).fit_to_exact_size(vec2(96.0, 96.0)));
-        ui.add_space(14.0);
-        ui.label(RichText::new(t!("Welcome to XC™ Circuit")).size(30.0).strong().color(theme.text));
-        ui.add_space(6.0);
-        ui.label(RichText::new(t!("Build Discord bots by connecting blocks.")).size(15.0).color(theme.text_muted));
+        ui.add(egui::Image::new(egui::include_image!("../../assets/icon.svg")).fit_to_exact_size(vec2(72.0, 72.0)));
+        ui.add_space(12.0);
+        ui.label(RichText::new(t!("Welcome to XC™ Circuit")).font(fonts::semibold(ui.ctx(), 24.0)).color(theme.text));
+        ui.add_space(4.0);
+        ui.label(RichText::new(t!("Build Discord and Fluxer bots by connecting blocks")).size(14.0).color(theme.text_muted));
     });
-    ui.add_space(22.0);
-    let label = ui.label(RichText::new(t!("LANGUAGE")).size(11.0).strong().color(theme.text_muted));
-    ui.add_space(6.0);
+    ui.add_space(20.0);
+    let label = ui.label(RichText::new(t!("Language")).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
+    ui.add_space(4.0);
     kit::labelled(ui, label.id, |ui| crate::pages::settings::language_select(ui, ed));
-    ui.add_space(18.0);
+    ui.add_space(16.0);
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, theme.line));
     for (ic, head, text) in [
         ("workspace", t!("Connect blocks"), t!("Every block does one thing. Wire them together on a canvas, no code needed.")),
         ("bolt", t!("Run it with one click"), t!("Start your bot from the editor and watch blocks light up as they run.")),
         ("package", t!("Take it anywhere"), t!("Export a folder that runs with node index.js on any server.")),
     ] {
-        card(ui, theme, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                ui.painter().rect_filled(r, 10.0, with_alpha(theme.accent, 36));
-                icon(ui, ed, ic, r.center(), 22.0, theme.accent);
-                ui.add_space(8.0);
+        let row = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (r, _) = ui.allocate_exact_size(vec2(20.0, 22.0), Sense::hover());
+                icon(ui, ed, ic, r.center(), 18.0, theme.text_muted);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(head).size(15.0).strong().color(theme.text));
-                    ui.label(RichText::new(text).size(13.0).color(theme.text_muted));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(head).font(fonts::semibold(ui.ctx(), 14.0)).color(theme.text));
+                    ui.label(RichText::new(text).size(12.5).color(theme.text_muted));
                 });
             });
         });
+        ui.painter().hline(row.response.rect.x_range(), row.response.rect.bottom(), Stroke::new(1.0, theme.line));
     }
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     ui.label(RichText::new(t!("Setup takes a minute: Node.js, a look you like, and an optional tour.")).size(12.5).color(theme.text_muted));
 }
 
@@ -370,7 +374,7 @@ fn node_step(ui: &mut Ui, ed: &mut Editor, theme: &Theme, setup: &mut Setup) {
 
     // Found on this computer.
     ui.horizontal(|ui| {
-        ui.label(RichText::new(t!("ON THIS COMPUTER")).size(11.0).strong().color(theme.text_muted));
+        ui.label(RichText::new(t!("On this computer")).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add_enabled_ui(setup.job.is_none(), |ui| kit::button(ui, theme, t!("Browse…"))).inner.clicked()
                 && let Some(path) = {
@@ -426,8 +430,8 @@ fn node_step(ui: &mut Ui, ed: &mut Editor, theme: &Theme, setup: &mut Setup) {
     }
 
     // Installing.
-    ui.add_space(14.0);
-    ui.label(RichText::new(t!("INSTALL NODE.JS")).size(11.0).strong().color(theme.text_muted));
+    ui.add_space(16.0);
+    ui.label(RichText::new(t!("Install Node.js")).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
     ui.add_space(6.0);
     let busy = setup.job.is_some();
     let mut start: Option<Installer> = None;
@@ -511,7 +515,7 @@ fn install_row(ui: &mut Ui, theme: &Theme, n: &NodeInstall, selected: bool) -> b
     kit::describe_selected(&resp, egui::Role::RadioButton, selected, &format!("Node.js {version}, {}", n.path.display()));
     p.text(pos2(rect.left() + 38.0, rect.center().y - 8.0), Align2::LEFT_CENTER, &version, FontId::proportional(14.0), text);
     p.text(pos2(rect.left() + 38.0, rect.center().y + 9.0), Align2::LEFT_CENTER, n.path.display().to_string(), FontId::monospace(11.0), theme.text_muted);
-    let note = if usable { n.source.clone() } else if n.version.is_some() { format!("{} · too old", n.source) } else { format!("{} · doesn't start", n.source) };
+    let note = if usable { n.source.clone() } else if n.version.is_some() { format!("{} (too old)", n.source) } else { format!("{} (doesn't start)", n.source) };
     p.text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, note, FontId::proportional(12.0), if usable { theme.text_muted } else { theme.warning });
     let resp = if usable { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp.on_hover_text(format!("Bots need Node.js {MIN_NODE_MAJOR} or newer")) };
     resp.clicked()
@@ -522,7 +526,7 @@ fn install_option(ui: &mut Ui, theme: &Theme, head: &str, text: &str, busy: bool
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - 120.0).max(200.0));
-            ui.label(RichText::new(head).size(14.5).strong().color(theme.text));
+            ui.label(RichText::new(head).font(fonts::semibold(ui.ctx(), 14.0)).color(theme.text));
             ui.label(RichText::new(text).size(12.5).color(theme.text_muted));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -535,11 +539,11 @@ fn install_option(ui: &mut Ui, theme: &Theme, head: &str, text: &str, busy: bool
 fn look(ui: &mut Ui, ed: &mut Editor, theme: &Theme) {
     title(ui, theme, t!("Make it yours"), t!("Pick a theme and an accent color. You can change both any time in Settings."));
     crate::pages::settings::theme_cards(ui, ed, theme);
-    ui.add_space(18.0);
-    ui.label(RichText::new(t!("ACCENT COLOR")).size(11.0).strong().color(theme.text_muted));
+    ui.add_space(16.0);
+    ui.label(RichText::new(t!("Accent color")).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
     ui.add_space(8.0);
     crate::pages::settings::accent_swatches(ui, ed, theme, 0.0);
-    ui.add_space(22.0);
+    ui.add_space(20.0);
     ui.horizontal(|ui| {
         let mut touch = ed.prefs.touch;
         if crate::ui::kit::toggle(ui, &mut touch, theme).accessible_name(t!("Touch mode")).changed() {
@@ -562,17 +566,15 @@ fn tour_choice(ui: &mut Ui, ed: &Editor, theme: &Theme) -> Option<bool> {
     ui.columns(2, |cols| {
         for (i, (ic, head, text, tour)) in [("bolt", t!("Take the tour"), t!("Add a block, wire it up and run a bot, with each part of the app pointed out."), true), ("workspace", t!("Start building"), t!("Jump straight in. The tour is in the Help menu whenever you want it."), false)].into_iter().enumerate() {
             let ui = &mut cols[i];
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::click());
             let primary = tour;
             kit::describe(&resp, egui::Role::Button, head);
             let fill = if resp.hovered() { theme.panel_header } else { theme.panel };
-            ui.painter().rect(rect, 12.0, fill, Stroke::new(if primary { 1.5 } else { 1.0 }, if primary { theme.accent } else { theme.line }), egui::StrokeKind::Inside);
-            let ic_rect = Rect::from_min_size(rect.min + vec2(20.0, 20.0), vec2(44.0, 44.0));
-            ui.painter().rect_filled(ic_rect, 12.0, with_alpha(theme.accent, 36));
-            icon(ui, ed, ic, ic_rect.center(), 24.0, theme.accent);
-            ui.painter().text(rect.min + vec2(20.0, 90.0), Align2::LEFT_CENTER, head, FontId::proportional(17.0), theme.text);
+            ui.painter().rect(rect, kit::RADIUS_LG, fill, Stroke::new(if primary { 1.5 } else { 1.0 }, if primary { theme.accent } else { theme.line }), egui::StrokeKind::Inside);
+            icon(ui, ed, ic, rect.min + vec2(32.0, 32.0), 22.0, if primary { theme.accent } else { theme.text_muted });
+            ui.painter().text(rect.min + vec2(20.0, 68.0), Align2::LEFT_CENTER, head, fonts::semibold(ui.ctx(), 16.0), theme.text);
             let galley = ui.painter().layout(text.to_string(), FontId::proportional(12.5), theme.text_muted, rect.width() - 40.0);
-            ui.painter().galley(rect.min + vec2(20.0, 106.0), galley, theme.text_muted);
+            ui.painter().galley(rect.min + vec2(20.0, 84.0), galley, theme.text_muted);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 choice = Some(tour);
             }

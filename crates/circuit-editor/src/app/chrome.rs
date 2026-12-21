@@ -162,12 +162,15 @@ impl CircuitApp {
         }
         // Problems: how many, or that there are none.
         if has_project {
-            let label = match self.problem_count {
-                0 => t!("No problems").to_string(),
-                1 => t!("⚠ 1 problem").to_string(),
-                count => tf!("⚠ {count} problems", count = count),
+            let resp = match self.problem_count {
+                0 => status_item(&mut left, &t, None, t!("No problems")),
+                1 => status_icon_item(&mut left, &t, self.ed.reg.icons.get("alert").map(|p| p.as_path()), t.warning, t!("1 problem")),
+                count => {
+                    let label = tf!("{count} problems", count = count);
+                    status_icon_item(&mut left, &t, self.ed.reg.icons.get("alert").map(|p| p.as_path()), t.warning, &label)
+                }
             };
-            if status_item(&mut left, &t, None, &label).on_hover_text(t!("Show the Problems panel")).clicked() {
+            if resp.on_hover_text(t!("Show the Problems panel")).clicked() {
                 self.show_panel(Tab::Problems);
             }
         }
@@ -343,7 +346,7 @@ impl CircuitApp {
         p.hline(egui::Rangef::new(frame.left() + 5.5, frame.right()), frame.center().y, ink);
         let resp = resp.on_hover_text(t!("Customize Layout"));
         egui::Popup::menu(&resp).width(250.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.label(RichText::new(t!("VISIBILITY")).size(10.5).color(theme.text_muted));
+            ui.label(RichText::new(t!("Visibility")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
             crate::ui::kit::checkbox(ui, theme, &mut self.ed.prefs.activity_bar, t!("Activity bar"));
             for part in WindowPart::ALL {
                 let mut on = self.part_shown(part);
@@ -356,7 +359,7 @@ impl CircuitApp {
                 self.ed.prefs.status_bar_hidden = !status;
             }
             ui.separator();
-            ui.label(RichText::new(t!("SIDE BAR POSITION")).size(10.5).color(theme.text_muted));
+            ui.label(RichText::new(t!("Side bar position")).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
             if crate::ui::kit::radio(ui, theme, !self.ed.prefs.side_right, t!("Left")).clicked() {
                 self.ed.prefs.side_right = false;
             }

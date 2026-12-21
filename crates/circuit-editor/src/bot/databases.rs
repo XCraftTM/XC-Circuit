@@ -524,7 +524,7 @@ fn secret_ui(ui: &mut Ui, ed: &Editor, theme: &Theme, s: &mut Secret, width: f32
     ui.push_id(id, |ui| {
         crate::ui::kit::line(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let hint = if s.saved && !s.remove { t!("•••••••• saved · type to replace") } else { "" };
+            let hint = if s.saved && !s.remove { t!("Saved — type to replace") } else { "" };
             ui.allocate_ui(vec2((width - 80.0).max(80.0), 34.0), |ui| kit::text_input(ui, &mut s.value, hint, !s.reveal));
             let (eye, tip) = if s.reveal { (icon("eye-off"), t!("Hide")) } else { (icon("eye"), t!("Show what you typed")) };
             if kit::icon_button(ui, theme, eye, if s.reveal { t!("Hide") } else { "Show" }, tip).clicked() {

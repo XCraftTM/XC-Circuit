@@ -627,9 +627,9 @@ fn category_header(ui: &mut egui::Ui, theme: &Theme, name: &str, count: usize, c
         vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)]
     };
     ui.painter().add(egui::Shape::convex_polygon(arrow, color, Stroke::NONE));
-    let font = egui::FontId::proportional(10.5);
-    let label = ui.painter().text(rect.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, name.to_uppercase(), font.clone(), color);
-    ui.painter().text(egui::pos2(label.right() + 6.0, rect.center().y), Align2::LEFT_CENTER, count.to_string(), font, with_alpha(theme.text_muted, 140));
+    let font = crate::ui::fonts::semibold(ui.ctx(), 11.5);
+    let label = ui.painter().text(rect.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, name, font, color);
+    ui.painter().text(egui::pos2(label.right() + 6.0, rect.center().y), Align2::LEFT_CENTER, count.to_string(), egui::FontId::proportional(10.5), with_alpha(theme.text_muted, 150));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -637,9 +637,9 @@ fn category_header(ui: &mut egui::Ui, theme: &Theme, name: &str, count: usize, c
 fn paint_kind_chip(ui: &egui::Ui, theme: &Theme, kind: BlockKind, right: f32, center_y: f32) -> egui::Rect {
     let color = kind_color(kind, theme);
     let galley = ui.painter().layout_no_wrap(kind_name(kind).to_string(), egui::FontId::proportional(10.5), color);
-    let size = galley.size() + vec2(12.0, 4.0);
+    let size = galley.size() + vec2(10.0, 4.0);
     let rect = egui::Rect::from_min_size(egui::pos2(right - size.x, center_y - size.y / 2.0), size);
-    ui.painter().rect_filled(rect, 99.0, with_alpha(color, 32));
+    ui.painter().rect_filled(rect, crate::ui::kit::RADIUS_SM, with_alpha(color, 28));
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     rect
 }

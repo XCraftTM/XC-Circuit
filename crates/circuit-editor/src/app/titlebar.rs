@@ -43,11 +43,13 @@ pub fn search_box(ui: &mut egui::Ui, rect: Rect, theme: &Theme, label: &str, sho
     p.line_segment([c + vec2(3.3, 3.3), c + vec2(6.5, 6.5)], stroke);
     // A narrow box drops the shortcut, and cuts the label at its edge.
     let roomy = rect.width() >= 240.0;
-    let label_end = if roomy { rect.right() - 70.0 } else { rect.right() - 8.0 };
+    let caps_w = if roomy && !shortcut.is_empty() {
+        crate::ui::kit::paint_keycaps(p, rect.right_center() - vec2(6.0, 0.0), shortcut, theme) + 12.0
+    } else {
+        8.0
+    };
+    let label_end = (rect.right() - caps_w).max(rect.left() + 30.0);
     p.with_clip_rect(rect.with_max_x(label_end)).text(rect.left_center() + vec2(30.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), theme.text_muted);
-    if roomy {
-        p.text(rect.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, shortcut, egui::FontId::monospace(10.5), mix(theme.text_muted, theme.field, 0.35));
-    }
     resp.clicked()
 }
 
@@ -106,13 +108,7 @@ fn buttons(ui: &mut egui::Ui, theme: &Theme, list: &[Button], height: f32) {
                 p.line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], stroke);
             }
         }
-        let tip = match b {
-            Button::Minimize => "Minimize",
-            Button::Maximize if maximized(ui.ctx()) => "Restore",
-            Button::Maximize => "Maximize",
-            Button::Close => "Close",
-        };
-        if resp.on_hover_text(tip).clicked() {
+        if resp.on_hover_text(name).clicked() {
             let ctx = ui.ctx();
             match b {
                 Button::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),

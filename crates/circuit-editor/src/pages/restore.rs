@@ -152,7 +152,7 @@ pub fn ui(ui: &mut Ui, ed: &mut Editor, view: &mut RestoreView, bot_running: boo
 }
 
 fn heading(ui: &mut Ui, theme: &Theme, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(11.0).strong().color(theme.text_muted));
+    ui.label(RichText::new(text).font(crate::ui::fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
     ui.add_space(6.0);
 }
 

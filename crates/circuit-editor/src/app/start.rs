@@ -159,7 +159,7 @@ impl CircuitApp {
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("XC™ Circuit").size(14.5).strong().color(theme.text));
+                ui.label(RichText::new("XC™ Circuit").font(crate::ui::fonts::semibold(ui.ctx(), 14.5)).color(theme.text));
                 ui.label(RichText::new(env!("CARGO_PKG_VERSION")).size(11.5).color(theme.text_muted));
             });
         });
@@ -235,15 +235,17 @@ impl CircuitApp {
         crate::ui::kit::describe_selected(&resp, egui::Role::Button, picked, page.name());
         let row = rect.shrink2(egui::vec2(8.0, 0.0));
         if picked {
-            ui.painter().rect_filled(row, 6.0, crate::ui::theme::with_alpha(theme.accent, 70));
+            ui.painter().rect_filled(row, crate::ui::kit::RADIUS_MD, crate::ui::theme::with_alpha(theme.accent, 28));
         } else if resp.hovered() {
-            ui.painter().rect_filled(row, 6.0, crate::ui::theme::mix(theme.frame, theme.text, 0.08));
+            ui.painter().rect_filled(row, crate::ui::kit::RADIUS_MD, crate::ui::theme::mix(theme.frame, theme.text, 0.08));
         }
+        let icon_color = if picked { theme.accent } else if resp.hovered() { theme.text } else { theme.text_muted };
         let color = if picked || resp.hovered() { theme.text } else { theme.text_muted };
         if let Some(path) = self.ed.reg.icons.get(page.icon()) {
-            egui::Image::from_uri(crate::editor::file_uri(path)).tint(color).paint_at(ui, egui::Rect::from_center_size(egui::pos2(row.left() + 18.0, row.center().y), egui::vec2(16.0, 16.0)));
+            egui::Image::from_uri(crate::editor::file_uri(path)).tint(icon_color).paint_at(ui, egui::Rect::from_center_size(egui::pos2(row.left() + 18.0, row.center().y), egui::vec2(16.0, 16.0)));
         }
-        ui.painter().text(egui::pos2(row.left() + 36.0, row.center().y), egui::Align2::LEFT_CENTER, page.name(), egui::FontId::proportional(13.0), color);
+        let font = if picked { crate::ui::fonts::semibold(ui.ctx(), 13.0) } else { egui::FontId::proportional(13.0) };
+        ui.painter().text(egui::pos2(row.left() + 36.0, row.center().y), egui::Align2::LEFT_CENTER, page.name(), font, color);
         if let Some(count) = count {
             ui.painter().text(egui::pos2(row.right() - 10.0, row.center().y), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(11.5), theme.text_muted);
         }
@@ -260,17 +262,19 @@ impl CircuitApp {
         }
         let has_example = self.ed.examples_dir.as_ref().is_some_and(|e| e.join("DemoBot").is_dir());
         let mut ask = None;
-        ui.label(RichText::new(t!("Learn")).size(17.0).strong().color(theme.text));
-        ui.add_space(2.0);
+        ui.label(RichText::new(t!("Learn")).font(crate::ui::fonts::semibold(ui.ctx(), 18.0)).color(theme.text));
+        ui.add_space(4.0);
         ui.label(RichText::new(t!("New here? These get you going.")).size(12.5).color(theme.text_muted));
-        ui.add_space(14.0);
+        ui.add_space(12.0);
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, theme.line));
         let mut row = |ui: &mut egui::Ui, title: &str, about: &str, button: &str, what: Ask| {
-            egui::Frame::new().fill(theme.panel_header).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+            let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 190.0).max(160.0));
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new(title).size(13.5).strong().color(theme.text));
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(RichText::new(title).font(crate::ui::fonts::semibold(ui.ctx(), 13.5)).color(theme.text));
                         ui.label(RichText::new(about).size(12.0).color(theme.text_muted));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -280,7 +284,7 @@ impl CircuitApp {
                     });
                 });
             });
-            ui.add_space(8.0);
+            ui.painter().hline(r.response.rect.x_range(), r.response.rect.bottom(), egui::Stroke::new(1.0, theme.line));
         };
         row(ui, t!("Take the tour"), t!("A few minutes on a practice bot: blocks, wires, Run."), t!("Start the tour"), Ask::Tour);
         if has_example {

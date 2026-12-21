@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::BotUi;
 use super::databases::{self, DatabasesDraft};
+use crate::ui::fonts;
 use crate::ui::kit;
 use crate::editor::{Editor, Level};
 use crate::pages::settings::{NARROW_W, NAV_W, narrow_bar};
@@ -482,10 +483,10 @@ impl BotUi {
             if !narrow {
                 ui.painter().rect_filled(nav, 0.0, theme.frame);
                 ui.painter().vline(nav.right(), nav.y_range(), Stroke::new(1.0, theme.line));
-                let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(vec2(8.0, 14.0))).layout(Layout::top_down(Align::Min)));
-                nav_ui.label(RichText::new(t!("BOT SETTINGS")).size(11.0).strong().color(theme.text_muted));
+                let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(vec2(8.0, 12.0))).layout(Layout::top_down(Align::Min)));
+                nav_ui.label(RichText::new(t!("Bot settings")).font(fonts::semibold(nav_ui.ctx(), 12.0)).color(theme.text_muted));
                 nav_ui.add_space(2.0);
-                nav_ui.add(egui::Label::new(RichText::new(tf!("{project} · stored per project", project = draft.project_name)).size(11.5).color(theme.text_muted)).truncate());
+                nav_ui.add(egui::Label::new(RichText::new(&draft.project_name).size(12.0).color(theme.text_muted)).truncate());
                 nav_ui.add_space(8.0);
                 let mut picked = None;
                 for p in &draft.pages {
@@ -519,18 +520,18 @@ impl BotUi {
 
             // The page shown: right of the list, or under the dropdown.
             let content = if narrow { Rect::from_min_max(pos2(full.left(), full.top() + 55.0), full.max) } else { Rect::from_min_max(pos2(nav.right() + 1.0, full.top()), full.max) };
-            let side = if narrow { 16 } else { 28 };
+            let side = if narrow { 16 } else { 24 };
             let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
             ScrollArea::vertical().id_salt(("bot-settings", draft.page.as_str())).auto_shrink([false, false]).show(&mut content_ui, |ui| {
-                Frame::new().inner_margin(Margin { left: side, right: side, top: 22, bottom: 28 }).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: side, right: side, top: 24, bottom: 32 }).show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(CONTENT_MAX));
                     let Some(page) = draft.pages.iter().find(|p| p.id == draft.page) else { return };
-                    ui.label(RichText::new(&page.name).size(20.0).strong().color(theme.text));
+                    ui.label(RichText::new(&page.name).font(fonts::semibold(ui.ctx(), 20.0)).color(theme.text));
                     if let Some(d) = &page.description {
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                         ui.label(RichText::new(d).size(12.5).color(theme.text_muted));
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     if draft.page == INTENTS {
                         intents_page(ui, &theme, &draft.intents, draft.intents_page.as_deref());
                         return;
@@ -759,9 +760,8 @@ fn setting_ui(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, roo
                 ui.allocate_ui(vec2(120.0, kit::control_height(ui)), |ui| kit::text_input(ui, &mut f.value, &f.placeholder, false));
             });
             if let Some(p) = f.problem() {
-                ui.add_space(-4.0);
                 kit::problem_text(ui, theme, Some(p));
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
         }
         Kind::Textarea { rows } => kit::setting_card(ui, theme, |ui| {
@@ -848,7 +848,7 @@ fn secret_input(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, r
     let icon = |name: &str| ed.reg.icons.get(name).map(|p| p.as_path());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let hint = if f.saved && !f.remove { t!("•••••••• saved · type to replace") } else { f.placeholder.as_str() };
+        let hint = if f.saved && !f.remove { t!("Saved — type to replace") } else { f.placeholder.as_str() };
         ui.allocate_ui(vec2(width - 80.0, 34.0), |ui| {
             kit::text_input(ui, &mut f.value, hint, !f.reveal);
         });

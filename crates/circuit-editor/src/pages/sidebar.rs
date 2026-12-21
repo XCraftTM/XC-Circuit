@@ -411,10 +411,9 @@ fn row(ui: &mut Ui, theme: &Theme, icons: &Icons, id: Id, depth: usize, open: Op
         icons.paint(ui, name, pos2(x + ICON / 2.0, rect.center().y), ICON, if active { theme.accent } else { theme.text_muted });
         x += ICON + 7.0;
     }
-    let font = if strong { FontId::proportional(11.5) } else { FontId::proportional(13.0) };
+    let font = if strong { crate::ui::fonts::semibold(ui.ctx(), 12.0) } else { FontId::proportional(13.0) };
     let color = if strong || dim { theme.text_muted } else { theme.text };
-    let text = if strong { label.to_uppercase() } else { label.to_string() };
-    let galley = ui.painter().layout_no_wrap(text, font, color);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
     // Long names stop before the marks and buttons on the right.
     let clip = Rect::from_min_max(pos2(x, rect.top()), pos2((rect.right() - 4.0 - right).max(x), rect.bottom()));
     ui.painter().with_clip_rect(clip).galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);

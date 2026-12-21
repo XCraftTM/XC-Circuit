@@ -152,7 +152,7 @@ impl Theme {
         v.panel_fill = self.panel;
         v.window_fill = self.panel_header;
         v.window_stroke = Stroke::new(1.0, self.node_border);
-        v.window_corner_radius = CornerRadius::same(10);
+        v.window_corner_radius = CornerRadius::same(8);
         v.menu_corner_radius = CornerRadius::same(8);
         v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(110) };
         v.popup_shadow = Shadow { offset: [0, 8], blur: 20, spread: 0, color: Color32::from_black_alpha(90) };
@@ -260,6 +260,18 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let (a, b) = (a.to_srgba_unmultiplied(), b.to_srgba_unmultiplied());
     let l = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
     Color32::from_rgba_unmultiplied(l(0), l(1), l(2), l(3))
+}
+
+/// High-contrast foreground ink (`dark` or `white`) for text/icons placed on
+/// a solid accent fill, chosen by WCAG relative luminance.
+pub fn contrast_ink(bg: Color32) -> Color32 {
+    let [r, g, b, _] = bg.to_srgba_unmultiplied();
+    let lin = |c: u8| {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    if lum > 0.32 { Color32::from_rgb(12, 18, 22) } else { Color32::WHITE }
 }
 
 #[cfg(test)]

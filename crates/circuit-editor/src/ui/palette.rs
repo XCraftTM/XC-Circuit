@@ -221,18 +221,18 @@ pub fn show(ctx: &egui::Context, theme: &Theme, state: &mut Palette, items: &[It
         Frame::new()
             .fill(theme.panel)
             .stroke(Stroke::new(1.0, theme.node_border))
-            .corner_radius(10)
+            .corner_radius(crate::ui::kit::RADIUS_LG)
             .shadow(ctx.global_style().visuals.popup_shadow)
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                     let edit = ui.add(
                         TextEdit::singleline(&mut state.query)
                             .hint_text(t!("Type a command, workspace, block or text in a block"))
                             .frame(Frame::new())
-                            .desired_width(width - 28.0)
-                            .font(egui::FontId::proportional(15.0)),
+                            .desired_width(width - 32.0)
+                            .font(egui::FontId::proportional(14.5)),
                     );
                     if state.opened_frames <= 2 {
                         edit.request_focus();
@@ -243,32 +243,35 @@ pub fn show(ctx: &egui::Context, theme: &Theme, state: &mut Palette, items: &[It
                 });
                 ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0, theme.line));
 
-                ScrollArea::vertical().id_salt("palette-list").max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("palette-list").max_height(352.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add_space(4.0);
                     for (row, (_, i, found)) in list.iter().enumerate() {
                         let item = &items[*i];
                         let selected = row == state.highlighted;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), egui::Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), egui::Sense::click());
                         crate::ui::kit::describe_selected(&resp, egui::Role::ListBoxOption, selected, &format!("{}: {}", item.group, item.label));
-                        let rect = rect.shrink2(vec2(6.0, 1.0));
+                        let rect = rect.shrink2(vec2(8.0, 1.0));
                         if selected {
-                            ui.painter().rect_filled(rect, 6.0, with_alpha(theme.accent, 45));
+                            ui.painter().rect_filled(rect, crate::ui::kit::RADIUS_MD, with_alpha(theme.accent, 34));
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 6.0, theme.panel_header);
+                            ui.painter().rect_filled(rect, crate::ui::kit::RADIUS_MD, theme.panel_header);
                         }
-                        let p = ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0)));
-                        p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, item.group, egui::FontId::proportional(11.0), theme.text_muted);
-                        let label = p.text(rect.left_center() + vec2(92.0, 0.0), Align2::LEFT_CENTER, &item.label, egui::FontId::proportional(13.5), theme.text);
-                        let mut after = label.right_center() + vec2(10.0, 0.0);
+                        let caps_w = if !item.shortcut.is_empty() {
+                            crate::ui::kit::paint_keycaps(ui.painter(), rect.right_center() - vec2(8.0, 0.0), &item.shortcut, theme) + 16.0
+                        } else {
+                            8.0
+                        };
+                        let clip = rect.with_max_x((rect.right() - caps_w).max(rect.left() + 80.0));
+                        let p = ui.painter().with_clip_rect(clip);
+                        p.text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, item.group, egui::FontId::proportional(11.0), theme.text_muted);
+                        let label = p.text(rect.left_center() + vec2(88.0, 0.0), Align2::LEFT_CENTER, &item.label, egui::FontId::proportional(13.0), theme.text);
+                        let mut after = label.right_center() + vec2(8.0, 0.0);
                         if !item.detail.is_empty() {
-                            after = p.text(after, Align2::LEFT_CENTER, &item.detail, egui::FontId::proportional(11.5), with_alpha(theme.text_muted, 200)).right_center() + vec2(10.0, 0.0);
+                            after = p.text(after, Align2::LEFT_CENTER, &item.detail, egui::FontId::proportional(11.5), with_alpha(theme.text_muted, 200)).right_center() + vec2(8.0, 0.0);
                         }
                         // Where the query was found inside the block.
                         if let Some(found) = found {
                             p.text(after, Align2::LEFT_CENTER, found, egui::FontId::proportional(11.5), theme.accent);
-                        }
-                        if !item.shortcut.is_empty() {
-                            p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, &item.shortcut, egui::FontId::monospace(11.0), theme.text_muted);
                         }
                         if resp.hovered() && ui.ctx().input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                             state.highlighted = row;
@@ -281,15 +284,15 @@ pub fn show(ctx: &egui::Context, theme: &Theme, state: &mut Palette, items: &[It
                         }
                     }
                     if list.is_empty() {
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         ui.label(RichText::new(t!("     Nothing matches")).color(theme.text_muted));
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                     }
                     ui.add_space(4.0);
                 });
                 ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0, theme.line));
-                Frame::new().inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
-                    ui.set_width(width - 28.0);
+                Frame::new().inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
+                    ui.set_width(width - 32.0);
                     ui.label(RichText::new(t!("> only commands    # only blocks and the texts in them")).size(11.0).color(theme.text_muted));
                 });
             });

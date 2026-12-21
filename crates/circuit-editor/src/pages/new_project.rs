@@ -381,9 +381,9 @@ fn form(ui: &mut Ui, theme: &Theme, state: &mut NewProject, reg: &Registry, temp
             if items.is_empty() {
                 continue;
             }
+            ui.add_space(8.0);
+            ui.label(RichText::new(crate::i18n::tr(group)).font(crate::ui::fonts::semibold(ui.ctx(), 11.5)).color(theme.text_muted));
             ui.add_space(4.0);
-            ui.label(RichText::new(crate::i18n::tr(group).to_uppercase()).size(10.5).strong().color(theme.text_muted));
-            ui.add_space(2.0);
             grid(ui, &items);
         }
     });
