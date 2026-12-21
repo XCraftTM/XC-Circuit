@@ -520,7 +520,9 @@ impl CircuitApp {
             // Workspaces selected in the list (while it's on screen) go, after asking; else blocks.
             let list_shown = ctx.cumulative_frame_nr() <= self.ed.ws_list_frame + 1;
             if list_shown && !self.ed.ws_selection.is_empty() {
-                self.ed.ask_delete_workspaces = Some(self.ed.ws_selection.clone());
+                if self.ed.live_can_edit_workspaces() {
+                    self.ed.ask_delete_workspaces = Some(self.ed.ws_selection.clone());
+                }
             } else if on_canvas {
                 self.ed.delete_selection();
             }

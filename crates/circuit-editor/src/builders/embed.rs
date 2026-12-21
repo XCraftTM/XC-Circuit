@@ -339,6 +339,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     let live_key = super::live_key(super::Kind::Embed, &ws, &node, &key);
     let in_live = ed.in_live_session();
     let can_edit = ed.live_can_edit_blocks(&ws);
+    let paused = ed.live_paused;
     let peers = super::peers_in_builder(ed, &live_key);
     let icons = ed.reg.icons.clone();
     // Texts offer the values of earlier blocks after `{`, and list them on the right.
@@ -348,7 +349,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     let Some(edit) = ed.builders.get_embed_mut(id) else { return };
     let theme = ed.theme.clone();
     let icon = icons.get("embed").cloned();
-    let (mut apply, mut close, mut cancel) = (false, false, false);
+    let (mut apply, mut close, mut cancel, mut req_access) = (false, false, false, false);
     dialog::tab(
         ui,
         &theme,
@@ -363,13 +364,13 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             // Side by side when there's room; in a narrow tab the preview
             // goes on top of the form and the values to its end.
             Part::Body if ui.available_width() < SIDE_BY_SIDE => {
-                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, edit.missing);
+                req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
                 kit::section(ui, &theme, t!("Preview"));
                 dialog::preview_on_top(ui, "embed-preview", 0.4, |ui| preview_message(ui, &theme, &edit.draft, bot.as_ref()));
                 form_column(ui, &theme, edit, Some(&values));
             }
             Part::Body => {
-                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, edit.missing);
+                req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
                 ui.horizontal_top(|ui| {
                     let h = dialog::remaining_height(ui, 420.0);
                     ui.allocate_ui_with_layout(vec2(FORM_W, h), egui::Layout::top_down(egui::Align::Min), |ui| form_column(ui, &theme, edit, None));
@@ -406,6 +407,9 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         },
     );
     crate::editor::values::set_scope(ui.ctx(), None);
+    if req_access {
+        ed.live_perm_request = Some(circuit_sync::live::PermRequest::Workspace { ws: ws.clone() });
+    }
     if apply {
         let Some(edit) = ed.builders.get_embed(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());

@@ -179,6 +179,10 @@ pub struct Editor {
     /// Active live session edit permissions: `None` = no session, `Some(None)` = host (all),
     /// `Some(Some(perms))` = guest permissions.
     pub live_perms: Option<Option<circuit_sync::live::Perms>>,
+    /// True while a live session guest's edits are globally paused by the host.
+    pub live_paused: bool,
+    /// Queued permission request from a guest (clicked "Request edit access"), sent by LiveUi::poll.
+    pub live_perm_request: Option<circuit_sync::live::PermRequest>,
     /// Incremented by live-syncing builders so edits broadcast mid-typing without
     /// waiting for undo history to settle.
     pub live_revision: u64,
@@ -277,6 +281,8 @@ impl Editor {
             live_others: Vec::new(),
             live_edits: HashMap::new(),
             live_perms: None,
+            live_paused: false,
+            live_perm_request: None,
             live_revision: 0,
             active_builder: None,
             node_problems: HashMap::new(),
@@ -710,6 +716,9 @@ impl Editor {
 
     /// Places a new block, with its default values and pins.
     pub fn add_node(&mut self, ws_key: &str, block_id: &str, at: Pos2) -> Option<String> {
+        if !self.live_can_edit_blocks(ws_key) {
+            return None;
+        }
         let def = self.reg.block(block_id)?.clone();
         let ws = self.project.as_mut()?.workspaces.get_mut(ws_key)?;
         let id = ws.next_node_id();
@@ -869,21 +878,45 @@ impl Editor {
 
     /// Whether the local user may edit blocks in `ws` right now (always true outside a session or as host).
     pub fn live_can_edit_blocks(&self, ws: &str) -> bool {
+        if self.live_paused {
+            return false;
+        }
         match &self.live_perms {
             None | Some(None) => true,
-            Some(Some(p)) => match &p.blocks {
-                circuit_sync::live::Blocks::All => true,
-                circuit_sync::live::Blocks::None => false,
-                circuit_sync::live::Blocks::Only(keys) => keys.contains(ws),
-            },
+            Some(Some(p)) => p.blocks_of(ws),
         }
     }
 
     /// Whether the local user may edit slash commands right now.
     pub fn live_can_edit_commands(&self) -> bool {
+        if self.live_paused {
+            return false;
+        }
         match &self.live_perms {
             None | Some(None) => true,
             Some(Some(p)) => p.commands,
+        }
+    }
+
+    /// Whether the local user may create, rename, move, disable or delete workspaces right now.
+    pub fn live_can_edit_workspaces(&self) -> bool {
+        if self.live_paused {
+            return false;
+        }
+        match &self.live_perms {
+            None | Some(None) => true,
+            Some(Some(p)) => p.workspaces,
+        }
+    }
+
+    /// Whether the local user may start or stop the bot right now.
+    pub fn live_can_control_bot(&self) -> bool {
+        if self.live_paused {
+            return false;
+        }
+        match &self.live_perms {
+            None | Some(None) => true,
+            Some(Some(p)) => p.power,
         }
     }
 
@@ -946,9 +979,15 @@ impl Editor {
     /// Returns whether something was undone.
     pub fn undo(&mut self) -> bool {
         if self.undo_project {
+            if !self.live_can_edit_commands() {
+                return false;
+            }
             return self.undo_project_data(false);
         }
         let Some(key) = self.edit_target() else { return false };
+        if !self.live_can_edit_blocks(&key) {
+            return false;
+        }
         let Some(ws) = self.project.as_mut().and_then(|p| p.workspaces.get_mut(&key)) else { return false };
         let done = self.history.undo(&key, ws);
         if done {
@@ -960,9 +999,15 @@ impl Editor {
     /// Returns whether something was redone.
     pub fn redo(&mut self) -> bool {
         if self.undo_project {
+            if !self.live_can_edit_commands() {
+                return false;
+            }
             return self.undo_project_data(true);
         }
         let Some(key) = self.edit_target() else { return false };
+        if !self.live_can_edit_blocks(&key) {
+            return false;
+        }
         let Some(ws) = self.project.as_mut().and_then(|p| p.workspaces.get_mut(&key)) else { return false };
         let done = self.history.redo(&key, ws);
         if done {
@@ -1012,7 +1057,10 @@ impl Editor {
     }
 
     pub fn delete_selection(&mut self) {
-        let notes: Vec<(String, String)> = self.selected_notes.drain().collect();
+        let notes: Vec<(String, String)> = self.selected_notes.iter().filter(|(w, _)| self.live_can_edit_blocks(w)).cloned().collect();
+        for n in &notes {
+            self.selected_notes.remove(n);
+        }
         for (w, n) in &notes {
             if let Some(ws) = self.project.as_mut().and_then(|p| p.workspaces.get_mut(w))
                 && ws.notes.shift_remove(n).is_some()
@@ -1026,6 +1074,9 @@ impl Editor {
         if self.selected.is_none()
             && let Some((key, link)) = self.selected_wire.take()
         {
+            if !self.live_can_edit_blocks(&key) {
+                return;
+            }
             if let Some(ws) = self.project.as_mut().and_then(|p| p.workspaces.get_mut(&key)) {
                 let before = ws.links.len();
                 ws.links.retain(|l| *l != link);
@@ -1034,6 +1085,9 @@ impl Editor {
             return;
         }
         let Some(key) = self.edit_target() else { return };
+        if !self.live_can_edit_blocks(&key) {
+            return;
+        }
         let ids = self.selection(&key);
         let Some(ws) = self.project.as_mut().and_then(|p| p.workspaces.get_mut(&key)) else { return };
         for id in &ids {
@@ -1048,6 +1102,9 @@ impl Editor {
     /// Pastes blocks copied from XC Circuit. Pasted at `at` (scene position) or next to the originals.
     pub fn paste(&mut self, text: &str, at: Option<Pos2>) -> bool {
         let Some(key) = self.edit_target() else { return false };
+        if !self.live_can_edit_blocks(&key) {
+            return false;
+        }
         let Ok(clip) = serde_json::from_str::<Clip>(text) else { return false };
         if clip.format != CLIP_FORMAT || (clip.nodes.is_empty() && clip.notes.is_empty()) {
             return false;

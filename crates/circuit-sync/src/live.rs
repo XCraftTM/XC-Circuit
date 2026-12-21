@@ -44,7 +44,21 @@ pub enum Blocks {
     Only(BTreeSet<String>),
 }
 
-/// What a guest may do. A new guest may only watch.
+/// Built-in permission presets for live session guests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RolePreset {
+    /// Watch only: follow pointers, inspect blocks and previews live.
+    Viewer,
+    /// Edit blocks everywhere, slash commands and workspaces (no bot control or live member/server data).
+    Editor,
+    /// Full access: editing plus bot control, server pickers and live wire values.
+    CoHost,
+    /// Fine-tuned combination of permissions or specific workspaces.
+    Custom,
+}
+
+/// What a guest may do. A new guest starts with the host's default (Viewer).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Perms {
     /// Start, stop and restart the bot (at the host's).
@@ -71,13 +85,80 @@ pub struct Perms {
 }
 
 impl Perms {
-    fn blocks_of(&self, key: &str) -> bool {
+    pub fn viewer() -> Self {
+        Self::default()
+    }
+
+    pub fn editor() -> Self {
+        Self { power: false, commands: true, workspaces: true, blocks: Blocks::All, servers: false, values: false }
+    }
+
+    pub fn co_host() -> Self {
+        Self { power: true, commands: true, workspaces: true, blocks: Blocks::All, servers: true, values: true }
+    }
+
+    pub fn from_preset(preset: RolePreset) -> Self {
+        match preset {
+            RolePreset::Viewer | RolePreset::Custom => Self::viewer(),
+            RolePreset::Editor => Self::editor(),
+            RolePreset::CoHost => Self::co_host(),
+        }
+    }
+
+    pub fn preset(&self) -> RolePreset {
+        if *self == Self::viewer() {
+            RolePreset::Viewer
+        } else if *self == Self::editor() {
+            RolePreset::Editor
+        } else if *self == Self::co_host() {
+            RolePreset::CoHost
+        } else {
+            RolePreset::Custom
+        }
+    }
+
+    /// Whether this permission set allows editing blocks in workspace `key`.
+    pub fn blocks_of(&self, key: &str) -> bool {
         match &self.blocks {
             Blocks::All => true,
             Blocks::None => false,
             Blocks::Only(keys) => keys.contains(key),
         }
     }
+
+    /// Non-destructively grants what a guest requested.
+    pub fn grant(&mut self, request: &PermRequest) {
+        match request {
+            PermRequest::Workspace { ws } => match &mut self.blocks {
+                Blocks::All => {}
+                Blocks::None => self.blocks = Blocks::Only(BTreeSet::from([ws.clone()])),
+                Blocks::Only(keys) => {
+                    keys.insert(ws.clone());
+                }
+            },
+            PermRequest::Commands => self.commands = true,
+            PermRequest::Power => self.power = true,
+            PermRequest::Editor => {
+                self.blocks = Blocks::All;
+                self.commands = true;
+                self.workspaces = true;
+            }
+        }
+    }
+}
+
+/// An edit permission a guest asks the host for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PermRequest {
+    /// Edit blocks in one specific workspace.
+    Workspace { ws: String },
+    /// Edit slash commands.
+    Commands,
+    /// Start and stop the bot.
+    Power,
+    /// General Editor access (blocks everywhere, slash commands, workspaces).
+    Editor,
 }
 
 /// Where someone in the session is: for the others to see.
@@ -164,6 +245,9 @@ pub enum Msg {
         /// The id this guest is known by in the session (for matching presence & activity).
         #[serde(default)]
         your_id: String,
+        /// Whether the host currently paused all guest edits.
+        #[serde(default)]
+        paused: bool,
     },
     /// The host doesn't let the guest in.
     Refused { why: String },
@@ -175,8 +259,14 @@ pub enum Msg {
     /// The host didn't take a guest's change: the guest's copy goes back to
     /// this.
     Reset { key: String, rev: u64, state: Option<Value>, why: String },
-    /// What the guest may do from now on.
-    Perms { perms: Perms },
+    /// What the guest may do from now on (and whether guest editing is paused).
+    Perms {
+        perms: Perms,
+        #[serde(default)]
+        paused: bool,
+    },
+    /// A guest asks the host for an edit permission.
+    RequestPerms { request: PermRequest },
     /// Where someone is. A guest's own goes to the host, who passes it on.
     Presence(Presence),
     /// Someone left: their pointer goes.
@@ -286,6 +376,8 @@ pub struct HostTurn {
     pub arrived: bool,
     /// Who caused `changed`, `power`, or `arrived`: `(guest_id, guest_name)`.
     pub actor: Option<(String, String)>,
+    /// A guest asked the host for permission: `(guest_id, guest_name, request)`.
+    pub perm_request: Option<(String, String, PermRequest)>,
 }
 
 pub struct HostSide {
@@ -303,13 +395,32 @@ pub struct HostSide {
     /// The host's plugins that don't come with the app (id, version), told
     /// to a guest on arriving.
     pub plugins: Vec<(String, String)>,
+    /// Default permissions granted to brand-new guests (defaults to Viewer).
+    pub default_perms: Perms,
+    /// When true, brand-new guests are refused (reconnecting guests with a valid ticket still get back in).
+    pub locked: bool,
+    /// When true, all guest edits and bot power requests are temporarily blocked without losing per-guest permissions.
+    pub paused: bool,
 }
 
 impl HostSide {
     /// `version` is the app's: a guest with another isn't let in.
     pub fn new(name: &str, version: &str, docs: Docs) -> HostSide {
         let past = docs.iter().map(|(k, v)| (k.clone(), VecDeque::from([(0, Some(v.clone()))]))).collect();
-        HostSide { name: name.into(), version: version.into(), docs, rev: 0, past, guests: BTreeMap::new(), issued: HashMap::new(), away: HashMap::new(), plugins: Vec::new() }
+        HostSide {
+            name: name.into(),
+            version: version.into(),
+            docs,
+            rev: 0,
+            past,
+            guests: BTreeMap::new(),
+            issued: HashMap::new(),
+            away: HashMap::new(),
+            plugins: Vec::new(),
+            default_perms: Perms::viewer(),
+            locked: false,
+            paused: false,
+        }
     }
 
     pub fn docs(&self) -> &Docs {
@@ -412,13 +523,36 @@ impl HostSide {
 
     /// Changes what a guest may do, and tells them.
     pub fn allow(&mut self, id: &str, perms: Perms) -> Vec<(Option<String>, Msg)> {
+        let paused = self.paused;
         match self.guests.get_mut(id) {
             Some(guest) => {
                 guest.perms = perms.clone();
-                vec![(Some(id.to_string()), Msg::Perms { perms })]
+                vec![(Some(id.to_string()), Msg::Perms { perms, paused })]
             }
             None => Vec::new(),
         }
+    }
+
+    /// Sets every connected guest to `perms` and tells each of them.
+    pub fn allow_all(&mut self, perms: Perms) -> Vec<Outgoing> {
+        let paused = self.paused;
+        let mut out = Vec::new();
+        for (id, guest) in self.guests.iter_mut() {
+            if guest.perms != perms {
+                guest.perms = perms.clone();
+                out.push((Some(id.clone()), Msg::Perms { perms: perms.clone(), paused }));
+            }
+        }
+        out
+    }
+
+    /// Non-destructively pauses or resumes guest edits without changing anyone's configured permissions.
+    pub fn set_paused(&mut self, paused: bool) -> Vec<Outgoing> {
+        if self.paused == paused {
+            return Vec::new();
+        }
+        self.paused = paused;
+        self.guests.iter().map(|(id, g)| (Some(id.clone()), Msg::Perms { perms: g.perms.clone(), paused })).collect()
     }
 
     /// Takes a guest's message. `files` are the project's other files, for
@@ -447,9 +581,16 @@ impl HostSide {
                     }
                     None => ticket.and_then(|t| self.away.remove(&t)),
                 };
-                let guest = known.unwrap_or_else(|| Guest { name: if name.is_empty() { "Guest".into() } else { name }, perms: Perms::default() });
+                let guest = match known {
+                    Some(g) => g,
+                    None if self.locked => {
+                        turn.send.push((to, Msg::Refused { why: "This session is locked by the host.".into() }));
+                        return turn;
+                    }
+                    None => Guest { name: if name.is_empty() { "Guest".into() } else { name }, perms: self.default_perms.clone() },
+                };
                 let ticket = new_ticket();
-                turn.send.push((to, Msg::Welcome { host: self.name.clone(), files: files.clone(), docs: self.docs.clone(), rev: self.rev, perms: guest.perms.clone(), ticket: ticket.clone(), plugins: self.plugins.clone(), your_id: from.to_string() }));
+                turn.send.push((to, Msg::Welcome { host: self.name.clone(), files: files.clone(), docs: self.docs.clone(), rev: self.rev, perms: guest.perms.clone(), ticket: ticket.clone(), plugins: self.plugins.clone(), your_id: from.to_string(), paused: self.paused }));
                 turn.actor = Some((from.to_string(), guest.name.clone()));
                 self.issued.insert(from.to_string(), ticket);
                 self.guests.insert(from.to_string(), guest);
@@ -477,7 +618,10 @@ impl HostSide {
                     None => None,
                 };
                 let wants = needs(&key, base.as_ref(), state.as_ref());
-                let why = if wants.commands && !guest.perms.commands {
+                let any_change = wants.commands || wants.workspaces || wants.blocks;
+                let why = if any_change && self.paused {
+                    Some("The host paused editing for now.")
+                } else if wants.commands && !guest.perms.commands {
                     Some("You may not change the slash commands in this session.")
                 } else if wants.workspaces && !guest.perms.workspaces {
                     Some("You may not make, rename or delete workspaces in this session.")
@@ -522,13 +666,25 @@ impl HostSide {
             }
             Msg::Power { action } => {
                 let Some(guest) = self.guests.get(from) else { return turn };
-                if guest.perms.power {
+                if self.paused {
+                    turn.send.push((to, Msg::Refused { why: "The host paused editing for now.".into() }));
+                } else if guest.perms.power {
                     turn.power = Some(action);
                     turn.actor = Some((from.to_string(), guest.name.clone()));
                     turn.notice = Some(format!("{} {} the bot", guest.name, if action == Power::Start { "started" } else { "stopped" }));
                 } else {
                     turn.send.push((to, Msg::Refused { why: "You may not start or stop the bot in this session.".into() }));
                 }
+            }
+            Msg::RequestPerms { request } => {
+                let Some(guest) = self.guests.get(from) else { return turn };
+                // Validate workspace keys on workspace-specific requests.
+                if let PermRequest::Workspace { ws } = &request
+                    && !valid_doc_key(ws)
+                {
+                    return turn;
+                }
+                turn.perm_request = Some((from.to_string(), guest.name.clone(), request));
             }
             _ => {}
         }
@@ -590,6 +746,8 @@ pub struct GuestTurn {
     pub show: Vec<Msg>,
     /// Shared activity log entries received from the host.
     pub activity: Vec<ActivityEntry>,
+    /// True when the host updated this guest's permissions or paused state.
+    pub perms_changed: bool,
 }
 
 /// One document changed by the host, for the guest's project to follow.
@@ -609,6 +767,8 @@ pub struct GuestSide {
     /// What was sent and not answered yet, so it isn't sent again.
     proposed: HashMap<String, Option<Value>>,
     pub perms: Perms,
+    /// Whether the host has temporarily paused all guest edits.
+    pub paused: bool,
     pub host: String,
     /// The id the host knows this guest by.
     pub my_id: String,
@@ -650,7 +810,7 @@ impl GuestSide {
     pub fn receive(&mut self, msg: Msg, now: &Docs) -> GuestTurn {
         let mut turn = GuestTurn::default();
         match msg {
-            Msg::Welcome { host, files, docs, rev, perms, ticket, plugins, your_id } => {
+            Msg::Welcome { host, files, docs, rev, perms, ticket, plugins, your_id, paused } => {
                 let docs: Docs = docs.into_iter().filter(|(k, _)| valid_doc_key(k)).collect();
                 let again = !self.host.is_empty();
                 if again {
@@ -681,6 +841,7 @@ impl GuestSide {
                 self.synced = docs;
                 self.proposed.clear();
                 self.perms = perms;
+                self.paused = paused;
                 self.host = host;
                 self.my_id = your_id;
                 self.ticket = Some(ticket).filter(|t| !t.is_empty());
@@ -694,8 +855,12 @@ impl GuestSide {
             Msg::Bot { state } => turn.bot = Some(state),
             Msg::Activity { entries } => turn.activity.extend(entries),
             msg @ (Msg::Profile { .. } | Msg::Servers { .. } | Msg::Ran { .. } | Msg::Values { .. } | Msg::Plugin { .. }) => turn.show.push(msg),
-            Msg::Perms { perms } => {
+            Msg::Perms { perms, paused } => {
+                if self.perms != perms || self.paused != paused {
+                    turn.perms_changed = true;
+                }
                 self.perms = perms;
+                self.paused = paused;
                 // What was refused before may be welcome now.
                 self.proposed.clear();
             }
@@ -735,7 +900,7 @@ impl GuestSide {
                 }
                 turn.notice = Some(why);
             }
-            Msg::Hello { .. } | Msg::Propose { .. } | Msg::Power { .. } => {}
+            Msg::Hello { .. } | Msg::Propose { .. } | Msg::Power { .. } | Msg::RequestPerms { .. } => {}
         }
         turn
     }
@@ -1174,5 +1339,70 @@ mod tests {
             let turn = t.host.receive("g1", Msg::Propose { key: bad.into(), rev: 0, state: Some(ws("Bad", json!({}), json!([]))) }, &files);
             assert!(turn.changed.is_empty() && !t.host.docs().contains_key(bad), "key {bad:?} must be rejected");
         }
+    }
+
+    #[test]
+    fn role_presets_lock_pause_and_access_requests() {
+        // Role presets detect cleanly and grant requests non-destructively.
+        assert_eq!(Perms::viewer().preset(), RolePreset::Viewer);
+        assert_eq!(Perms::editor().preset(), RolePreset::Editor);
+        assert_eq!(Perms::co_host().preset(), RolePreset::CoHost);
+        let mut p = Perms::viewer();
+        p.grant(&PermRequest::Workspace { ws: "main".into() });
+        assert_eq!(p.preset(), RolePreset::Custom);
+        assert!(p.blocks_of("main") && !p.blocks_of("other"));
+        p.power = true;
+        p.grant(&PermRequest::Editor);
+        assert!(p.power && p.commands && p.workspaces && p.blocks == Blocks::All, "Editor grant keeps existing power");
+
+        // Default role for new guests.
+        let mut t = start();
+        t.host.default_perms = Perms::editor();
+        t.join("g1", "Grace", "0.3.0");
+        assert_eq!(t.host.guests["g1"].perms, Perms::editor());
+        assert_eq!(t.guests["g1"].0.perms, Perms::editor());
+
+        // Locking refuses brand-new guests, while a reconnecting guest with a valid ticket still gets back in.
+        t.host.locked = true;
+        t.join("stranger", "Mallory", "0.3.0");
+        assert!(!t.host.guests.contains_key("stranger"));
+        assert!(t.guests["stranger"].2[0].contains("locked"));
+        t.guests.remove("stranger");
+
+        let (side, docs, _) = t.guests.remove("g1").unwrap();
+        let _ = t.host.left("g1");
+        let hello_back = side.hello_again("Grace", "0.3.0");
+        t.guests.insert("g2".into(), (side, docs, Vec::new()));
+        t.host_gets("g2", vec![hello_back]);
+        assert!(t.host.guests.contains_key("g2"), "reconnecting guest gets back in while locked");
+        assert_eq!(t.host.guests["g2"].perms, Perms::editor());
+
+        // Non-destructive pause blocks edits and power, then resumes with exact permissions intact.
+        let send = t.host.set_paused(true);
+        t.deliver(send);
+        assert!(t.guests["g2"].0.paused);
+        t.docs("g2").get_mut("main").unwrap()["nodes"]["2"] = node("p", "while paused", [100, 0]);
+        t.guest_sync("g2");
+        assert!(!t.host_docs["main"]["nodes"].as_object().unwrap().contains_key("2"));
+        assert!(t.guests["g2"].2.last().unwrap().contains("paused"));
+
+        let send = t.host.set_paused(false);
+        t.deliver(send);
+        assert!(!t.guests["g2"].0.paused);
+        t.docs("g2").get_mut("main").unwrap()["nodes"]["2"] = node("p", "after unpause", [100, 0]);
+        t.guest_sync("g2");
+        assert!(t.host_docs["main"]["nodes"].as_object().unwrap().contains_key("2"));
+
+        // Access request round-trips to HostTurn::perm_request; allow_all updates all guests.
+        let send = t.host.allow_all(Perms::viewer());
+        t.deliver(send);
+        assert_eq!(t.guests["g2"].0.perms, Perms::viewer());
+        let files = t.files.clone();
+        let req = PermRequest::Workspace { ws: "main".into() };
+        let turn = t.host.receive("g2", Msg::RequestPerms { request: req.clone() }, &files);
+        assert_eq!(turn.perm_request, Some(("g2".into(), "Grace".into(), req)));
+        // Invalid workspace key in request is ignored.
+        let bad_req = PermRequest::Workspace { ws: "../escape".into() };
+        assert!(t.host.receive("g2", Msg::RequestPerms { request: bad_req }, &files).perm_request.is_none());
     }
 }

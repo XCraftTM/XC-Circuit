@@ -36,7 +36,7 @@ pub(super) fn edit_button_size(on_screen: f32, zoom: f32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_notes(cui: &Ui, painter: &egui::Painter, ws: &mut Workspace, ws_key: &str, blocks: &[NodeLayout], theme: &Theme, reg: &Registry, view: &mut CanvasView, edited: &mut bool, sel: NoteSelection, snap_to_grid: bool) {
+pub(super) fn draw_notes(cui: &Ui, painter: &egui::Painter, ws: &mut Workspace, ws_key: &str, blocks: &[NodeLayout], theme: &Theme, reg: &Registry, view: &mut CanvasView, edited: &mut bool, sel: NoteSelection, snap_to_grid: bool, can_edit: bool) {
     let ctx = cui.ctx().clone();
     let zoom = view.zoom;
     let button = edit_button_size(if theme.touch { ZONE_BUTTON_TOUCH } else { ZONE_BUTTON }, zoom);
@@ -80,6 +80,9 @@ pub(super) fn draw_notes(cui: &Ui, painter: &egui::Painter, ws: &mut Workspace, 
         inside.galley(header.min + vec2(pad, gap + (line - title_h) / 2.0), title_g, theme.text);
         if let Some(g) = desc_g {
             inside.galley(header.min + vec2(pad, gap + line + 4.0), g, theme.text_muted);
+        }
+        if !can_edit {
+            continue;
         }
         // A grip in the bottom-right corner.
         for i in 1..=2 {

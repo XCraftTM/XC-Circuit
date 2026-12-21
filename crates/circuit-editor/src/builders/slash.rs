@@ -757,6 +757,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor) {
     follow_project(ed);
     let in_live = ed.in_live_session();
     let can_edit = ed.live_can_edit_commands();
+    let paused = ed.live_paused;
     let peers = super::peers_in_builder(ed, super::SLASH_LIVE_KEY);
     let icons = ed.reg.icons.clone();
     let Some(edit) = &mut ed.slash_edit else { return };
@@ -765,7 +766,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor) {
     let trash = icons.get("trash").cloned();
     let eye = icons.get("eye").cloned();
     let issues = problems(&edit.commands);
-    let (mut save, mut close, mut cancel) = (false, false, false);
+    let (mut save, mut close, mut cancel, mut req_access) = (false, false, false, false);
     let json_broken = edit.json.as_ref().is_some_and(|(_, j)| j.error.is_some());
     dialog::tab(
         ui,
@@ -779,7 +780,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor) {
         },
         |ui, part| match part {
             Part::Body => {
-                super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, false);
+                req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, false);
                 body(ui, &theme, edit, &issues, trash.as_deref(), eye.as_deref());
             }
             Part::Footer => {
@@ -811,6 +812,9 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor) {
             }
         },
     );
+    if req_access {
+        ed.live_perm_request = Some(circuit_sync::live::PermRequest::Commands);
+    }
     if save {
         // Save keeps the editor open with the same draft; Save and close ends it.
         let commands = ed.slash_edit.as_ref().unwrap().commands.clone();

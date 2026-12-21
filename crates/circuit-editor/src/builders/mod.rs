@@ -86,15 +86,18 @@ pub fn peers_in_builder(ed: &crate::editor::Editor, key: &str) -> Vec<(String, C
 
 /// Compact top banner inside a Builder during a live session:
 /// warns if the block was deleted remotely, shows peers editing the same builder,
-/// and notes view-only mode for guests without edit permission.
+/// and notes view-only / paused mode (returning `true` if the guest clicked "Request edit access").
+#[allow(clippy::too_many_arguments)]
 pub fn live_banner(
     ui: &mut Ui,
     theme: &crate::ui::theme::Theme,
     icons: &std::collections::HashMap<String, std::path::PathBuf>,
     peers: &[(String, Color32)],
     view_only: bool,
+    paused: bool,
     missing: bool,
-) {
+) -> bool {
+    let mut requested = false;
     if missing {
         crate::ui::kit::note(
             ui,
@@ -105,7 +108,7 @@ pub fn live_banner(
             t!("Someone removed this block from the workspace. Changes can no longer be applied."),
         );
         ui.add_space(6.0);
-        return;
+        return false;
     }
     if view_only {
         Frame::new()
@@ -115,7 +118,17 @@ pub fn live_banner(
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(t!("View only in this session — live updates appear automatically.")).size(12.0).color(theme.warning));
+                ui.horizontal_wrapped(|ui| {
+                    let msg = if paused {
+                        t!("Editing is paused by the host — live updates still appear automatically.")
+                    } else {
+                        t!("View only in this session — live updates appear automatically.")
+                    };
+                    ui.label(RichText::new(msg).size(12.0).color(theme.warning));
+                    if !paused && crate::ui::kit::button(ui, theme, t!("Request edit access")).clicked() {
+                        requested = true;
+                    }
+                });
             });
         ui.add_space(6.0);
     }
@@ -143,6 +156,7 @@ pub fn live_banner(
             });
         ui.add_space(6.0);
     }
+    requested
 }
 
 /// Calm status label in a Builder's footer while in a live session.

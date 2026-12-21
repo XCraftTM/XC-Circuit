@@ -238,7 +238,11 @@ fn edge_push(outer: Rect, p: Pos2) -> Vec2 {
 }
 
 pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
-    let Editor { reg, engine, theme, project, shapes, views, selected, edited, picker, active_workspace, activity, wire_values, multi, selected_notes, recording_frame, define_ctx, node_problems, live_others, live_edits, builders, selected_wire, prefs, ui_rects, tour_parts, actions, history, .. } = ed;
+    let in_live = ed.in_live_session();
+    let can_edit = ed.live_can_edit_blocks(ws_key);
+    let can_edit_ws = ed.live_can_edit_workspaces();
+    let live_paused = ed.live_paused;
+    let Editor { reg, engine, theme, project, shapes, views, selected, edited, picker, active_workspace, activity, wire_values, multi, selected_notes, recording_frame, define_ctx, node_problems, live_others, live_edits, live_perm_request, builders, selected_wire, prefs, ui_rects, tour_parts, actions, history, .. } = ed;
     let Some(project) = project.as_mut() else { return };
     let mode = reg.mode(&project.meta.mode).or_else(|| reg.modes.first());
     let Some(ws) = project.workspaces.get_mut(ws_key) else {
@@ -558,7 +562,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
     let drag = view.drag.clone();
     // While a wire is dragged: what follows what, so pins that would close a loop refuse it.
     let flow = drag.as_ref().map(|_| ws.flow(|id| is_value_block(ws, reg, id)));
-    draw_notes(&cui, &painter, ws, ws_key, &layouts[..node_count], theme, reg, view, edited, NoteSelection { blocks: selected, multi, notes: selected_notes }, prefs.snap_to_grid);
+    draw_notes(&cui, &painter, ws, ws_key, &layouts[..node_count], theme, reg, view, edited, NoteSelection { blocks: selected, multi, notes: selected_notes }, prefs.snap_to_grid, can_edit);
 
     for layout in &layouts[node_count..] {
         let zid = layout.id.clone();
@@ -583,22 +587,25 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
         }
 
         let band = cui.interact(layout.header, cui.scope_id().with(("zone", &zid)), Sense::click_and_drag());
-        if band.hovered() {
-            ctx.set_cursor_icon(CursorIcon::Grab);
-        }
-        if band.dragged_by(PointerButton::Primary) {
-            let d = band.drag_delta();
-            for n in ws.nodes.values_mut().filter(|n| n.zone.as_deref() == Some(zid.as_str())) {
-                n.at[0] += d.x;
-                n.at[1] += d.y;
+        if can_edit {
+            if band.hovered() {
+                ctx.set_cursor_icon(CursorIcon::Grab);
             }
-            *edited = true;
+            if band.dragged_by(PointerButton::Primary) {
+                let d = band.drag_delta();
+                for n in ws.nodes.values_mut().filter(|n| n.zone.as_deref() == Some(zid.as_str())) {
+                    n.at[0] += d.x;
+                    n.at[1] += d.y;
+                }
+                *edited = true;
+            }
         }
         band.on_hover_text(t!("A Try Zone catches errors from the blocks inside it. The gear button sets its title, retries and timeout."));
 
         // The settings button, on the right of the title band. On the canvas
         // (not over it), so blocks and their buttons cover it; as big on
         // screen at every zoom.
+        if can_edit {
         let side = if theme.touch { zone_button } else { zone_button.min(layout.header.height() * view.zoom - 2.0).max(18.0) } / view.zoom;
         let gr = Rect::from_center_size(layout.header.right_center() - vec2(side / 2.0 + 6.0 / view.zoom, 0.0), Vec2::splat(side));
         let gear = cui.interact(gr, cui.scope_id().with(("zone-settings", &zid)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -633,11 +640,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                 ui.close();
             }
         });
+        }
 
         for spot in layout.pins.iter() {
             let resp = cui.interact(Rect::from_center_size(spot.pos, Vec2::splat(pin_hit)), cui.scope_id().with(("zpin", &zid, &spot.pin)), Sense::click_and_drag());
             kit::describe(&resp, egui::Role::Button, &spot.label);
-            if resp.drag_started() {
+            if can_edit && resp.drag_started() {
                 start_drag = Some(PinEnd { node: zid.clone(), pin: spot.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), multi: false, picked_up: None });
             }
             resp.on_hover_ui(|ui| pin_tooltip(ui, spot, reg, theme));
@@ -1076,21 +1084,24 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                         crate::editor::values::before(&cui, edit_id);
                         let resp = cui
                             .scope_builder(UiBuilder::new().id_salt(("field-ui", id, key)).max_rect(inner), |ui| {
-                                // Longer text scrolls inside the box.
-                                egui::ScrollArea::vertical().id_salt("scroll").max_height(inner.height()).auto_shrink([false, false]).show(ui, |ui| {
-                                    let mut resp = ui.add(
-                                        egui::TextEdit::multiline(&mut text)
-                                            .id(edit_id)
-                                            .frame(egui::Frame::NONE)
-                                            .hint_text(f.placeholder.clone().unwrap_or_default())
-                                            .desired_width(inner.width())
-                                            .min_size(vec2(inner.width(), inner.height())),
-                                    )
-                                    .accessible_name(f.label(key));
-                                    if crate::editor::values::after(ui, &resp, &mut text) {
-                                        resp.mark_changed();
-                                    }
-                                    resp
+                                ui.add_enabled_ui(can_edit, |ui| {
+                                    // Longer text scrolls inside the box.
+                                    egui::ScrollArea::vertical().id_salt("scroll").max_height(inner.height()).auto_shrink([false, false]).show(ui, |ui| {
+                                        let mut resp = ui.add(
+                                            egui::TextEdit::multiline(&mut text)
+                                                .id(edit_id)
+                                                .frame(egui::Frame::NONE)
+                                                .hint_text(f.placeholder.clone().unwrap_or_default())
+                                                .desired_width(inner.width())
+                                                .min_size(vec2(inner.width(), inner.height())),
+                                        )
+                                        .accessible_name(f.label(key));
+                                        if crate::editor::values::after(ui, &resp, &mut text) {
+                                            resp.mark_changed();
+                                        }
+                                        resp
+                                    })
+                                    .inner
                                 })
                                 .inner
                             })
@@ -1098,12 +1109,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                         if offer {
                             crate::editor::values::set_scope(&ctx, None);
                         }
-                        if resp.changed() {
+                        if can_edit && resp.changed() {
                             ws.nodes.get_mut(id).unwrap().values.insert(key.clone(), Value::String(text));
                             *edited = true;
                         }
                         // The grip in its corner resizes it: down for the box, sideways for
                         // the whole block. A double-click puts both back.
+                        if can_edit {
                         let side = if theme.touch { 24.0 } else { 14.0 };
                         let grip = Rect::from_min_size(bx.right_bottom() - vec2(side + 2.0, side + 2.0), vec2(side, side));
                         let g = cui.interact(grip, cui.scope_id().with(("text-grip", id, key)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeNwSe);
@@ -1129,6 +1141,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                             }
                             *edited |= d != Vec2::ZERO;
                         }
+                        }
                         view.text_fields.push(((id.clone(), key.clone()), to_global * bx));
                     } else if widgets::is_inline_editable(f) {
                         let wr = Rect::from_min_max(pos2(r.left() + 16.0 + label_w + 6.0, r.top() + 3.0), pos2(r.right() - 12.0, r.bottom() - 3.0));
@@ -1144,7 +1157,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                             None => wr,
                         };
                         let drawn = cui.scope_builder(UiBuilder::new().id_salt(("field-ui", id, key)).max_rect(place).layout(egui::Layout::right_to_left(egui::Align::Min)), |ui| {
-                            kit::called(ui, &f.label(key), |ui| widgets::value_editor(ui, wid, f, &mut value, wr.width(), false, theme))
+                            ui.add_enabled_ui(can_edit, |ui| kit::called(ui, &f.label(key), |ui| widgets::value_editor(ui, wid, f, &mut value, wr.width(), false, theme))).inner
                         });
                         // Its own height: the row fits it, and it is centered from the next frame on.
                         view.field_heights.insert(field, drawn.response.rect.height());
@@ -1158,7 +1171,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                             }
                         }
                         let changed = drawn.inner;
-                        if changed {
+                        if can_edit && changed {
                             ws.nodes.get_mut(id).unwrap().values.insert(key.clone(), value);
                             *edited = true;
                         }
@@ -1187,27 +1200,29 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
         let head = cui.interact(layout.header, cui.scope_id().with(("head", id)), Sense::click_and_drag());
         // The block, by its name; chosen while selected.
         kit::describe_selected(&head, egui::Role::Button, is_selected, &def.name);
-        if head.hovered() {
-            ctx.set_cursor_icon(CursorIcon::Grab);
-        }
-        if head.dragged_by(PointerButton::Primary) {
-            ctx.set_cursor_icon(CursorIcon::Grabbing);
-            let d = head.drag_delta();
-            // Dragging one of several selected blocks moves them all.
-            let group = is_selected && multi.len() > 1;
-            for (nid, node) in ws.nodes.iter_mut() {
-                if nid == id || (group && multi.contains(nid)) {
-                    node.at[0] += d.x;
-                    node.at[1] += d.y;
-                }
+        if can_edit {
+            if head.hovered() {
+                ctx.set_cursor_icon(CursorIcon::Grab);
             }
-            *edited = true;
-        }
-        if head.drag_started() {
-            drag_zones = Some(fitted.clone());
-        }
-        if head.drag_stopped() {
-            dropped = Some(id.clone());
+            if head.dragged_by(PointerButton::Primary) {
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+                let d = head.drag_delta();
+                // Dragging one of several selected blocks moves them all.
+                let group = is_selected && multi.len() > 1;
+                for (nid, node) in ws.nodes.iter_mut() {
+                    if nid == id || (group && multi.contains(nid)) {
+                        node.at[0] += d.x;
+                        node.at[1] += d.y;
+                    }
+                }
+                *edited = true;
+            }
+            if head.drag_started() {
+                drag_zones = Some(fitted.clone());
+            }
+            if head.drag_stopped() {
+                dropped = Some(id.clone());
+            }
         }
         let toggle = ctx.input(|i| i.modifiers.command || i.modifiers.shift);
         if head.clicked() || body.clicked() {
@@ -1253,22 +1268,24 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
 
             let resp = cui.interact(Rect::from_center_size(spot.pos, Vec2::splat(pin_hit)), cui.scope_id().with(("pin", id, &spot.pin, spot.dir)), Sense::click_and_drag());
             kit::describe(&resp, egui::Role::Button, &format!("{} › {}", def.name, if spot.label.is_empty() { &spot.pin } else { &spot.label }));
-            if resp.hovered() {
-                ctx.set_cursor_icon(CursorIcon::Crosshair);
-            }
-            if resp.drag_started() {
-                // Dragging from a connected input picks up its (latest) wire.
-                let existing = (spot.dir == Dir::In).then(|| ws.links_into(id, &spot.pin).last().cloned()).flatten();
-                start_drag = Some(match existing {
-                    Some(link) => {
-                        ws.links.retain(|l| *l != link);
-                        *edited = true;
-                        PinEnd { node: link.from.node.clone(), pin: link.from.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), multi: false, picked_up: Some(link) }
-                    }
-                    None => PinEnd { node: id.clone(), pin: spot.pin.clone(), dir: spot.dir, ty: spot.ty.clone(), multi: spot.multi, picked_up: None },
-                });
-            } else if resp.clicked() && spot.dir == Dir::In && !spot.ty.is_action() && !connected {
-                toggle_pin = Some((id.clone(), spot.pin.clone()));
+            if can_edit {
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::Crosshair);
+                }
+                if resp.drag_started() {
+                    // Dragging from a connected input picks up its (latest) wire.
+                    let existing = (spot.dir == Dir::In).then(|| ws.links_into(id, &spot.pin).last().cloned()).flatten();
+                    start_drag = Some(match existing {
+                        Some(link) => {
+                            ws.links.retain(|l| *l != link);
+                            *edited = true;
+                            PinEnd { node: link.from.node.clone(), pin: link.from.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), multi: false, picked_up: Some(link) }
+                        }
+                        None => PinEnd { node: id.clone(), pin: spot.pin.clone(), dir: spot.dir, ty: spot.ty.clone(), multi: spot.multi, picked_up: None },
+                    });
+                } else if resp.clicked() && spot.dir == Dir::In && !spot.ty.is_action() && !connected {
+                    toggle_pin = Some((id.clone(), spot.pin.clone()));
+                }
             }
             resp.on_hover_ui(|ui| pin_tooltip(ui, spot, reg, theme));
         }
@@ -1363,7 +1380,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                     multi.clear();
                     *selected_wire = Some((ws_key.to_string(), link));
                 }
-                None => *picker = Some(Picker::new(ws_key, p, to_global.inverse() * p, None)),
+                None if can_edit => *picker = Some(Picker::new(ws_key, p, to_global.inverse() * p, None)),
+                None => {}
             }
         }
     } else if bg.clicked() {
@@ -1381,12 +1399,14 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
     if over_canvas && !typing && picker.is_none() && !recording {
         use crate::editor::keymap::{Action, consume};
         let keys = &prefs.shortcuts;
-        if consume(&ctx, keys, Action::AddBlock)
+        if can_edit
+            && consume(&ctx, keys, Action::AddBlock)
             && let Some(p) = pointer
         {
             *picker = Some(Picker::new(ws_key, p, to_global.inverse() * p, None));
         }
-        if consume(&ctx, keys, Action::AddNote)
+        if can_edit
+            && consume(&ctx, keys, Action::AddNote)
             && let Some(p) = pointer_scene
         {
             let id = ws.next_note_id();
@@ -1427,9 +1447,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
     let row = egui::Layout::left_to_right(egui::Align::Center);
     let icon = |name: &str| reg.icons.get(name).cloned();
 
-    // A workspace that is turned off says so above its blocks.
+    // Top banners: disabled workspace and/or live session view-only notice.
+    let mut top_y = 12.0;
+    let banner_h = if theme.touch { 44.0 } else { 34.0 };
     if ws.disabled {
-        let notice = Rect::from_min_size(outer.left_top() + vec2(12.0, 12.0), vec2(outer.width() - 24.0, if theme.touch { 44.0 } else { 34.0 }));
+        let notice = Rect::from_min_size(outer.left_top() + vec2(12.0, top_y), vec2(outer.width() - 24.0, banner_h));
         tools(notice, row).scope(|ui| {
             egui::Frame::new()
                 .fill(theme.panel)
@@ -1439,9 +1461,33 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(t!("This workspace is turned off: the bot leaves it out, so its blocks don't run.")).color(theme.text));
-                        if kit::button(ui, theme, t!("Turn on")).clicked() {
+                        if can_edit_ws && kit::button(ui, theme, t!("Turn on")).clicked() {
                             ws.disabled = false;
                             *edited = true;
+                        }
+                    });
+                });
+        });
+        top_y += banner_h + 6.0;
+    }
+    if in_live && !can_edit {
+        let notice = Rect::from_min_size(outer.left_top() + vec2(12.0, top_y), vec2(outer.width() - 24.0, banner_h));
+        tools(notice, row).scope(|ui| {
+            egui::Frame::new()
+                .fill(theme.panel)
+                .stroke(Stroke::new(1.0, theme.warning))
+                .corner_radius(7)
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let msg = if live_paused {
+                            t!("Editing is paused by the host.")
+                        } else {
+                            t!("View only — you can inspect blocks here, or ask the host for edit access.")
+                        };
+                        ui.label(RichText::new(msg).color(theme.text));
+                        if !live_paused && kit::button(ui, theme, t!("Request edit access")).clicked() {
+                            *live_perm_request = Some(circuit_sync::live::PermRequest::Workspace { ws: ws_key.to_string() });
                         }
                     });
                 });
@@ -1467,34 +1513,36 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
     tools(bar, row).scope(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let center = outer.center();
-        let add = tool_button(ui, theme, icon("plus").as_deref(), t!("Add block"));
-        ui_rects.insert("add-block".into(), add.rect);
-        if add.on_hover_text(t!("Add a block (Space or right-click on the canvas)")).clicked() {
-            *picker = Some(Picker::new(ws_key, center, to_global.inverse() * center, None));
+        if can_edit {
+            let add = tool_button(ui, theme, icon("plus").as_deref(), t!("Add block"));
+            ui_rects.insert("add-block".into(), add.rect);
+            if add.on_hover_text(t!("Add a block (Space or right-click on the canvas)")).clicked() {
+                *picker = Some(Picker::new(ws_key, center, to_global.inverse() * center, None));
+            }
+            if tool_button(ui, theme, icon("note").as_deref(), t!("Add note")).on_hover_text(t!("A note: a frame with a title and a description, to explain or group blocks")).clicked() {
+                let c = to_global.inverse() * center;
+                let id = ws.next_note_id();
+                ws.notes.insert(id.clone(), Note { title: t!("Note").to_string(), rect: [c.x - 210.0, c.y - 130.0, 420.0, 260.0], loose: true, ..Default::default() });
+                view.edit_note = Some(id);
+                *edited = true;
+            }
+            let snap_tip = if prefs.snap_to_grid { t!("Snap to grid is on: dropped blocks and notes line up with the grid") } else { t!("Snap to grid is off") };
+            if crate::ui::kit::styled_button(
+                ui,
+                theme,
+                egui::Button::image(egui::Image::from_uri(icon("magnet").map(|p| crate::editor::file_uri(&p)).unwrap_or_default()).tint(if prefs.snap_to_grid { theme.accent } else { theme.text_muted }).fit_to_exact_size(vec2(15.0, 15.0)))
+                    .corner_radius(7)
+                    .min_size(Vec2::splat(ui.spacing().interact_size.y.max(32.0))),
+                if prefs.snap_to_grid { mix(theme.panel, theme.accent, 0.18) } else { theme.panel },
+                Stroke::new(1.0, if prefs.snap_to_grid { with_alpha(theme.accent, 150) } else { theme.node_border }),
+            )
+            .on_hover_text(snap_tip)
+            .clicked()
+            {
+                prefs.snap_to_grid = !prefs.snap_to_grid;
+            }
+            ui.add_space(6.0);
         }
-        if tool_button(ui, theme, icon("note").as_deref(), t!("Add note")).on_hover_text(t!("A note: a frame with a title and a description, to explain or group blocks")).clicked() {
-            let c = to_global.inverse() * center;
-            let id = ws.next_note_id();
-            ws.notes.insert(id.clone(), Note { title: t!("Note").to_string(), rect: [c.x - 210.0, c.y - 130.0, 420.0, 260.0], loose: true, ..Default::default() });
-            view.edit_note = Some(id);
-            *edited = true;
-        }
-        let snap_tip = if prefs.snap_to_grid { t!("Snap to grid is on: dropped blocks and notes line up with the grid") } else { t!("Snap to grid is off") };
-        if crate::ui::kit::styled_button(
-            ui,
-            theme,
-            egui::Button::image(egui::Image::from_uri(icon("magnet").map(|p| crate::editor::file_uri(&p)).unwrap_or_default()).tint(if prefs.snap_to_grid { theme.accent } else { theme.text_muted }).fit_to_exact_size(vec2(15.0, 15.0)))
-                .corner_radius(7)
-                .min_size(Vec2::splat(ui.spacing().interact_size.y.max(32.0))),
-            if prefs.snap_to_grid { mix(theme.panel, theme.accent, 0.18) } else { theme.panel },
-            Stroke::new(1.0, if prefs.snap_to_grid { with_alpha(theme.accent, 150) } else { theme.node_border }),
-        )
-        .on_hover_text(snap_tip)
-        .clicked()
-        {
-            prefs.snap_to_grid = !prefs.snap_to_grid;
-        }
-        ui.add_space(6.0);
         if crate::ui::kit::icon_button(ui, theme, icon("zoom-out").as_deref(), "−", t!("Zoom out")).clicked() {
             view.zoom_at(outer.min, center, 1.0 / 1.25);
         }
@@ -1512,7 +1560,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
 
     // The selected block's actions, above it (or below when there is no room).
     // In one row when the block is wide enough, otherwise wrapped into two.
-    if let Some(b) = action_bar.filter(|b| outer.intersects(b.rect) && view.drag.is_none()) {
+    if can_edit && let Some(b) = action_bar.filter(|b| outer.intersects(b.rect) && view.drag.is_none()) {
         let count = if multi.contains(&b.node) { multi.len().max(1) } else { 1 };
         let many = |text: &str| if count > 1 { format!("{text} {count}") } else { text.to_string() };
         let bar_h = if theme.touch { ACTION_BAR_TOUCH_H } else { ACTION_BAR_H };
@@ -1577,7 +1625,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
     }
 
     // The selected wire's Delete button, on its middle.
-    if let Some(mid) = wire_mid.filter(|m| outer.shrink(20.0).contains(*m))
+    if can_edit
+        && let Some(mid) = wire_mid.filter(|m| outer.shrink(20.0).contains(*m))
         && let Some((_, link)) = selected_wire.clone()
     {
         let r = Rect::from_center_size(mid, vec2(124.0, 34.0));

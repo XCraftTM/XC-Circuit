@@ -206,10 +206,11 @@ impl CircuitApp {
             let has_project = self.ed.project.is_some();
             tops.push(ui.menu_button(t!("Bot"), |ui| {
                 let running = self.bot.shown_state() != BotState::Stopped;
-                if kit::menu_item(ui, if running { t!("Restart") } else { t!("Run") }, Some(self.key_label(Hotkey::Run)), has_project).clicked() {
+                let can_power = self.ed.live_can_control_bot();
+                if kit::menu_item(ui, if running { t!("Restart") } else { t!("Run") }, Some(self.key_label(Hotkey::Run)), has_project && can_power).clicked() {
                     self.bot.run_pressed(&mut self.ed, ui.ctx());
                 }
-                if kit::menu_item(ui, t!("Stop"), Some(self.key_label(Hotkey::Stop)), running).clicked() {
+                if kit::menu_item(ui, t!("Stop"), Some(self.key_label(Hotkey::Stop)), running && can_power).clicked() {
                     self.bot.stop_pressed(&mut self.ed);
                 }
                 ui.separator();
@@ -374,8 +375,9 @@ impl CircuitApp {
         let state = self.bot.shown_state();
         let remote = self.bot.hosting.remote;
         let running = state != BotState::Stopped;
+        let can_power = self.ed.live_can_control_bot();
         let stop_tip = if remote { t!("Stop the bot on its remote (Shift+F5)") } else { t!("Stop the bot (Shift+F5)") };
-        if running && kit::menu_item(ui, t!("Stop"), None, true).on_hover_text(stop_tip).clicked() {
+        if running && kit::menu_item(ui, t!("Stop"), None, can_power).on_hover_text(stop_tip).clicked() {
             self.bot.stop_pressed(&mut self.ed);
         }
         let stopping = remote && self.bot.hosting.watch.as_ref().is_some_and(|w| w.state() == "stopping");
@@ -386,10 +388,16 @@ impl CircuitApp {
             BotState::Running => t!("Restart"),
         };
         let run = egui::Button::new(RichText::new(label).font(crate::ui::fonts::semibold(ui.ctx(), 12.5)).color(crate::ui::theme::contrast_ink(theme.action))).corner_radius(kit::RADIUS_MD as u8);
-        let run = ui.add_enabled_ui(self.ed.project.is_some(), |ui| crate::ui::kit::styled_button(ui, &theme, run, theme.action, egui::Stroke::NONE)).inner;
+        let run = ui.add_enabled_ui(self.ed.project.is_some() && can_power, |ui| crate::ui::kit::styled_button(ui, &theme, run, theme.action, egui::Stroke::NONE)).inner;
         self.ed.ui_rects.insert("run".into(), run.rect);
-        let run_tip = if remote { t!("Upload what changed and start the bot on its remote (F5)") } else { t!("Run the bot (F5)") };
-        if run.on_hover_text(run_tip).clicked() {
+        let run_tip = if !can_power {
+            t!("Only the host (or guests with bot permission) can start or stop the bot.")
+        } else if remote {
+            t!("Upload what changed and start the bot on its remote (F5)")
+        } else {
+            t!("Run the bot (F5)")
+        };
+        if run.on_hover_text(run_tip).on_disabled_hover_text(run_tip).clicked() {
             self.bot.run_pressed(&mut self.ed, ui.ctx());
         }
         // Local | Server, when the project has a server that can be run from here.

@@ -546,6 +546,10 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
             ws_peers.entry(other.ws.as_str()).or_default().push((other.name.as_str(), other.color, detail));
         }
     }
+    let in_live = ed.in_live_session();
+    let can_edit_ws = ed.live_can_edit_workspaces();
+    let can_edit_cmds = ed.live_can_edit_commands();
+    let ws_editable: HashMap<&str, bool> = project.workspaces.keys().map(|k| (k.as_str(), ed.live_can_edit_blocks(k))).collect();
     let reg = &ed.reg;
 
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -555,9 +559,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
         // The project: collapses everything; dropping a workspace here takes it out of its folder.
         let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-project"), 0, Some(is_open(PROJECT_ROW)), None, &project.meta.name, false, true, 54.0, false);
         let buttons = resp.rect;
-        if row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 16.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-folder"), "folder-plus", t!("New folder")).clicked() {
+        if can_edit_ws && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 16.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-folder"), "folder-plus", t!("New folder")).clicked() {
             todo.push(Do::NewFolder(None));
-        } else if row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 40.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-ws"), "plus", t!("New workspace")).clicked() {
+        } else if can_edit_ws && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 40.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-ws"), "plus", t!("New workspace")).clicked() {
             todo.push(Do::NewWorkspace(None));
         } else if resp.clicked() {
             todo.push(Do::Toggle(PROJECT_ROW.into()));
@@ -660,6 +664,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
                 }
                 if ws.disabled {
                     tip.push(t!("Turned off: its blocks don't run. Right-click › Turn on.").to_string());
+                }
+                if in_live && !ws_editable.get(key.as_str()).copied().unwrap_or(true) {
+                    tip.push(t!("View only in this session").to_string());
                 }
                 if !peers_here.is_empty() {
                     let who: Vec<String> = peers_here
@@ -951,7 +958,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
                 let names: Vec<&str> = slash_peers.iter().map(|(n, _)| *n).collect();
                 resp.on_hover_text(tf!("Editing Slash Commands: {people}", people = names.join(", ")))
             };
-            if row_button(ui, &theme, &icons, Rect::from_center_size(pos2(resp.rect.right() - 16.0, resp.rect.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-slash-folder"), "folder-plus", t!("New folder")).clicked() {
+            if can_edit_cmds && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(resp.rect.right() - 16.0, resp.rect.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-slash-folder"), "folder-plus", t!("New folder")).clicked() {
                 todo.push(Do::SlashNewFolder(None));
             } else if resp.clicked() {
                 todo.push(Do::Toggle(SLASH_ROW.into()));
@@ -1233,7 +1240,24 @@ fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 fn apply(ed: &mut Editor, ctx: &egui::Context, todo: Vec<Do>, renaming: &mut Option<Renaming>) {
+    let can_ws = ed.live_can_edit_workspaces();
+    let can_cmd = ed.live_can_edit_commands();
     for action in todo {
+        let allowed = match &action {
+            Do::Open(_) | Do::Select(..) | Do::Toggle(_) | Do::Expand(_) | Do::Export(_) | Do::SlashCommands | Do::SlashOpen(_) => true,
+            Do::StartRename(Target::SlashFolder(_), _)
+            | Do::Rename(Target::SlashFolder(_), _)
+            | Do::SlashPlace(..)
+            | Do::SlashEnable(..)
+            | Do::SlashNewFolder(_)
+            | Do::SlashDeleteFolder(_)
+            | Do::SlashPlaceFolder(..)
+            | Do::SlashNestFolder(..) => can_cmd,
+            _ => can_ws,
+        };
+        if !allowed {
+            continue;
+        }
         let Some(project) = ed.project.as_mut() else { return };
         match action {
             Do::Open(key) => ed.actions.push(Action::OpenWorkspace(key)),

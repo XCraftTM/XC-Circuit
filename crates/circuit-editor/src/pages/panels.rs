@@ -52,6 +52,8 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
         });
         return;
     };
+    let can_edit = ed.live_can_edit_blocks(&ws_key);
+    let in_live = ed.in_live_session();
     let Editor { reg, engine, project, shapes, edited, define_ctx, ui_rects, tour_parts, .. } = ed;
     let mode = project.as_ref().and_then(|p| reg.mode(&p.meta.mode));
     let Some(ws) = project.as_mut().and_then(|p| p.workspaces.get_mut(&ws_key)) else { return };
@@ -83,6 +85,9 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
                                 .show(ui, |ui| {
                                     ui.label(RichText::new(format!("#{node_id}")).monospace().size(10.5).color(theme.text_muted));
                                 });
+                            if in_live && !can_edit {
+                                ui.label(RichText::new(t!("View only")).size(11.0).color(theme.warning));
+                            }
                         });
                     });
                     ui.label(RichText::new(tf!("by {author} (v{version})", author = def.author, version = def.version)).size(11.0).color(theme.text_muted));
@@ -114,7 +119,7 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
                         }
                         // An advanced field that can only be connected: the chip puts its pin on the block.
                         let only_advanced = f.advanced && f.pin == PinMode::Only;
-                        if (matches!(f.pin, PinMode::Auto | PinMode::Pin) || only_advanced) && source.is_none() {
+                        if can_edit && (matches!(f.pin, PinMode::Auto | PinMode::Pin) || only_advanced) && source.is_none() {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 // The chip shows whether it's on; the fonts have no filled circle.
                                 let text = t!("pin");
@@ -157,7 +162,10 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
                     } else {
                         let mut value = ws.nodes[&node_id].values.get(key).cloned().or_else(|| f.default.clone()).unwrap_or(Value::Null);
                         let id = ui.scope_id().with(("inspector", &node_id, key));
-                        if kit::called(ui, &f.label(key), |ui| widgets::value_editor(ui, id, f, &mut value, ui.available_width(), true, &theme)) {
+                        let changed = ui
+                            .add_enabled_ui(can_edit, |ui| kit::called(ui, &f.label(key), |ui| widgets::value_editor(ui, id, f, &mut value, ui.available_width(), true, &theme)))
+                            .inner;
+                        if changed && can_edit {
                             ws.nodes.get_mut(&node_id).unwrap().values.insert(key.clone(), value);
                             *edited = true;
                         }

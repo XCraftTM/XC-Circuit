@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use circuit_core::Workspace;
 use circuit_plugins::Registry;
 use circuit_runner::live_link::{Event, PUBLIC_RELAY, Wire};
-use circuit_sync::live::{ActivityEntry, Blocks, Docs, GuestSide, HostSide, META, Msg, Perms, Power, Presence};
+use circuit_sync::live::{ActivityEntry, Blocks, Docs, GuestSide, HostSide, META, Msg, PermRequest, Perms, Power, Presence, RolePreset};
 use circuit_sync::{Side, json};
 use eframe::egui::{self, FontId, RichText, ScrollArea, Stroke, vec2};
 use serde_json::Value;
@@ -203,6 +203,14 @@ pub struct LiveUi {
     activity: Vec<LiveActivity>,
     /// Optional actor id filter for the activity log (`None` = everyone).
     activity_filter: Option<String>,
+    /// Default role granted to newly arriving guests (Host setting, defaults to Viewer).
+    default_role: Option<RolePreset>,
+    /// Guests whose fine-grained permission matrix is expanded in the Host panel.
+    expanded_guests: BTreeSet<String>,
+    /// Pending guest access requests awaiting Host approval: `(guest_id, guest_name, request)`.
+    pending_requests: Vec<(String, String, PermRequest)>,
+    /// Rate-limits outgoing guest access requests.
+    last_request_sent: Option<Instant>,
     /// The window, for the wire to wake when something arrives.
     ctx: Option<egui::Context>,
     /// A guest: what came while the session's copy wasn't open yet.
@@ -416,12 +424,16 @@ impl LiveUi {
         match Wire::host(&self.relay, self.wake()) {
             Ok(wire) => {
                 let mut side = HostSide::new(self.name.trim(), VERSION, docs);
+                side.default_perms = Perms::from_preset(self.default_role.unwrap_or(RolePreset::Viewer));
                 // The plugins a guest may lack: all but the app's own.
                 self.plugin_dirs = ed.reg.plugins.iter().filter(|p| !ed.bundled_plugins.contains(&p.manifest.id) && !ed.optional_plugins.iter().any(|(id, _)| *id == p.manifest.id)).map(|p| (p.manifest.id.clone(), p.manifest.version.clone(), p.dir.clone())).collect();
                 side.plugins = self.plugin_dirs.iter().map(|(id, version, _)| (id.clone(), version.clone())).collect();
                 self.activity.clear();
                 self.activity_filter = None;
                 self.guest_power_at = None;
+                self.expanded_guests.clear();
+                self.pending_requests.clear();
+                self.last_request_sent = None;
                 self.session = Some(Session { wire, role: Role::Host { side, files: other_files(&root), invite: None }, seen: Some((ed.history.revision(), ed.live_revision)), looked: Instant::now() });
                 self.said = None;
             }
@@ -440,6 +452,9 @@ impl LiveUi {
                 self.activity.clear();
                 self.activity_filter = None;
                 self.guest_power_at = None;
+                self.expanded_guests.clear();
+                self.pending_requests.clear();
+                self.last_request_sent = None;
                 self.session = Some(Session { wire, role: Role::Guest { side: GuestSide::new(), name: self.name.trim().to_string(), folder, welcomed: false }, seen: None, looked: Instant::now() });
                 self.said = None;
             }
@@ -457,6 +472,9 @@ impl LiveUi {
         self.activity.clear();
         self.activity_filter = None;
         self.guest_power_at = None;
+        self.expanded_guests.clear();
+        self.pending_requests.clear();
+        self.last_request_sent = None;
         self.bot = None;
         if self.session.take().is_some() {
             self.said = Some((true, t!("The session is over.").into()));
@@ -467,7 +485,9 @@ impl LiveUi {
     /// A guest's Run or Stop: asked of the host, when the guest may.
     pub fn ask_power(&mut self, ed: &mut Editor, action: Power) {
         let Some(Session { wire, role: Role::Guest { side, .. }, .. }) = self.session.as_ref() else { return };
-        if side.perms.power {
+        if side.paused {
+            ed.log(Level::Warn, t!("Editing is paused by the host."));
+        } else if side.perms.power {
             wire.send(None, serde_json::to_value(Msg::Power { action }).unwrap_or_default());
         } else {
             ed.log(Level::Warn, t!("The bot runs at the session's host: only they can start it."));
@@ -481,6 +501,7 @@ impl LiveUi {
             Role::Host { .. } => None,
             Role::Guest { side, .. } => Some(side.perms.clone()),
         });
+        ed.live_paused = matches!(self.session.as_ref().map(|s| &s.role), Some(Role::Guest { side, .. }) if side.paused);
         if self.session.is_none() {
             if !ed.live_others.is_empty() {
                 ed.live_others.clear();
@@ -488,6 +509,7 @@ impl LiveUi {
             if !ed.live_edits.is_empty() {
                 ed.live_edits.clear();
             }
+            ed.live_perm_request = None;
             return;
         }
         let wake = self.wake();
@@ -551,6 +573,8 @@ impl LiveUi {
                         session.wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
                     }
                     self.others.remove(&id);
+                    self.expanded_guests.remove(&id);
+                    self.pending_requests.retain(|(gid, _, _)| gid != &id);
                     if let Some(name) = left_name {
                         let entry = ActivityEntry {
                             who_id: id,
@@ -644,6 +668,13 @@ impl LiveUi {
                     if let Some(notice) = turn.notice {
                         ed.log(Level::Info, notice);
                     }
+                    if let Some((gid, gname, req)) = turn.perm_request {
+                        let text = describe_request(&gname, &req, ed.project.as_ref());
+                        self.pending_requests.retain(|(existing, _, _)| existing != &gid);
+                        self.pending_requests.push((gid, gname, req));
+                        ed.notes.push((Level::Info, text.clone()));
+                        ed.log(Level::Info, text);
+                    }
                     self.record_and_broadcast(activity_out, &session.wire);
                 }
                 (Role::Guest { name, side, welcomed, .. }, Event::Joined) => {
@@ -692,6 +723,15 @@ impl LiveUi {
                         for entry in turn.activity {
                             self.record_activity(entry);
                         }
+                    }
+                    if turn.perms_changed {
+                        let msg = if side.paused {
+                            tf!("{host} paused editing in this session.", host = side.host)
+                        } else {
+                            tf!("{host} updated your role: {role}", host = side.host, role = role_name(side.perms.preset()))
+                        };
+                        ed.notes.push((Level::Info, msg.clone()));
+                        ed.log(Level::Info, msg);
                     }
                     if let Some(notice) = turn.notice {
                         ed.log(Level::Warn, notice.clone());
@@ -791,9 +831,14 @@ impl LiveUi {
             self.activity.clear();
             self.activity_filter = None;
             self.guest_power_at = None;
+            self.expanded_guests.clear();
+            self.pending_requests.clear();
+            self.last_request_sent = None;
             ed.live_others.clear();
             ed.live_edits.clear();
             ed.live_perms = None;
+            ed.live_paused = false;
+            ed.live_perm_request = None;
             self.bot = None;
             self.given_servers = None;
             self.given_profile = None;
@@ -813,6 +858,20 @@ impl LiveUi {
             Role::Guest { welcomed, folder, .. } => *welcomed && self.retry.is_none() && ed.project.as_ref().is_some_and(|p| p.root == *folder),
             Role::Host { .. } => true,
         };
+        // Forward a guest's queued "Request edit access" click to the host (rate-limited).
+        if let Some(request) = ed.live_perm_request.take()
+            && let Role::Guest { side, .. } = &session.role
+            && ready
+            && !side.paused
+        {
+            if self.last_request_sent.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+                session.wire.send(None, serde_json::to_value(Msg::RequestPerms { request }).unwrap_or_default());
+                self.last_request_sent = Some(Instant::now());
+                ed.notes.push((Level::Info, t!("Asked the host for edit access.").into()));
+            } else {
+                ed.notes.push((Level::Info, t!("Already asked the host — waiting for their reply.").into()));
+            }
+        }
         if ready && (session.seen != Some(revision) || typed) && session.looked.elapsed() > Duration::from_millis(200) {
             session.seen = Some(revision);
             session.looked = Instant::now();
@@ -1013,11 +1072,12 @@ impl LiveUi {
                 builder: o.builder.clone(),
             })
             .collect();
-        // Refresh live_perms in case guest perms changed during this poll.
+        // Refresh live_perms and live_paused in case guest perms changed during this poll.
         ed.live_perms = Some(match &session.role {
             Role::Host { .. } => None,
             Role::Guest { side, .. } => Some(side.perms.clone()),
         });
+        ed.live_paused = matches!(&session.role, Role::Guest { side, .. } if side.paused);
         let seen_now = session.seen;
         self.session = Some(session);
         // What arrives wakes the window itself (see `wake`): drawn again
@@ -1050,6 +1110,13 @@ impl LiveUi {
         let mut kick: Option<String> = None;
         let mut jump: Option<JumpTarget> = None;
         let mut clear_activity = false;
+        let mut set_default_role: Option<RolePreset> = None;
+        let mut set_locked: Option<bool> = None;
+        let mut set_paused: Option<bool> = None;
+        let mut bulk_role: Option<RolePreset> = None;
+        let mut approve_req: Option<(String, String, PermRequest)> = None;
+        let mut dismiss_req: Option<String> = None;
+        let mut guest_req_editor = false;
         let my_here = self.here.as_ref().map(|(p, _)| p.clone());
         let project_ref = ed.project.as_ref();
         dialog::tab(
@@ -1073,6 +1140,11 @@ impl LiveUi {
                             ui.add_space(6.0);
                             kit::section(ui, &theme, t!("Host a session"));
                             kit::field(ui, &theme, t!("Relay"), Some(t!("Where the session meets: the public relay, or your own host's address.")), |ui| kit::text_input(ui, &mut self.relay, PUBLIC_RELAY, false));
+                            let mut def = self.default_role.unwrap_or(RolePreset::Viewer);
+                            kit::field(ui, &theme, t!("New guests join as"), Some(t!("You can change each person's role at any time.")), |ui| {
+                                role_dropdown(ui, ui.scope_id().with("live-default-role-pre"), &mut def, false)
+                            });
+                            self.default_role = Some(def);
                             ui.add_enabled_ui(has_project && !self.name.trim().is_empty(), |ui| {
                                 start = kit::primary_button(ui, &theme, t!("Start a session for this project")).clicked();
                             });
@@ -1105,7 +1177,82 @@ impl LiveUi {
                                 }
                             }
                             ui.add_space(8.0);
-                            kit::section(ui, &theme, t!("People here"));
+                            kit::section(ui, &theme, t!("Session access"));
+                            egui::Frame::new()
+                                .fill(theme.panel_header)
+                                .stroke(Stroke::new(1.0, theme.line))
+                                .corner_radius(7)
+                                .inner_margin(egui::Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new(t!("New guests join as")).size(12.0).color(theme.text_muted));
+                                        let cur_def = side.default_perms.preset();
+                                        let mut picked = if cur_def == RolePreset::Custom { RolePreset::Viewer } else { cur_def };
+                                        if role_dropdown(ui, ui.scope_id().with("live-default-role-active"), &mut picked, false) {
+                                            set_default_role = Some(picked);
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let mut locked = side.locked;
+                                        if kit::checkbox(ui, &theme, &mut locked, t!("Lock session"))
+                                            .on_hover_text(t!("Stops new people from joining. Guests already in the session can still reconnect."))
+                                            .changed()
+                                        {
+                                            set_locked = Some(locked);
+                                        }
+                                        let mut paused = side.paused;
+                                        if kit::checkbox(ui, &theme, &mut paused, t!("Pause guest edits"))
+                                            .on_hover_text(t!("Temporarily switches every guest to view-only without changing their roles."))
+                                            .changed()
+                                        {
+                                            set_paused = Some(paused);
+                                        }
+                                    });
+                                });
+                            if !self.pending_requests.is_empty() {
+                                ui.add_space(8.0);
+                                egui::Frame::new()
+                                    .fill(crate::ui::theme::with_alpha(theme.warning, 22))
+                                    .stroke(Stroke::new(1.0, crate::ui::theme::with_alpha(theme.warning, 130)))
+                                    .corner_radius(7)
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(t!("Access requests")).font(crate::ui::fonts::semibold(ui.ctx(), 12.0)).color(theme.warning));
+                                        ui.add_space(4.0);
+                                        for (gid, gname, req) in &self.pending_requests {
+                                            ui.horizontal_wrapped(|ui| {
+                                                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                                                ui.painter().circle_filled(dot.center(), 3.6, colour_of(gid));
+                                                ui.label(RichText::new(describe_request(gname, req, project_ref)).size(12.0).color(theme.text));
+                                                if kit::primary_button(ui, &theme, t!("Approve")).clicked() {
+                                                    approve_req = Some((gid.clone(), gname.clone(), req.clone()));
+                                                }
+                                                if kit::secondary_button(ui, &theme, t!("Dismiss")).clicked() {
+                                                    dismiss_req = Some(gid.clone());
+                                                }
+                                            });
+                                        }
+                                    });
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(t!("People here")).font(crate::ui::fonts::semibold(ui.ctx(), 13.0)).color(theme.text));
+                                if side.guests.len() >= 2 {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if kit::link(ui, &theme, t!("All Editor"), FontId::proportional(11.5)).clicked() {
+                                            bulk_role = Some(RolePreset::Editor);
+                                        }
+                                        ui.label(RichText::new("·").size(11.5).color(theme.text_muted));
+                                        if kit::link(ui, &theme, t!("All Viewer"), FontId::proportional(11.5)).clicked() {
+                                            bulk_role = Some(RolePreset::Viewer);
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(4.0);
                             // The host (you) at top.
                             person_row(ui, &theme, "host", side.name(), Some(t!("You")), my_here.as_ref(), project_ref, false, &mut jump);
                             if side.guests.is_empty() {
@@ -1125,65 +1272,122 @@ impl LiveUi {
                                         person_row(ui, &theme, id, &guest.name, None, presence, project_ref, true, &mut jump);
                                         ui.add_space(4.0);
                                         let mut perms = guest.perms.clone();
+                                        let mut role = perms.preset();
+                                        let expanded = self.expanded_guests.contains(id);
+                                        let is_custom = role == RolePreset::Custom;
                                         ui.horizontal_wrapped(|ui| {
-                                            kit::checkbox(ui, &theme, &mut perms.power, t!("The bot (start, stop)"));
-                                            kit::checkbox(ui, &theme, &mut perms.commands, t!("Slash commands"));
-                                            kit::checkbox(ui, &theme, &mut perms.workspaces, t!("Workspaces"));
-                                            let mut all = perms.blocks == Blocks::All;
-                                            if kit::checkbox(ui, &theme, &mut all, t!("Blocks, everywhere")).changed() {
-                                                perms.blocks = if all { Blocks::All } else { Blocks::None };
+                                            if role_dropdown(ui, ui.scope_id().with(("guest-role", id)), &mut role, is_custom) && role != RolePreset::Custom {
+                                                perms = Perms::from_preset(role);
                                             }
-                                            kit::checkbox(ui, &theme, &mut perms.servers, t!("Servers, channels, roles")).on_hover_text(t!("Lets the guest pick from the bot's servers, channels and roles, which you read with the bot's token. Without it a field only shows the id in it."));
-                                            kit::checkbox(ui, &theme, &mut perms.values, t!("Values on wires")).on_hover_text(t!("Lets the guest see what went through the wires when the bot ran: real members' names and messages. Which blocks ran and what failed, every guest sees."));
-                                            if kit::link(ui, &theme, t!("Send away"), FontId::proportional(12.0)).clicked() {
-                                                kick = Some(id.clone());
+                                            let toggle_label = if expanded { t!("Hide permissions") } else { t!("Permissions…") };
+                                            if kit::link(ui, &theme, toggle_label, FontId::proportional(11.5)).clicked() {
+                                                if expanded {
+                                                    self.expanded_guests.remove(id);
+                                                } else {
+                                                    self.expanded_guests.insert(id.clone());
+                                                }
                                             }
-                                        });
-                                        if perms.blocks != Blocks::All {
-                                            let mut only: BTreeSet<String> = match &perms.blocks {
-                                                Blocks::Only(keys) => keys.clone(),
-                                                _ => BTreeSet::new(),
-                                            };
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.label(RichText::new(t!("Blocks in:")).size(12.0).color(theme.text_muted));
-                                                for (key, name) in &workspaces {
-                                                    let mut on = only.contains(key);
-                                                    if kit::checkbox(ui, &theme, &mut on, name.as_str()).changed() {
-                                                        if on { only.insert(key.clone()) } else { only.remove(key) };
-                                                    }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if kit::link(ui, &theme, t!("Send away"), FontId::proportional(11.5)).clicked() {
+                                                    kick = Some(id.clone());
                                                 }
                                             });
-                                            perms.blocks = if only.is_empty() { Blocks::None } else { Blocks::Only(only) };
+                                        });
+                                        if expanded {
+                                            ui.add_space(4.0);
+                                            ui.separator();
+                                            ui.add_space(2.0);
+                                            ui.label(RichText::new(t!("Editing")).size(11.0).color(theme.text_muted));
+                                            ui.horizontal_wrapped(|ui| {
+                                                let mut all = perms.blocks == Blocks::All;
+                                                if kit::checkbox(ui, &theme, &mut all, t!("Blocks, everywhere")).changed() {
+                                                    perms.blocks = if all { Blocks::All } else { Blocks::None };
+                                                }
+                                                kit::checkbox(ui, &theme, &mut perms.commands, t!("Slash commands"));
+                                                kit::checkbox(ui, &theme, &mut perms.workspaces, t!("Workspaces"));
+                                            });
+                                            if perms.blocks != Blocks::All && !workspaces.is_empty() {
+                                                let mut only: BTreeSet<String> = match &perms.blocks {
+                                                    Blocks::Only(keys) => keys.clone(),
+                                                    _ => BTreeSet::new(),
+                                                };
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(RichText::new(t!("Blocks in:")).size(11.5).color(theme.text_muted));
+                                                    for (key, name) in &workspaces {
+                                                        let mut on = only.contains(key);
+                                                        if kit::checkbox(ui, &theme, &mut on, name.as_str()).changed() {
+                                                            if on { only.insert(key.clone()) } else { only.remove(key) };
+                                                        }
+                                                    }
+                                                });
+                                                perms.blocks = if only.is_empty() { Blocks::None } else { Blocks::Only(only) };
+                                            }
+                                            ui.add_space(4.0);
+                                            ui.label(RichText::new(t!("Bot and data")).size(11.0).color(theme.text_muted));
+                                            ui.horizontal_wrapped(|ui| {
+                                                kit::checkbox(ui, &theme, &mut perms.power, t!("The bot (start, stop)"));
+                                                kit::checkbox(ui, &theme, &mut perms.servers, t!("Servers, channels, roles")).on_hover_text(t!("Lets the guest pick from the bot's servers, channels and roles, which you read with the bot's token. Without it a field only shows the id in it."));
+                                                kit::checkbox(ui, &theme, &mut perms.values, t!("Values on wires")).on_hover_text(t!("Lets the guest see what went through the wires when the bot ran: real members' names and messages. Which blocks ran and what failed, every guest sees."));
+                                            });
                                         }
                                         if perms != guest.perms {
                                             allow.push((id.clone(), perms));
                                         }
                                     });
                             }
-                            ui.add_space(4.0);
-                            kit::caption(ui, &theme, t!("A new guest only watches. Tick what each may change; you can change it at any time."));
                             true
                         }
                         Some(Role::Guest { side, name, welcomed, .. }) => {
                             if *welcomed {
-                                kit::done_label(ui, tf!("You are in {name}'s session", name = side.host), theme.action);
-                                let p = &side.perms;
-                                let mut may: Vec<&str> = Vec::new();
-                                if p.power {
-                                    may.push(t!("the bot"));
+                                ui.horizontal_wrapped(|ui| {
+                                    kit::done_label(ui, tf!("You are in {name}'s session", name = side.host), theme.action);
+                                    let (badge_text, badge_color) = if side.paused {
+                                        (t!("Paused"), theme.warning)
+                                    } else {
+                                        let role = side.perms.preset();
+                                        let col = match role {
+                                            RolePreset::Viewer => theme.text_muted,
+                                            RolePreset::Editor | RolePreset::Custom => theme.accent,
+                                            RolePreset::CoHost => theme.action,
+                                        };
+                                        (role_name(role), col)
+                                    };
+                                    role_badge(ui, &theme, badge_text, badge_color);
+                                });
+                                if side.paused {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(t!("Editing is paused by the host. Your permissions will resume when they unpause.")).size(12.0).color(theme.warning));
+                                } else {
+                                    let p = &side.perms;
+                                    let mut may: Vec<String> = Vec::new();
+                                    if p.power {
+                                        may.push(t!("the bot").into());
+                                    }
+                                    if p.commands {
+                                        may.push(t!("slash commands").into());
+                                    }
+                                    if p.workspaces {
+                                        may.push(t!("workspaces").into());
+                                    }
+                                    match &p.blocks {
+                                        Blocks::All => may.push(t!("blocks, everywhere").into()),
+                                        Blocks::Only(keys) => {
+                                            let names: Vec<String> = keys
+                                                .iter()
+                                                .map(|k| project_ref.and_then(|pr| pr.workspaces.get(k)).map(|w| w.name.clone()).unwrap_or_else(|| k.clone()))
+                                                .collect();
+                                            may.push(tf!("blocks in {list}", list = names.join(", ")));
+                                        }
+                                        Blocks::None => {}
+                                    }
+                                    ui.label(if may.is_empty() { t!("You are watching: the host hasn't let you change anything yet.").to_string() } else { tf!("You may change: {list}", list = may.join(", ")) });
+                                    if p.preset() == RolePreset::Viewer {
+                                        ui.add_space(4.0);
+                                        if kit::secondary_button(ui, &theme, t!("Request edit access")).clicked() {
+                                            guest_req_editor = true;
+                                        }
+                                    }
                                 }
-                                if p.commands {
-                                    may.push(t!("slash commands"));
-                                }
-                                if p.workspaces {
-                                    may.push(t!("workspaces"));
-                                }
-                                match &p.blocks {
-                                    Blocks::All => may.push(t!("blocks, everywhere")),
-                                    Blocks::Only(_) => may.push(t!("blocks, in some workspaces")),
-                                    Blocks::None => {}
-                                }
-                                ui.label(if may.is_empty() { t!("You are watching: the host hasn't let you change anything yet.").to_string() } else { tf!("You may change: {list}", list = may.join(", ")) });
                                 if let Some(state) = &self.bot {
                                     ui.label(match state.as_str() {
                                         "running" => t!("The bot is running at the host's."),
@@ -1238,15 +1442,70 @@ impl LiveUi {
         if clear_activity {
             self.activity.clear();
         }
+        if guest_req_editor {
+            ed.live_perm_request = Some(PermRequest::Editor);
+        }
         if let Some(target) = jump {
             jump_to(ed, target);
         }
-        let mut kicked_entry: Option<ActivityEntry> = None;
+        let mut host_log_entries: Vec<ActivityEntry> = Vec::new();
         if let Some(Session { wire, role: Role::Host { side, .. }, .. }) = self.session.as_mut() {
+            let host_name = side.name().to_string();
+            let host_entry = |summary: String| ActivityEntry {
+                who_id: "host".into(),
+                who: host_name.clone(),
+                summary,
+                ws: None,
+                node: None,
+                builder: None,
+                verb: None,
+            };
+            if let Some(role) = set_default_role {
+                self.default_role = Some(role);
+                side.default_perms = Perms::from_preset(role);
+            }
+            if let Some(locked) = set_locked {
+                side.locked = locked;
+                host_log_entries.push(host_entry(if locked { t!("Locked the session").into() } else { t!("Unlocked the session").into() }));
+            }
+            if let Some(paused) = set_paused {
+                for (to, msg) in side.set_paused(paused) {
+                    wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
+                }
+                host_log_entries.push(host_entry(if paused { t!("Paused guest edits").into() } else { t!("Resumed guest edits").into() }));
+            }
+            if let Some(role) = bulk_role {
+                for (to, msg) in side.allow_all(Perms::from_preset(role)) {
+                    wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
+                }
+                host_log_entries.push(host_entry(tf!("Set everyone's role to {role}", role = role_name(role))));
+            }
+            if let Some((gid, gname, req)) = approve_req {
+                self.pending_requests.retain(|(id, _, _)| id != &gid);
+                if let Some(guest) = side.guests.get(&gid) {
+                    let mut next = guest.perms.clone();
+                    next.grant(&req);
+                    for (to, msg) in side.allow(&gid, next) {
+                        wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
+                    }
+                    host_log_entries.push(host_entry(tf!("Approved {name}'s access request", name = gname)));
+                }
+            }
+            if let Some(gid) = dismiss_req {
+                self.pending_requests.retain(|(id, _, _)| id != &gid);
+            }
             for (id, perms) in allow {
+                let gname = side.guests.get(&id).map(|g| g.name.clone()).unwrap_or_else(|| "Guest".into());
+                let role = perms.preset();
                 for (to, msg) in side.allow(&id, perms) {
                     wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
                 }
+                let summary = if role == RolePreset::Custom {
+                    tf!("Updated {name}'s permissions", name = gname)
+                } else {
+                    tf!("Set {name}'s role to {role}", name = gname, role = role_name(role))
+                };
+                host_log_entries.push(host_entry(summary));
             }
             if let Some(id) = kick {
                 let kicked_name = side.guests.get(&id).map(|g| g.name.clone());
@@ -1255,8 +1514,10 @@ impl LiveUi {
                     wire.send(to.as_deref(), serde_json::to_value(&msg).unwrap_or_default());
                 }
                 self.others.remove(&id);
+                self.expanded_guests.remove(&id);
+                self.pending_requests.retain(|(gid, _, _)| gid != &id);
                 if let Some(name) = kicked_name {
-                    kicked_entry = Some(ActivityEntry {
+                    host_log_entries.push(ActivityEntry {
                         who_id: id,
                         who: name,
                         summary: t!("Removed from the session").into(),
@@ -1268,10 +1529,12 @@ impl LiveUi {
                 }
             }
         }
-        if let Some(entry) = kicked_entry {
-            self.record_activity(entry.clone());
+        if !host_log_entries.is_empty() {
+            for e in &host_log_entries {
+                self.record_activity(e.clone());
+            }
             if let Some(session) = self.session.as_ref() {
-                session.wire.send(None, serde_json::to_value(Msg::Activity { entries: vec![entry] }).unwrap_or_default());
+                session.wire.send(None, serde_json::to_value(Msg::Activity { entries: host_log_entries }).unwrap_or_default());
             }
         }
         if start {
@@ -1283,12 +1546,72 @@ impl LiveUi {
         if end {
             self.end();
             ed.live_perms = None;
+            ed.live_paused = false;
+            ed.live_perm_request = None;
             ed.live_others.clear();
             ed.live_edits.clear();
         }
         if close {
             self.open = false;
         }
+    }
+}
+
+/// Plain-English label for a guest role preset.
+fn role_name(role: RolePreset) -> &'static str {
+    match role {
+        RolePreset::Viewer => t!("Viewer"),
+        RolePreset::Editor => t!("Editor"),
+        RolePreset::CoHost => t!("Co-host"),
+        RolePreset::Custom => t!("Custom"),
+    }
+}
+
+/// Compact pill badge for displaying a guest's current role or paused state.
+fn role_badge(ui: &mut egui::Ui, _theme: &crate::ui::theme::Theme, text: &str, color: egui::Color32) {
+    egui::Frame::new()
+        .fill(crate::ui::theme::with_alpha(color, 28))
+        .stroke(Stroke::new(1.0, crate::ui::theme::with_alpha(color, 120)))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).font(crate::ui::fonts::semibold(ui.ctx(), 11.0)).color(color));
+        });
+}
+
+/// Role selector dropdown (`Viewer` / `Editor` / `Co-host`, plus `Custom` when already customized).
+fn role_dropdown(ui: &mut egui::Ui, id: egui::Id, role: &mut RolePreset, show_custom: bool) -> bool {
+    let mut changed = false;
+    kit::dropdown(ui, id, 108.0, role_name(*role), |ui| {
+        for preset in [RolePreset::Viewer, RolePreset::Editor, RolePreset::CoHost] {
+            let tip = match preset {
+                RolePreset::Viewer => t!("Watch only: inspect blocks and live previews"),
+                RolePreset::Editor => t!("Edit blocks everywhere, slash commands and workspaces"),
+                RolePreset::CoHost => t!("Full access: editing, bot control, server pickers and wire values"),
+                RolePreset::Custom => "",
+            };
+            if kit::option(ui, *role == preset, role_name(preset)).on_hover_text(tip).clicked() && *role != preset {
+                *role = preset;
+                changed = true;
+            }
+        }
+        if show_custom {
+            let _ = kit::option(ui, *role == RolePreset::Custom, role_name(RolePreset::Custom));
+        }
+    });
+    changed
+}
+
+/// Plain-English description of a guest's access request.
+fn describe_request(name: &str, request: &PermRequest, project: Option<&circuit_core::Project>) -> String {
+    match request {
+        PermRequest::Workspace { ws } => {
+            let ws_name = project.and_then(|p| p.workspaces.get(ws)).map(|w| w.name.as_str()).unwrap_or(ws);
+            tf!("{name} asked to edit blocks in {ws}", name = name, ws = ws_name)
+        }
+        PermRequest::Commands => tf!("{name} asked to edit slash commands", name = name),
+        PermRequest::Power => tf!("{name} asked to start and stop the bot", name = name),
+        PermRequest::Editor => tf!("{name} asked for edit access", name = name),
     }
 }
 
@@ -2252,6 +2575,27 @@ mod tests {
         let p_slash = Presence { builder: Some("slash".into()), ..Default::default() };
         assert_eq!(describe_location(Some(&p_slash), ed.project.as_ref()), "Slash Commands");
         assert_eq!(describe_location(None, ed.project.as_ref()), "Idle");
+
+        // Role labels, request descriptions, and local read-only editor guardrails.
+        assert_eq!(role_name(RolePreset::Viewer), "Viewer");
+        assert_eq!(role_name(RolePreset::Editor), "Editor");
+        assert_eq!(role_name(RolePreset::CoHost), "Co-host");
+        assert_eq!(role_name(RolePreset::Custom), "Custom");
+        assert_eq!(describe_request("Grace", &PermRequest::Workspace { ws: "main".into() }, ed.project.as_ref()), "Grace asked to edit blocks in Main");
+        assert_eq!(describe_request("Grace", &PermRequest::Commands, ed.project.as_ref()), "Grace asked to edit slash commands");
+        assert_eq!(describe_request("Grace", &PermRequest::Editor, ed.project.as_ref()), "Grace asked for edit access");
+
+        // Viewer guest cannot mutate blocks locally; Editor guest can; paused guest cannot.
+        ed.live_perms = Some(Some(Perms::viewer()));
+        ed.live_paused = false;
+        assert!(!ed.live_can_edit_blocks("main") && !ed.live_can_edit_workspaces() && !ed.live_can_edit_commands() && !ed.live_can_control_bot());
+        assert!(ed.add_node("main", "core.log", egui::Pos2::ZERO).is_none());
+        ed.live_perms = Some(Some(Perms::editor()));
+        assert!(ed.live_can_edit_blocks("main") && ed.live_can_edit_workspaces() && ed.live_can_edit_commands() && !ed.live_can_control_bot());
+        assert!(ed.add_node("main", "core.log", egui::Pos2::ZERO).is_some());
+        ed.live_paused = true;
+        assert!(!ed.live_can_edit_blocks("main") && !ed.live_can_edit_workspaces() && !ed.live_can_edit_commands());
+        assert!(ed.add_node("main", "core.log", egui::Pos2::ZERO).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

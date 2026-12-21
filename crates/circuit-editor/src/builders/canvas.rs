@@ -413,6 +413,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     let live_key = super::live_key(super::Kind::Canvas, &ws, &node, &key);
     let in_live = ed.in_live_session();
     let can_edit = ed.live_can_edit_blocks(&ws);
+    let paused = ed.live_paused;
     let peers = super::peers_in_builder(ed, &live_key);
     let reg_icons = ed.reg.icons.clone();
     // Texts offer the values of earlier blocks after `${`.
@@ -422,7 +423,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     let icon = reg_icons.get("palette").cloned();
     let icons = Icons::new(ed);
     let Some(edit) = ed.builders.get_canvas_mut(id) else { return };
-    let (mut apply, mut close, mut cancel) = (false, false, false);
+    let (mut apply, mut close, mut cancel, mut req_access) = (false, false, false, false);
     dialog::tab(
         ui,
         &theme,
@@ -437,7 +438,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             // In a narrow tab the picture goes on top, the two lists of
             // settings below it, and the preview values to the right one's end.
             Part::Body if ui.available_width() < 250.0 + 12.0 + 420.0 + 12.0 + 300.0 => {
-                super::live_banner(ui, &theme, &reg_icons, &peers, in_live && !can_edit, edit.missing);
+                req_access |= super::live_banner(ui, &theme, &reg_icons, &peers, in_live && !can_edit, paused, edit.missing);
                 let room = (dialog::remaining_height(ui, 300.0) * 0.42).max(140.0);
                 preview(ui, &theme, edit, room);
                 ui.add_space(10.0);
@@ -458,7 +459,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
                 });
             }
             Part::Body => {
-                super::live_banner(ui, &theme, &reg_icons, &peers, in_live && !can_edit, edit.missing);
+                req_access |= super::live_banner(ui, &theme, &reg_icons, &peers, in_live && !can_edit, paused, edit.missing);
                 let h = dialog::remaining_height(ui, 460.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(250.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -503,6 +504,9 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         },
     );
     crate::editor::values::set_scope(ui.ctx(), None);
+    if req_access {
+        ed.live_perm_request = Some(circuit_sync::live::PermRequest::Workspace { ws: ws.clone() });
+    }
     if apply {
         let Some(edit) = ed.builders.get_canvas(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());

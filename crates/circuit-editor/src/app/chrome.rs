@@ -141,13 +141,18 @@ impl CircuitApp {
         let has_project = self.ed.project.is_some();
         let mut left = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let running = shown != BotState::Stopped;
-        let tip = match (&remote, running) {
-            (Some((_, tip, _)), true) => format!("{tip}\n{}", t!("Click to stop it (Shift+F5)")),
-            (Some((_, tip, _)), false) => format!("{tip}\n{}", t!("Click to upload and start it (F5)")),
-            (None, true) => t!("Stop the bot (Shift+F5)").to_string(),
-            (None, false) => t!("Run the bot (F5)").to_string(),
+        let can_power = self.ed.live_can_control_bot();
+        let tip = if !can_power {
+            t!("Only the host (or guests with bot permission) can start or stop the bot.").to_string()
+        } else {
+            match (&remote, running) {
+                (Some((_, tip, _)), true) => format!("{tip}\n{}", t!("Click to stop it (Shift+F5)")),
+                (Some((_, tip, _)), false) => format!("{tip}\n{}", t!("Click to upload and start it (F5)")),
+                (None, true) => t!("Stop the bot (Shift+F5)").to_string(),
+                (None, false) => t!("Run the bot (F5)").to_string(),
+            }
         };
-        if status_item(&mut left, &t, Some(dot), state).on_hover_text(tip).clicked() && has_project {
+        if status_item(&mut left, &t, Some(dot), state).on_hover_text(tip).clicked() && has_project && can_power {
             if running { self.bot.stop_pressed(&mut self.ed) } else { self.bot.run_pressed(&mut self.ed, &ctx) }
         }
         if !has_project && status_item(&mut left, &t, None, t!("No project")).on_hover_text(t!("Open a project")).clicked() {
