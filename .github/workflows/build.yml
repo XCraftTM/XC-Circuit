@@ -29,12 +29,12 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          entries='{"os":"windows-latest","name":"windows-x64","target":"x86_64-pc-windows-msvc","arch":"x64","exe":"xc-circuit.exe","test":true}'
-          entries+=',{"os":"windows-latest","name":"windows-arm64","target":"aarch64-pc-windows-msvc","arch":"arm64","exe":"xc-circuit.exe","test":false}'
+          entries='{"os":"windows-latest","name":"windows-x64","target":"x86_64-pc-windows-msvc","arch":"x64","exe":"xc-circuit.exe","mcp":"xc-circuit-mcp.exe","test":true}'
+          entries+=',{"os":"windows-latest","name":"windows-arm64","target":"aarch64-pc-windows-msvc","arch":"arm64","exe":"xc-circuit.exe","mcp":"xc-circuit-mcp.exe","test":false}'
           # 22.04 keeps the Linux builds compatible with older distributions (glibc).
-          entries+=',{"os":"ubuntu-22.04","name":"linux-x64","target":"x86_64-unknown-linux-gnu","arch":"x86_64","exe":"xc-circuit","test":true}'
+          entries+=',{"os":"ubuntu-22.04","name":"linux-x64","target":"x86_64-unknown-linux-gnu","arch":"x86_64","exe":"xc-circuit","mcp":"xc-circuit-mcp","test":true}'
           if [ "$PUBLIC" = "true" ]; then
-            entries+=',{"os":"ubuntu-22.04-arm","name":"linux-arm64","target":"aarch64-unknown-linux-gnu","arch":"aarch64","exe":"xc-circuit","test":true}'
+            entries+=',{"os":"ubuntu-22.04-arm","name":"linux-arm64","target":"aarch64-unknown-linux-gnu","arch":"aarch64","exe":"xc-circuit","mcp":"xc-circuit-mcp","test":true}'
           fi
           echo "matrix={\"include\":[$entries]}" >> "$GITHUB_OUTPUT"
 
@@ -90,20 +90,21 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only; fi
-          cargo build -p circuit-editor --release --target ${{ matrix.target }}
+          cargo build -p circuit-editor -p circuit-mcp --release --target ${{ matrix.target }}
 
       # The program finds plugins/ and examples/ next to itself. The licences
-      # go along: the app's own, the crates built into it, and the font's.
+      # go along: the app's own, the crates built into it, and the fonts'.
       - name: Package
         shell: bash
         run: |
           out="XC-Circuit-${{ matrix.name }}"
           bin="target/${{ matrix.target }}/release"
           mkdir -p "$out/licenses" dist
-          cp "$bin/${{ matrix.exe }}" "$out/"
+          cp "$bin/${{ matrix.exe }}" "$bin/${{ matrix.mcp }}" "$out/"
           cp -r plugins examples README.md LICENSE CHANGELOG.md "$out/"
           python tools/third_party_notices.py "$out/THIRD-PARTY-NOTICES.txt" "${{ matrix.target }}"
-          cp crates/circuit-editor/assets/fonts/LICENCE.txt "$out/licenses/Ubuntu-Font-Licence.txt"
+          cp crates/circuit-editor/assets/fonts/Inter-OFL.txt "$out/licenses/Inter-OFL.txt"
+          cp crates/circuit-editor/assets/fonts/JetBrainsMono-OFL.txt "$out/licenses/JetBrainsMono-OFL.txt"
           rm -rf "$out"/examples/*/.circuit
           # Only what users need: no plugin sources, tools or packages.
           for dir in "$out"/plugins/*/; do

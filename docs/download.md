@@ -40,7 +40,8 @@ The app looks for newer versions itself (at start, and from Help › Check for U
 | File or folder | What it is |
 | --- | --- |
 | `xc-circuit` / `xc-circuit.exe` | The editor, with the Node.js runtime that runs your block graphs built in |
-| `plugins/` | The bundled plugins: Circuit Core, Discord Bot, Fluxer Bot and Server Tools |
+| `xc-circuit-mcp` / `xc-circuit-mcp.exe` | Lightweight standalone MCP server for AI clients (no graphics dependencies) |
+| `plugins/` | The bundled plugins: Circuit Core, Discord Bot, Fluxer Bot, Server Tools and AI Agents (MCP) |
 | `examples/` | DemoBot and the starters New Project offers |
 | `README.md` | A short guide to the editor |
 | `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses/` | The licence and the licences of what's built in |

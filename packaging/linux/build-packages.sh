@@ -29,6 +29,10 @@ root="$work/root"
 mkdir -p "$root/opt/xc-circuit" "$root/usr/bin" "$root/usr/share/applications"
 cp -r "$src"/. "$root/opt/xc-circuit/"
 ln -s /opt/xc-circuit/xc-circuit "$root/usr/bin/xc-circuit"
+if [ -f "$root/opt/xc-circuit/xc-circuit-mcp" ]; then
+  ln -s /opt/xc-circuit/xc-circuit-mcp "$root/usr/bin/xc-circuit-mcp"
+  chmod 755 "$root/opt/xc-circuit/xc-circuit-mcp"
+fi
 cp "$here/xc-circuit.desktop" "$root/usr/share/applications/"
 for size in 16 24 32 48 64 128 256 512; do
   dir="$root/usr/share/icons/hicolor/${size}x${size}/apps"
@@ -86,6 +90,7 @@ cp -a $root/. %{buildroot}/
 %files
 /opt/xc-circuit
 /usr/bin/xc-circuit
+/usr/bin/xc-circuit-mcp
 /usr/share/applications/xc-circuit.desktop
 /usr/share/icons/hicolor/*/apps/xc-circuit.png
 EOF
