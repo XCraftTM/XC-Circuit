@@ -58,6 +58,9 @@ fn pick_button(ui: &mut Ui, id: egui::Id, pick: crate::bot::servers::Pick, value
     let current = value.as_str().unwrap_or_default().trim().to_string();
     // What the id is, for the button's tooltip.
     let known = view.list.as_ref().and_then(|l| {
+        if pick == Pick::Server {
+            return l.iter().find(|s| s.id == current).map(|s| s.name.clone());
+        }
         l.iter().find_map(|s| {
             s.channels.iter().find(|c| c.id == current).map(|c| format!("#{} · {}", c.name, s.name)).or_else(|| s.roles.iter().find(|r| r.id == current).map(|r| format!("@{} · {}", r.name, s.name)))
         })
@@ -101,6 +104,17 @@ fn pick_button(ui: &mut Ui, id: egui::Id, pick: crate::bot::servers::Pick, value
                 ui.add(kit::TextLine::new(&mut search).hint(t!("Search…")).compact());
                 let wanted = search.trim().to_lowercase();
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    if pick == Pick::Server {
+                        for s in list.iter() {
+                            if !wanted.is_empty() && !s.name.to_lowercase().contains(&wanted) && !s.id.contains(&wanted) {
+                                continue;
+                            }
+                            if kit::option(ui, s.id == current, &s.name).clicked() {
+                                picked = Some(s.id.clone());
+                            }
+                        }
+                        return;
+                    }
                     for s in list.iter() {
                         let items: Vec<(String, String)> = if pick == Pick::Role {
                             s.roles.iter().filter(|r| !r.managed).map(|r| (r.id.clone(), format!("@{}", r.name))).collect()

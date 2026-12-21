@@ -30,8 +30,8 @@ export interface FieldDef {
   suggest?: "button" | "select" | "form";
   /** This field gives a button, menu or form its custom id. */
   customIdOf?: "button" | "select" | "form";
-  /** An id or name that can be picked from the bot's servers. Channel id fields get it from their type. */
-  pick?: "channel" | "voice" | "category" | "role";
+  /** An id or name that can be picked from the bot's servers. Channel and server id fields get it from their type. */
+  pick?: "channel" | "voice" | "category" | "role" | "server";
 }
 
 export interface OutputDef {

@@ -50,12 +50,14 @@ pub enum Pick {
     Voice,
     Category,
     Role,
+    Server,
 }
 
 impl Pick {
-    /// From a field's `pick`, or the pin type of a channel id field.
+    /// From a field's `pick`, or the pin type of a channel or server id field.
     pub fn of(pick: Option<&str>, type_name: &str) -> Option<Pick> {
         match pick {
+            Some("server") | Some("guild") => return Some(Pick::Server),
             Some("role") => return Some(Pick::Role),
             Some("category") => return Some(Pick::Category),
             Some("voice") => return Some(Pick::Voice),
@@ -65,6 +67,7 @@ impl Pick {
         match type_name.trim_end_matches('?') {
             "discord.voice_channel" => Some(Pick::Voice),
             "discord.channel" => Some(Pick::Channel),
+            "discord.guild" => Some(Pick::Server),
             _ => None,
         }
     }
@@ -74,7 +77,7 @@ impl Pick {
             Pick::Channel => matches!(c.kind, 0 | 5 | 15 | 16),
             Pick::Voice => matches!(c.kind, 2 | 13),
             Pick::Category => c.kind == 4,
-            Pick::Role => false,
+            Pick::Role | Pick::Server => false,
         }
     }
 }
@@ -248,6 +251,8 @@ mod tests {
         assert_eq!(s.channels.iter().filter(|c| Pick::Category.takes(c)).count(), 2);
         assert_eq!(Pick::of(None, "discord.voice_channel?"), Some(Pick::Voice));
         assert_eq!(Pick::of(Some("role"), "text"), Some(Pick::Role));
+        assert_eq!(Pick::of(Some("server"), "text"), Some(Pick::Server));
+        assert_eq!(Pick::of(None, "discord.guild"), Some(Pick::Server));
         assert_eq!(Pick::of(None, "discord.thread"), None, "threads aren't listed by Discord here");
     }
 }

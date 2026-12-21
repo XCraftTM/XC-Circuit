@@ -295,6 +295,14 @@ const message = (content, extra = {}) => ({
   const invite = await run("fluxer.create_invite", { channel: channel("c1"), hours: 2, uses: 3 });
   assert.strictEqual(invite.url, "https://fluxer.gg/abc?age=7200&uses=3");
   assert.deepStrictEqual(run("fluxer.server_info", { server }).members, 3);
+  assert.strictEqual((await run("fluxer.find_server", { server: "guild" })).server, server, "find server by name");
+  assert.strictEqual((await run("fluxer.find_server", { server: "missing" })).found, false, "missing server");
+  {
+    const gNum = { id: "123456789012345678", name: "Numeric Guild" };
+    client.guilds.set(gNum.id, gNum);
+    assert.strictEqual((await run("fluxer.find_server", { server: gNum.id })).server, gNum, "find server by id");
+    client.guilds.delete(gNum.id);
+  }
   assert.deepStrictEqual(await run("fluxer.bot_info", {}), { bot: client.user, servers: 1, ping: 42, uptime: 5 });
   // fluxer.js gives no ping: a request to Fluxer is timed instead.
   {

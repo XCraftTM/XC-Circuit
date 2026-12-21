@@ -4,6 +4,9 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+### Added
+- **Find Server block (Discord & Fluxer)**: look up a server the bot is in by its id or name (`discord.find_server` with optional `Missing` branch and server picker dropdown, plus `fluxer.find_server`). Fields with `pick: "server"` (or `discord.guild` by id) now list the bot's servers in a searchable dropdown.
+
 ### Fixed
 - **Color picker HEX input no longer clips**: moved the `R`, `G` and `B` inputs onto their own evenly spaced row below the swatch and `HEX` field so the full `#RRGGBB` value stays clearly readable inside the picker width.
 

@@ -639,6 +639,38 @@ assert.deepStrictEqual(
   const searched = await all["discord.search_messages"].run({ fields: { ...defaults("discord.search_messages"), server: fakeGuild, query: "found" }, ctx: {} });
   assert.strictEqual(searched.total, 1);
   assert.strictEqual(searched.messages[0].id, "m99");
+
+  // Find Server: cached id, fetched id, case-insensitive name, missing branch & error.
+  {
+    const gHome = { id: "111111111111111111", name: "Home Server" };
+    const gRemote = { id: "222222222222222222", name: "Remote Server" };
+    const guilds = {
+      cache: new Map([[gHome.id, gHome]]),
+      fetch: async (id) => (id === gRemote.id ? gRemote : Promise.reject(new Error("Unknown Guild"))),
+    };
+    const findSrv = async (server, wireMissing = false) => {
+      let branch = null;
+      let out = null;
+      await all["discord.find_server"].run({
+        fields: { server },
+        ctx: {
+          discord: { client: { guilds } },
+          wired: (f) => wireMissing && f === "missing",
+          next: async (f, o) => {
+            branch = f;
+            out = o;
+          },
+        },
+      });
+      return { branch, out };
+    };
+    assert.strictEqual((await findSrv(gHome.id)).out.server, gHome, "cached id");
+    assert.strictEqual((await findSrv(gRemote.id)).out.server, gRemote, "fetched id");
+    assert.strictEqual((await findSrv("home server")).out.server, gHome, "case-insensitive name");
+    const missed = await findSrv("nope", true);
+    assert.deepStrictEqual(missed, { branch: "missing", out: { server: null } });
+    await assert.rejects(findSrv("nope", false), /No server named "nope"/);
+  }
 }
 
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);
