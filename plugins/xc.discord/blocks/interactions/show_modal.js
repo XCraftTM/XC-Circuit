@@ -48,9 +48,10 @@ function fromBlocks(inputs, f) {
     if (kind === "LabelBuilder") modal.addLabelComponents(input);
     else if (kind === "TextDisplayBuilder") modal.addTextDisplayComponents(input);
     else if (kind === "TextInputBuilder") modal.addActionRowComponents(new ActionRowBuilder().addComponents(input));
-    else if (/SelectMenuBuilder$/.test(kind) || kind === "FileUploadBuilder") {
-      // A menu or upload on its own gets a question: its placeholder, or a plain one.
-      const label = new LabelBuilder().setLabel(String(input.data?.placeholder || (kind === "FileUploadBuilder" ? "Attach a file" : "Choose")).slice(0, 45));
+    else if (/SelectMenuBuilder$/.test(kind) || ["FileUploadBuilder", "RadioGroupBuilder", "CheckboxGroupBuilder", "CheckboxBuilder"].includes(kind)) {
+      // A menu, upload, radio or checkbox on its own gets a question: its placeholder, or a plain one.
+      const fallback = kind === "FileUploadBuilder" ? "Attach a file" : kind === "CheckboxBuilder" ? "Confirm" : "Choose";
+      const label = new LabelBuilder().setLabel(String(input.data?.placeholder || fallback).slice(0, 45));
       const put = {
         StringSelectMenuBuilder: "setStringSelectMenuComponent",
         UserSelectMenuBuilder: "setUserSelectMenuComponent",
@@ -58,10 +59,13 @@ function fromBlocks(inputs, f) {
         ChannelSelectMenuBuilder: "setChannelSelectMenuComponent",
         MentionableSelectMenuBuilder: "setMentionableSelectMenuComponent",
         FileUploadBuilder: "setFileUploadComponent",
+        RadioGroupBuilder: "setRadioGroupComponent",
+        CheckboxGroupBuilder: "setCheckboxGroupComponent",
+        CheckboxBuilder: "setCheckboxComponent",
       }[kind];
       modal.addLabelComponents(label[put](input));
     } else {
-      throw new Error("Inputs takes Text Inputs, Form Fields, Select Menus, File Uploads and Form Texts");
+      throw new Error("Inputs takes Text Inputs, Form Fields, Select Menus, Radio/Checkbox Groups, Checkboxes, File Uploads and Form Texts");
     }
   }
   return modal;
@@ -73,9 +77,9 @@ module.exports = {
   info: {
     name: "Show Modal",
     description:
-      "Opens a form designed in the Modal Builder: questions with a box to type into, a select menu or a file upload, and texts. It must be the first answer to a command, button or menu (no Send Message before it). Answers arrive at Modal Submitted.",
+      "Opens a form designed in the Modal Builder: questions with a box to type into, a select menu, radio buttons, checkboxes or a file upload, and texts. It must be the first answer to a command, button or menu (no Send Message before it). Answers arrive at Modal Submitted.",
     author: "XC Team",
-    version: "1.1.2",
+    version: "1.2.0",
   },
   search: {
     category: "components",

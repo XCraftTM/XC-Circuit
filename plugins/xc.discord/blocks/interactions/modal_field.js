@@ -6,7 +6,7 @@ module.exports = {
     description: "Puts a question above a Text Input, Select Menu or File Upload in a form, with an optional hint under it. Connect it to Show Modal › Inputs.",
     author: "XC Team",
     deprecated: "Show Modal's Modal Builder makes the whole form, without extra blocks.",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "components",
@@ -60,8 +60,17 @@ module.exports = {
       case "FileUploadBuilder":
         label.setFileUploadComponent(input);
         break;
+      case "RadioGroupBuilder":
+        label.setRadioGroupComponent(input);
+        break;
+      case "CheckboxGroupBuilder":
+        label.setCheckboxGroupComponent(input);
+        break;
+      case "CheckboxBuilder":
+        label.setCheckboxComponent(input);
+        break;
       default:
-        throw new Error("Connect a Text Input, Select Menu or File Upload to Input");
+        throw new Error("Connect a Text Input, Select Menu, File Upload, Radio Group, Checkbox Group or Checkbox to Input");
     }
     return { field: label };
   },

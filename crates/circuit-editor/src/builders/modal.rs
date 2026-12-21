@@ -27,6 +27,9 @@ mod kind {
     pub const TEXT: u64 = 10;
     pub const LABEL: u64 = 18;
     pub const FILE_UPLOAD: u64 = 19;
+    pub const RADIO_GROUP: u64 = 21;
+    pub const CHECKBOX_GROUP: u64 = 22;
+    pub const CHECKBOX: u64 = 23;
     /// User, role, user-or-role and channel menus.
     pub const PICKERS: [u64; 4] = [5, 6, 7, 8];
 }
@@ -36,9 +39,18 @@ const MAX_PARTS: usize = 5;
 const MAX_TITLE: usize = 45;
 const MAX_QUESTION: usize = 45;
 const MAX_HINT: usize = 100;
+const MAX_TEXT_TOTAL: usize = 4000;
 
 /// What can be added to a form.
-const ADDABLE: [(&str, &str); 4] = [("text-input", n("Question: a box to type into")), ("select", n("Question: a select menu")), ("file", n("Question: a file upload")), ("text", n("Text"))];
+const ADDABLE: [(&str, &str); 7] = [
+    ("text-input", n("Question: a box to type into")),
+    ("select", n("Question: a select menu")),
+    ("radio", n("Question: pick one (radio)")),
+    ("checkboxes", n("Question: tick several (checkboxes)")),
+    ("checkbox", n("Question: a checkbox (yes / no)")),
+    ("file", n("Question: a file upload")),
+    ("text", n("Text")),
+];
 
 const STYLES: [(u64, &str); 2] = [(1, n("One line")), (2, n("Several lines"))];
 
@@ -121,9 +133,16 @@ pub fn problems(form: &Value) -> Vec<String> {
         out.push(t!("Add at least one question.").into());
     }
     let mut ids: Vec<String> = Vec::new();
+    let mut text_total = 0usize;
     for c in list {
         match ty(c) {
-            kind::TEXT if text_of(c, "content").trim().is_empty() => out.push(t!("A text is empty.").into()),
+            kind::TEXT => {
+                let content = text_of(c, "content");
+                if content.trim().is_empty() {
+                    out.push(t!("A text is empty.").into());
+                }
+                text_total += content.chars().count();
+            }
             kind::LABEL => {
                 let q = text_of(c, "label").trim().chars().count();
                 if q == 0 || q > MAX_QUESTION {
@@ -133,7 +152,7 @@ pub fn problems(form: &Value) -> Vec<String> {
                     out.push(tf!("A hint has up to {max} characters.", max = MAX_HINT));
                 }
                 let Some(input) = c.get("component") else {
-                    out.push(t!("A question needs a box, a menu or a file upload.").into());
+                    out.push(t!("A question needs a box, a menu, choices, a checkbox or a file upload.").into());
                     continue;
                 };
                 let id = text_of(input, "custom_id").trim();
@@ -145,6 +164,7 @@ pub fn problems(form: &Value) -> Vec<String> {
                     ids.push(id.to_string());
                 }
                 let num = |k: &str| input.get(k).and_then(Value::as_u64);
+                let is_required = input.get("required").and_then(Value::as_bool).unwrap_or(true);
                 match ty(input) {
                     kind::TEXT_INPUT => {
                         if num("max_length").is_some_and(|m| m == 0 || m > 4000) || num("min_length").is_some_and(|m| m > 4000) {
@@ -176,6 +196,12 @@ pub fn problems(form: &Value) -> Vec<String> {
                         if options == 0 || options > 25 {
                             out.push(t!("A select menu has 1 to 25 options.").into());
                         }
+                        if input.get("disabled").and_then(Value::as_bool) == Some(true) {
+                            out.push(t!("A select menu in a form can't be disabled.").into());
+                        }
+                        if is_required && num("min_values") == Some(0) {
+                            out.push(t!("A required select menu must ask for at least 1 choice (turn off “Must be answered” for 0).").into());
+                        }
                         crate::builders::layout::check_select(input, &mut out);
                     }
                     kind::FILE_UPLOAD => {
@@ -187,19 +213,107 @@ pub fn problems(form: &Value) -> Vec<String> {
                         {
                             out.push(t!("A file upload's least number of files is above its most.").into());
                         }
-                        if list_of(input, "file_types").len() > 10 {
+                        if is_required && num("min_values") == Some(0) {
+                            out.push(t!("A required file upload must ask for at least 1 file (turn off “Must be answered” for 0).").into());
+                        }
+                        let file_types = list_of(input, "file_types");
+                        if file_types.len() > 10 {
                             out.push(t!("A file upload filters up to 10 file types.").into());
                         }
+                        for ft in file_types {
+                            let s = ft.as_str().unwrap_or("").trim();
+                            let valid = matches!(s, "image" | "video" | "audio")
+                                || (s.starts_with('.') && s.len() > 1 && s.len() <= 32 && s[1..].bytes().all(|b| b.is_ascii_alphanumeric()))
+                                || (s.contains('/') && s.len() <= 64 && !s.contains(' '));
+                            if !valid && !s.contains("${") {
+                                out.push(t!("Each file type filter should be image, video, audio, a file extension like .pdf, or a MIME type.").into());
+                            }
+                        }
                     }
-                    t if kind::PICKERS.contains(&t) => crate::builders::layout::check_select(input, &mut out),
-                    _ => out.push(t!("A question needs a box, a menu or a file upload.").into()),
+                    kind::RADIO_GROUP => {
+                        let options = list_of(input, "options");
+                        if options.len() < 2 || options.len() > 10 {
+                            out.push(t!("A radio group has 2 to 10 options.").into());
+                        }
+                        check_choice_options(options, true, &mut out);
+                    }
+                    kind::CHECKBOX_GROUP => {
+                        let options = list_of(input, "options");
+                        if options.is_empty() || options.len() > 10 {
+                            out.push(t!("A checkbox group has 1 to 10 options.").into());
+                        }
+                        let (min, max) = (num("min_values"), num("max_values"));
+                        if min.is_some_and(|m| m > 10) || max.is_some_and(|m| m == 0 || m > 10) {
+                            out.push(t!("A checkbox group picks 0 to 10 at least, and 1 to 10 at most.").into());
+                        }
+                        if let (Some(a), Some(b)) = (min, max)
+                            && a > b
+                        {
+                            out.push(t!("A checkbox group's least number to tick is above its most.").into());
+                        }
+                        if max.is_some_and(|m| m as usize > options.len()) && !options.is_empty() {
+                            out.push(t!("A checkbox group can't ask for more ticks than it has options.").into());
+                        }
+                        if is_required && min == Some(0) {
+                            out.push(t!("A required checkbox group must ask for at least 1 tick (turn off “Must be answered” for 0).").into());
+                        }
+                        check_choice_options(options, false, &mut out);
+                    }
+                    kind::CHECKBOX => {
+                        if input.get("required").is_some() {
+                            out.push(t!("A single checkbox doesn't take a “required” setting in Discord.").into());
+                        }
+                    }
+                    t if kind::PICKERS.contains(&t) => {
+                        if input.get("disabled").and_then(Value::as_bool) == Some(true) {
+                            out.push(t!("A select menu in a form can't be disabled.").into());
+                        }
+                        if is_required && num("min_values") == Some(0) {
+                            out.push(t!("A required select menu must ask for at least 1 choice (turn off “Must be answered” for 0).").into());
+                        }
+                        crate::builders::layout::check_select(input, &mut out);
+                    }
+                    _ => out.push(t!("A question needs a box, a menu, choices, a checkbox or a file upload.").into()),
                 }
             }
             _ => {}
         }
     }
+    if text_total > MAX_TEXT_TOTAL {
+        out.push(tf!("{count} characters of text in the form: Discord allows {max}.", count = text_total, max = MAX_TEXT_TOTAL));
+    }
     out.dedup();
     out
+}
+
+/// Validates options of a RadioGroup (type 21) or CheckboxGroup (type 22).
+fn check_choice_options(options: &[Value], single_default: bool, out: &mut Vec<String>) {
+    use crate::builders::too_long;
+    let mut values: Vec<&str> = Vec::new();
+    let mut defaults = 0usize;
+    for o in options {
+        let label = text_of(o, "label");
+        let value = text_of(o, "value");
+        if label.trim().is_empty() || too_long(label, 100) {
+            out.push(t!("Every option needs a label of 1 to 100 characters.").into());
+        }
+        if value.trim().is_empty() || too_long(value, 100) {
+            out.push(t!("Every option needs a value of 1 to 100 characters.").into());
+        } else if values.contains(&value) {
+            out.push(tf!("Two options have the value “{value}”: each needs its own.", value = value));
+        } else {
+            values.push(value);
+        }
+        if too_long(text_of(o, "description"), 100) {
+            out.push(t!("An option's description has up to 100 characters.").into());
+        }
+        if o.get("default").and_then(Value::as_bool) == Some(true) {
+            defaults += 1;
+        }
+    }
+    if single_default && defaults > 1 {
+        out.push(t!("A radio group can have at most one option picked at first.").into());
+    }
 }
 
 fn kind_name(c: &Value) -> String {
@@ -207,6 +321,9 @@ fn kind_name(c: &Value) -> String {
         (kind::TEXT, _) => t!("Text").into(),
         (kind::LABEL, Some(kind::TEXT_INPUT)) => t!("Question: a box").into(),
         (kind::LABEL, Some(kind::FILE_UPLOAD)) => t!("Question: a file upload").into(),
+        (kind::LABEL, Some(kind::RADIO_GROUP)) => t!("Question: radio buttons").into(),
+        (kind::LABEL, Some(kind::CHECKBOX_GROUP)) => t!("Question: checkboxes").into(),
+        (kind::LABEL, Some(kind::CHECKBOX)) => t!("Question: a checkbox").into(),
         (kind::LABEL, Some(t)) if t == kind::STRING_SELECT || kind::PICKERS.contains(&t) => t!("Question: a select menu").into(),
         (kind::LABEL, _) => t!("Question").into(),
         (n, _) => tf!("Component type {number}", number = n),
@@ -217,6 +334,9 @@ fn kind_name(c: &Value) -> String {
 fn new_part(what: &str, n: usize) -> Value {
     match what {
         "select" => json!({ "type": kind::LABEL, "label": "Pick one", "component": { "type": kind::STRING_SELECT, "custom_id": format!("choice{n}"), "options": [{ "label": "First", "value": "first" }] } }),
+        "radio" => json!({ "type": kind::LABEL, "label": "Choose one", "component": { "type": kind::RADIO_GROUP, "custom_id": format!("radio{n}"), "options": [{ "label": "Option 1", "value": "option1" }, { "label": "Option 2", "value": "option2" }], "required": true } }),
+        "checkboxes" => json!({ "type": kind::LABEL, "label": "Tick any that apply", "component": { "type": kind::CHECKBOX_GROUP, "custom_id": format!("checks{n}"), "options": [{ "label": "Option 1", "value": "option1" }, { "label": "Option 2", "value": "option2" }], "required": true } }),
+        "checkbox" => json!({ "type": kind::LABEL, "label": "I agree to the rules", "component": { "type": kind::CHECKBOX, "custom_id": format!("agree{n}"), "default": false } }),
         "file" => json!({ "type": kind::LABEL, "label": "Attach a file", "component": { "type": kind::FILE_UPLOAD, "custom_id": format!("files{n}"), "min_values": 1, "max_values": 1 } }),
         "text" => json!({ "type": kind::TEXT, "content": "Please fill in every field." }),
         _ => json!({ "type": kind::LABEL, "label": "Your answer", "component": { "type": kind::TEXT_INPUT, "custom_id": format!("answer{n}"), "style": 1 } }),
@@ -459,7 +579,49 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value) {
                 number(ui, input, "min_values", t!("At least"));
                 number(ui, input, "max_values", t!("At most"));
             });
+            let mut types_text = list_of(input, "file_types").iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            ui.horizontal(|ui| {
+                ui.set_min_height(kit::input_height(ui));
+                let name = label_column(ui, egui::Label::new(RichText::new(t!("Allowed file types")).size(12.5)));
+                let w = ui.available_width();
+                if ui.add(kit::TextLine::new(&mut types_text).hint(t!("Optional: image, video, audio, .pdf")).width(w)).labelled_by(name).changed() {
+                    let list: Vec<Value> = types_text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| json!(s)).collect();
+                    if list.is_empty() {
+                        if let Some(m) = input.as_object_mut() {
+                            m.remove("file_types");
+                        }
+                    } else {
+                        input["file_types"] = Value::Array(list);
+                    }
+                }
+            });
             required(ui, theme, input);
+        }
+        kind::RADIO_GROUP => {
+            line(ui, input, "custom_id", t!("The answer's name in Modal Submitted"), t!("Answer id"));
+            choice_options_editor(ui, theme, input, true);
+            required(ui, theme, input);
+        }
+        kind::CHECKBOX_GROUP => {
+            line(ui, input, "custom_id", t!("The answer's name in Modal Submitted"), t!("Answer id"));
+            ui.horizontal(|ui| {
+                ui.set_min_height(kit::input_height(ui));
+                label_column(ui, egui::Label::new(RichText::new(t!("How many")).size(12.5)));
+                number(ui, input, "min_values", t!("At least"));
+                number(ui, input, "max_values", t!("At most"));
+            });
+            choice_options_editor(ui, theme, input, false);
+            required(ui, theme, input);
+        }
+        kind::CHECKBOX => {
+            line(ui, input, "custom_id", t!("The answer's name in Modal Submitted"), t!("Answer id"));
+            ui.horizontal(|ui| {
+                let mut on = input.get("default").and_then(Value::as_bool).unwrap_or(false);
+                let name = ui.label(RichText::new(t!("Ticked at first")).color(theme.text)).id;
+                if kit::toggle(ui, &mut on, theme).labelled_by(name).changed() {
+                    input["default"] = json!(on);
+                }
+            });
         }
         t if t == kind::STRING_SELECT || kind::PICKERS.contains(&t) => {
             select_editor(ui, theme, input, true);
@@ -468,6 +630,58 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value) {
         _ => {
             ui.label(RichText::new(t!("Edit this part as JSON.")).size(12.0).color(theme.text_muted));
         }
+    }
+}
+
+/// Options editor for RadioGroup (2–10 options, <=1 default) and CheckboxGroup (1–10 options).
+fn choice_options_editor(ui: &mut Ui, theme: &Theme, input: &mut Value, radio: bool) {
+    let options = list_mut(input, "options");
+    let mut remove = None;
+    let mut set_default = None;
+    for (i, o) in options.iter_mut().enumerate() {
+        ui.push_id(("choice-opt", i), |ui| {
+            Frame::new().stroke(Stroke::new(1.0, theme.line)).corner_radius(7).inner_margin(8).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                line(ui, o, "label", t!("What people see"), t!("Label"));
+                line(ui, o, "value", t!("What the bot gets"), t!("Value"));
+                line(ui, o, "description", t!("Optional, under the label"), t!("Description"));
+                ui.horizontal(|ui| {
+                    let mut on = o.get("default").and_then(Value::as_bool).unwrap_or(false);
+                    let label = if radio { t!("Picked at first") } else { t!("Ticked at first") };
+                    if kit::checkbox(ui, theme, &mut on, label).changed() {
+                        if radio && on {
+                            set_default = Some(i);
+                        } else if on {
+                            o["default"] = json!(true);
+                        } else if let Some(m) = o.as_object_mut() {
+                            m.remove("default");
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if kit::danger_button(ui, theme, t!("Remove option")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(chosen) = set_default {
+        for (i, o) in options.iter_mut().enumerate() {
+            if i == chosen {
+                o["default"] = json!(true);
+            } else if let Some(m) = o.as_object_mut() {
+                m.remove("default");
+            }
+        }
+    }
+    if let Some(i) = remove {
+        options.remove(i);
+    }
+    if options.len() < 10 && kit::button(ui, theme, t!("+ Add option")).clicked() {
+        let n = options.len() + 1;
+        options.push(json!({ "label": format!("Option {n}"), "value": format!("option{n}") }));
     }
 }
 
@@ -590,7 +804,7 @@ fn parts_preview(ui: &mut Ui, form: &Value, width: f32) {
             kind::TEXT => markdown(ui, text_of(c, "content"), width),
             kind::LABEL => {
                 let input = c.get("component").unwrap_or(&Value::Null);
-                let star = if ty(input) != 0 && input.get("required").and_then(Value::as_bool).unwrap_or(true) { " *" } else { "" };
+                let star = if ty(input) != 0 && ty(input) != kind::CHECKBOX && input.get("required").and_then(Value::as_bool).unwrap_or(true) { " *" } else { "" };
                 ui.add_space(2.0);
                 ui.label(RichText::new(format!("{}{star}", text_of(c, "label"))).size(14.0).strong().color(discord::STRONG));
                 let hint = text_of(c, "description");
@@ -628,6 +842,61 @@ fn input_preview(ui: &mut Ui, input: &Value, width: f32) {
                 ui.painter().add(egui::Shape::dashed_line(&[a, b], dash, 5.0, 4.0));
             }
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t!("Drag files here, or click to choose"), egui::FontId::proportional(12.5), discord::MUTED);
+        }
+        kind::RADIO_GROUP | kind::CHECKBOX_GROUP => {
+            let radio = ty(input) == kind::RADIO_GROUP;
+            for opt in list_of(input, "options") {
+                let picked = opt.get("default").and_then(Value::as_bool).unwrap_or(false);
+                Frame::new()
+                    .fill(discord::DARK)
+                    .stroke(Stroke::new(1.0, if picked { discord::button(1) } else { discord::BORDER }))
+                    .corner_radius(5)
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 22.0);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                            if radio {
+                                ui.painter().circle_stroke(r.center(), 7.0, Stroke::new(1.5, if picked { discord::button(1) } else { discord::MUTED }));
+                                if picked {
+                                    ui.painter().circle_filled(r.center(), 3.8, discord::button(1));
+                                }
+                            } else {
+                                let fill = if picked { discord::button(1) } else { Color32::TRANSPARENT };
+                                ui.painter().rect(r.shrink(1.0), 3.0, fill, Stroke::new(1.5, if picked { discord::button(1) } else { discord::MUTED }), egui::StrokeKind::Inside);
+                                if picked {
+                                    let p = r.center();
+                                    let s = Stroke::new(1.8, Color32::WHITE);
+                                    ui.painter().line_segment([p + vec2(-3.5, 0.5), p + vec2(-1.0, 3.0)], s);
+                                    ui.painter().line_segment([p + vec2(-1.0, 3.0), p + vec2(4.0, -3.0)], s);
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(RichText::new(text_of(opt, "label")).size(13.5).color(discord::STRONG));
+                                let desc = text_of(opt, "description");
+                                if !desc.is_empty() {
+                                    ui.label(RichText::new(desc).size(12.0).color(discord::MUTED));
+                                }
+                            });
+                        });
+                    });
+            }
+        }
+        kind::CHECKBOX => {
+            let picked = input.get("default").and_then(Value::as_bool).unwrap_or(false);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                let fill = if picked { discord::button(1) } else { discord::DARK };
+                ui.painter().rect(r.shrink(1.0), 4.0, fill, Stroke::new(1.5, if picked { discord::button(1) } else { discord::BORDER }), egui::StrokeKind::Inside);
+                if picked {
+                    let p = r.center();
+                    let s = Stroke::new(2.0, Color32::WHITE);
+                    ui.painter().line_segment([p + vec2(-4.0, 0.5), p + vec2(-1.0, 3.5)], s);
+                    ui.painter().line_segment([p + vec2(-1.0, 3.5), p + vec2(4.5, -3.5)], s);
+                }
+                ui.label(RichText::new(if picked { t!("Ticked") } else { t!("Not ticked") }).size(12.5).color(discord::MUTED));
+            });
         }
         _ if is_select(input) => {
             let placeholder = match text_of(input, "placeholder") {
@@ -725,5 +994,37 @@ mod tests {
         let colour = |value: &str| json!({ "title": "T", "custom_id": "f", "components": [{ "type": 18, "label": "Colour", "component": { "type": 4, "custom_id": "c", "min_length": 7, "max_length": 7, "value": value } }] });
         assert!(problems(&colour("#FFF")).iter().any(|p| p.contains("must fit its least and most")));
         assert!(problems(&colour("#FF5CA8")).is_empty() && problems(&colour("${colour}")).is_empty());
+    }
+
+    /// RadioGroup (21), CheckboxGroup (22), Checkbox (23), FileUpload file_types,
+    /// disabled modal select, min_values 0 with required, and combined TextDisplay 4000 limit.
+    #[test]
+    fn radio_checkbox_and_modal_v2_limits_are_checked() {
+        let valid = json!({ "title": "Survey", "custom_id": "survey", "components": [
+            { "type": 18, "label": "Plan", "component": { "type": 21, "custom_id": "plan", "options": [{ "label": "Free", "value": "free", "default": true }, { "label": "Pro", "value": "pro" }], "required": true } },
+            { "type": 18, "label": "Topics", "component": { "type": 22, "custom_id": "topics", "min_values": 1, "max_values": 2, "options": [{ "label": "News", "value": "news" }, { "label": "Tips", "value": "tips" }], "required": true } },
+            { "type": 18, "label": "Terms", "component": { "type": 23, "custom_id": "terms", "default": false } },
+            { "type": 18, "label": "Doc", "component": { "type": 19, "custom_id": "doc", "min_values": 1, "max_values": 2, "file_types": ["image", ".pdf", "application/json"] } }
+        ] });
+        let parsed = from_json(&valid).unwrap();
+        assert!(problems(&parsed).is_empty(), "{:?}", problems(&parsed));
+        assert_eq!(answer_ids(&parsed), ["plan", "topics", "terms", "doc"]);
+
+        let broken = json!({ "title": "Bad", "custom_id": "bad", "components": [
+            { "type": 10, "content": "a".repeat(2500) },
+            { "type": 10, "content": "b".repeat(1600) },
+            { "type": 18, "label": "Radio", "component": { "type": 21, "custom_id": "r", "options": [{ "label": "Only", "value": "1", "default": true }] } },
+            { "type": 18, "label": "Checks", "component": { "type": 22, "custom_id": "c", "min_values": 0, "max_values": 3, "required": true, "options": [{ "label": "A", "value": "a" }, { "label": "B", "value": "a" }] } },
+            { "type": 18, "label": "Box", "component": { "type": 23, "custom_id": "b", "required": true } }
+        ] });
+        let p = problems(&broken).join("\n");
+        for want in ["4000", "2 to 10 options", "more ticks than it has options", "at least 1 tick", "Two options have the value", "doesn't take a “required”"] {
+            assert!(p.contains(want), "{want} in:\n{p}");
+        }
+        let bad_sel = json!({ "title": "S", "custom_id": "s", "components": [
+            { "type": 18, "label": "Pick", "component": { "type": 3, "custom_id": "p", "disabled": true, "min_values": 0, "required": true, "options": [{ "label": "A", "value": "a" }] } }
+        ] });
+        let ps = problems(&bad_sel).join("\n");
+        assert!(ps.contains("can't be disabled") && ps.contains("at least 1 choice"), "{ps}");
     }
 }

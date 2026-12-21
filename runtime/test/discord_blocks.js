@@ -542,6 +542,30 @@ assert.deepStrictEqual(
   fs.rmSync(tmpData, { recursive: true, force: true });
 }
 
+// Send via Webhook: Components V2 layout sets IsComponentsV2 flag and withComponents: true.
+{
+  let sentPayload = null;
+  const fakeHook = { owner: { id: "bot1" }, send: async (p) => ((sentPayload = p), { id: "msg1" }) };
+  const fakeChan = { client: { user: { id: "bot1" } }, fetchWebhooks: async () => [fakeHook] };
+  const defShape = all["discord.webhook_send"].define({ values: { format: "layout" } });
+  assert.ok(defShape.add.layout && defShape.hide.includes("text") && defShape.hide.includes("embeds"));
+  const res = await all["discord.webhook_send"].run({
+    fields: {
+      ...defaults("discord.webhook_send"),
+      target: "channel",
+      format: "layout",
+      channel: fakeChan,
+      layout: { components: [{ type: 10, content: "Hello V2" }], files: [{ attachment: Buffer.from("x"), name: "a.txt" }] },
+    },
+    ctx: {},
+  });
+  assert.strictEqual(res.message.id, "msg1");
+  assert.deepStrictEqual(sentPayload.flags, ["IsComponentsV2"]);
+  assert.strictEqual(sentPayload.withComponents, true);
+  assert.strictEqual(sentPayload.components[0].type, 10);
+  assert.strictEqual(sentPayload.files.length, 1);
+}
+
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);
 })().catch((e) => {
   console.error(e);

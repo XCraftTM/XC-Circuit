@@ -168,6 +168,9 @@ fn form_inputs(list: &Value, label: Option<&str>, out: &mut Vec<Value>) {
             7 => "mentionables",
             8 => "channels",
             19 => "files",
+            21 => "radio",
+            22 => "checkboxes",
+            23 => "checkbox",
             _ => continue,
         };
         let Some(id) = c.get("custom_id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) else { continue };

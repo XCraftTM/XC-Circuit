@@ -45,7 +45,13 @@ if (fs.existsSync(installed)) {
   class StringSelectMenuBuilder extends Builder {}
   setter(StringSelectMenuBuilder, "setCustomId", "setPlaceholder");
   class FileUploadBuilder extends Builder {}
-  setter(FileUploadBuilder, "setCustomId", "setMinValues", "setMaxValues", "setRequired");
+  setter(FileUploadBuilder, "setCustomId", "setMinValues", "setMaxValues", "setRequired", "setFileTypes");
+  class RadioGroupBuilder extends Builder {}
+  setter(RadioGroupBuilder, "setCustomId", "setRequired");
+  class CheckboxGroupBuilder extends Builder {}
+  setter(CheckboxGroupBuilder, "setCustomId", "setMinValues", "setMaxValues", "setRequired");
+  class CheckboxBuilder extends Builder {}
+  setter(CheckboxBuilder, "setCustomId", "setDefault");
   class TextDisplayBuilder extends Builder {}
   setter(TextDisplayBuilder, "setContent");
   class LabelBuilder extends Builder {
@@ -54,7 +60,7 @@ if (fs.existsSync(installed)) {
     }
   }
   setter(LabelBuilder, "setLabel", "setDescription");
-  for (const n of ["setTextInputComponent", "setStringSelectMenuComponent", "setUserSelectMenuComponent", "setRoleSelectMenuComponent", "setChannelSelectMenuComponent", "setMentionableSelectMenuComponent", "setFileUploadComponent"]) {
+  for (const n of ["setTextInputComponent", "setStringSelectMenuComponent", "setUserSelectMenuComponent", "setRoleSelectMenuComponent", "setChannelSelectMenuComponent", "setMentionableSelectMenuComponent", "setFileUploadComponent", "setRadioGroupComponent", "setCheckboxGroupComponent", "setCheckboxComponent"]) {
     LabelBuilder.prototype[n] = function (c) {
       this.data.component = c;
       return this;
@@ -91,7 +97,7 @@ if (fs.existsSync(installed)) {
     }
   }
   setter(ModalBuilder, "setCustomId", "setTitle");
-  discord = { TextInputBuilder, TextInputStyle: { Short: 1, Paragraph: 2 }, StringSelectMenuBuilder, FileUploadBuilder, TextDisplayBuilder, LabelBuilder, ActionRowBuilder, ModalBuilder };
+  discord = { TextInputBuilder, TextInputStyle: { Short: 1, Paragraph: 2 }, StringSelectMenuBuilder, FileUploadBuilder, RadioGroupBuilder, CheckboxGroupBuilder, CheckboxBuilder, TextDisplayBuilder, LabelBuilder, ActionRowBuilder, ModalBuilder };
 }
 const load = Module._load;
 Module._load = function (request, ...rest) {
@@ -117,13 +123,14 @@ const json = (x) => JSON.parse(JSON.stringify(x.toJSON()));
   assert.strictEqual(f.component.custom_id ?? f.component.customId, "why");
   assert.ok(!("label" in f.component), "the box's own label is gone");
 
-  // A File Upload, and a menu on its own, get wrapped; Form Text stays text.
-  const { input: upload } = run("interactions/file_upload.js", { inputId: "proof", min: 1, max: 3 });
+  // A File Upload (with file_types), and a menu on its own, get wrapped; Form Text stays text.
+  const { input: upload } = run("interactions/file_upload.js", { inputId: "proof", min: 1, max: 3, fileTypes: "image, .pdf" });
+  assert.deepStrictEqual(json(upload).file_types ?? json(upload).fileTypes, ["image", ".pdf"]);
   const menu = new discord.StringSelectMenuBuilder().setCustomId("team").setPlaceholder("Pick a team");
   if (real) menu.addOptions({ label: "Red", value: "red" }, { label: "Blue", value: "blue" });
   const { text } = run("interactions/modal_text.js", { text: "# Apply\nFill in everything." });
   assert.throws(() => run("interactions/modal_text.js", { text: "  " }), /needs some text/);
-  assert.throws(() => run("interactions/modal_field.js", { input: { nope: true } }), /Connect a Text Input, Select Menu or File Upload/);
+  assert.throws(() => run("interactions/modal_field.js", { input: { nope: true } }), /Connect a Text Input, Select Menu/);
 
   let shown = null;
   const interaction = { showModal: async (m) => (shown = m) };
@@ -188,7 +195,14 @@ const json = (x) => JSON.parse(JSON.stringify(x.toJSON()));
   const typedClient = new EventEmitter();
   onModal.listen({ fields: { ...defaults(onModal), customId: "apply" }, discord: { client: typedClient } }, (x) => typedOut.push(x));
   const mod = { id: "2", name: "Mods" };
-  const both = new Map([...fields, ["staff", { values: ["2"], roles: new Map([["2", mod]]) }], ["boss", { values: ["1"], users: new Map([["1", ada]]), members: new Map([["1", { id: "1", user: ada }]]) }]]);
+  const both = new Map([
+    ...fields,
+    ["staff", { values: ["2"], roles: new Map([["2", mod]]) }],
+    ["boss", { values: ["1"], users: new Map([["1", ada]]), members: new Map([["1", { id: "1", user: ada }]]) }],
+    ["plan", { type: 21, value: "pro" }],
+    ["topics", { type: 22, values: ["news", "tips"] }],
+    ["terms", { type: 23, value: true }],
+  ]);
   typedClient.emit("interactionCreate", { isModalSubmit: () => true, customId: "apply", user: ada, member: null, fields: { fields: both, getTextInputValue: (id) => both.get(id).value } });
   await new Promise((r) => setImmediate(r));
   const t = typedOut[0];
@@ -198,20 +212,39 @@ const json = (x) => JSON.parse(JSON.stringify(x.toJSON()));
   assert.deepStrictEqual(t.who, [ada], "a user menu in DMs: the users");
   assert.deepStrictEqual(t.boss, [{ id: "1", user: ada }], "in a server: the members");
   assert.deepStrictEqual(t.staff, [mod], "a role menu: the roles");
+  assert.strictEqual(t.plan, "pro", "radio group: single value");
+  assert.deepStrictEqual(t.topics, ["news", "tips"], "checkbox group: ticked values");
+  assert.strictEqual(t.terms, true, "single checkbox: boolean");
   assert.strictEqual(t.user, ada, "the fixed outputs stay");
 
   // The editor gives define() the project's forms: each input of the form
   // with this custom id is an output of its kind; Input ids stay text.
   const forms = [
-    { customId: "apply", inputs: [{ id: "name", kind: "text", label: "Your name" }, { id: "who", kind: "users", label: "Who" }, { id: "staff", kind: "roles", label: "Team" }, { id: "proof", kind: "files", label: "Proof" }, { id: "user", kind: "text" }] },
+    {
+      customId: "apply",
+      inputs: [
+        { id: "name", kind: "text", label: "Your name" },
+        { id: "who", kind: "users", label: "Who" },
+        { id: "staff", kind: "roles", label: "Team" },
+        { id: "proof", kind: "files", label: "Proof" },
+        { id: "plan", kind: "radio", label: "Plan" },
+        { id: "topics", kind: "checkboxes", label: "Topics" },
+        { id: "terms", kind: "checkbox", label: "Agree" },
+        { id: "user", kind: "text" },
+      ],
+    },
     { customId: "other", inputs: [{ id: "x", kind: "text" }] },
   ];
   const outs = (values) => onModal.define({ values: { ...defaults(onModal), ...values }, project: { forms } }).outputs;
   const d = outs({ customId: "apply" });
-  assert.deepStrictEqual(Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v.type])), { name: "text", who: "list<discord.member>", staff: "list<discord.role>", proof: "list<object>" }, "not other's, and not one named like a fixed output");
+  assert.deepStrictEqual(
+    Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v.type])),
+    { name: "text", who: "list<discord.member>", staff: "list<discord.role>", proof: "list<object>", plan: "text", topics: "list<text>", terms: "boolean" },
+    "not other's, and not one named like a fixed output",
+  );
   assert.strictEqual(d.who.label, "Who");
   assert.strictEqual(outs({ customId: "apply", inputIds: "who" }).who.type, "text", "an id in Input ids stays text");
-  assert.deepStrictEqual(Object.keys(outs({ customId: "ap", match: "starts" })).sort(), ["name", "proof", "staff", "who"], "Starts with");
+  assert.deepStrictEqual(Object.keys(outs({ customId: "ap", match: "starts" })).sort(), ["name", "plan", "proof", "staff", "terms", "topics", "who"], "Starts with");
   assert.deepStrictEqual(outs({ customId: "(" , match: "pattern" }), {}, "a broken pattern: nothing, no error");
   assert.deepStrictEqual(outs({ customId: "" }), {}, "no id yet: nothing");
 

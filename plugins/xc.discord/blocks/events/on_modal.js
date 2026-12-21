@@ -20,6 +20,9 @@ const idsOf = (text) => String(text || "").split(/\r?\n|,/).map((s) => s.trim())
 const KINDS = {
   text: { type: "text", says: "What was typed" },
   options: { type: "list<text>", says: "The options picked (their values)" },
+  radio: { type: "text", says: "The option picked (its value)" },
+  checkboxes: { type: "list<text>", says: "The options ticked (their values)" },
+  checkbox: { type: "boolean", says: "Whether the box was ticked" },
   users: { type: "list<discord.member>", says: "The members picked (users, in DMs)" },
   roles: { type: "list<discord.role>", says: "The roles picked" },
   mentionables: { type: "list<any>", says: "The members and roles picked" },
@@ -37,7 +40,7 @@ module.exports = {
     name: "Modal Submitted",
     description: "Runs when someone sends a form opened with Show Modal. Each of the form's inputs is an output, of its kind: a text, or the members, roles, channels or files picked.",
     author: "XC Team",
-    version: "1.3.0",
+    version: "1.4.0",
   },
   search: {
     category: "components",
@@ -107,19 +110,25 @@ module.exports = {
             files.push(...list);
             answers[id] = typed[id] = list;
             texts[id] = list.map((a) => a.url).join("\n");
+          } else if (c.type === 23 || typeof c.value === "boolean") {
+            // A single checkbox (type 23): boolean answer, "true"/"false" as text.
+            const checked = Boolean(c.value);
+            answers[id] = typed[id] = checked;
+            texts[id] = checked ? "true" : "false";
           } else if (Array.isArray(c.values)) {
-            // A menu: the chosen values, and what they are for user, role and channel menus.
+            // A select menu or checkbox group (type 22): chosen values, and resolved objects for entity menus.
             answers[id] = [...c.values];
             texts[id] = c.values.join(", ");
-            // Members (users in DMs), roles and channels; a text menu's values.
+            // Members (users in DMs), roles and channels; a text menu or checkbox group's values.
             const all = (x) => (x && x.size ? [...x.values()] : []);
             const people = all(c.members).length ? all(c.members) : all(c.users);
             const objects = [...people, ...all(c.roles), ...all(c.channels)];
             if (objects.length) picked[id] = objects;
             typed[id] = objects.length ? objects : [...c.values];
           } else {
+            // Text input (type 4) or radio group (type 21): single string value (or "" when optional radio left unselected).
             answers[id] = c.value ?? "";
-            texts[id] = typed[id] = answers[id];
+            texts[id] = typed[id] = String(answers[id]);
           }
         });
       }

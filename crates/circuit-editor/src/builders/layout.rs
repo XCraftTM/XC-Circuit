@@ -57,7 +57,18 @@ const BUTTON_STYLES: [(u64, &str); 6] = [(1, n("Blurple")), (2, n("Grey")), (3, 
 const SELECT_KINDS: [(u64, &str); 5] = [(3, n("Options you list")), (5, n("Users")), (6, n("Roles")), (7, n("Users and roles")), (8, n("Channels"))];
 
 /// The channel kinds a channel menu can offer, with Discord's numbers.
-const CHANNEL_TYPES: [(u64, &str); 8] = [(0, n("Text")), (2, n("Voice")), (4, n("Category")), (5, n("Announcement")), (11, n("Public thread")), (12, n("Private thread")), (13, n("Stage")), (15, n("Forum"))];
+const CHANNEL_TYPES: [(u64, &str); 10] = [
+    (0, n("Text")),
+    (2, n("Voice")),
+    (4, n("Category")),
+    (5, n("Announcement")),
+    (10, n("Announcement thread")),
+    (11, n("Public thread")),
+    (12, n("Private thread")),
+    (13, n("Stage")),
+    (15, n("Forum")),
+    (16, n("Media")),
+];
 
 // ---- The JSON ---------------------------------------------------------------
 
@@ -186,12 +197,27 @@ pub fn problems(layout: &Value) -> Vec<String> {
 }
 
 fn check_list(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>) {
+    check_list_inner(list, out, ids, false);
+}
+
+fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>, in_container: bool) {
     for c in list {
         let children = list_of(c, "components");
         match ty(c) {
+            kind::CONTAINER => {
+                if in_container {
+                    out.push(t!("A container can't be placed inside another container.").into());
+                }
+                if children.is_empty() {
+                    out.push(t!("A container needs at least one component inside it.").into());
+                }
+            }
             kind::SECTION => {
                 if children.is_empty() || children.len() > 3 {
                     out.push(t!("A section has 1 to 3 texts.").into());
+                }
+                if children.iter().any(|ch| ty(ch) != kind::TEXT) {
+                    out.push(t!("A section can only hold Text components.").into());
                 }
                 if c.get("accessory").is_none() {
                     out.push(t!("A section needs a picture or a button next to its text.").into());
@@ -204,6 +230,12 @@ fn check_list(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>) {
                 }
                 for item in items {
                     check_media(item, out);
+                }
+            }
+            kind::FILE => {
+                let url = c.get("file").map(|f| text_of(f, "url").trim()).unwrap_or("");
+                if url.is_empty() {
+                    out.push(t!("A file component needs a file path, attachment:// name, or web address.").into());
                 }
             }
             kind::ROW => {
@@ -225,7 +257,7 @@ fn check_list(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>) {
                 check_media(a, out);
             }
         }
-        check_list(children, out, ids);
+        check_list_inner(children, out, ids, in_container || ty(c) == kind::CONTAINER);
     }
 }
 
@@ -321,7 +353,7 @@ fn check_interactive(c: &Value, out: &mut Vec<String>, ids: &mut Vec<String>) {
             ids.push(id.to_string());
         }
     }
-    if ty(c) == kind::BUTTON && text_of(c, "label").is_empty() && c.get("emoji").is_none() {
+    if ty(c) == kind::BUTTON && style != 6 && text_of(c, "label").is_empty() && c.get("emoji").is_none() {
         out.push(t!("A button needs a label or an emoji.").into());
     }
     if ty(c) == kind::STRING_SELECT {
@@ -1041,30 +1073,56 @@ pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_moda
                     }
                 });
             }
-            if t != 7 {
-                // Picked at first: ids of users, roles or channels.
-                let what = match t {
-                    5 => "user",
-                    6 => "role",
-                    _ => "channel",
-                };
-                let mut ids = list_of(sel, "default_values").iter().map(|d| text_of(d, "id").to_string()).collect::<Vec<_>>().join(", ");
-                ui.horizontal(|ui| {
-                    ui.set_min_height(crate::ui::kit::input_height(ui));
-                    let name = label_column(ui, egui::Label::new(RichText::new(t!("Picked at first")).size(12.5)));
-                    let w = ui.available_width();
-                    if ui.add(crate::ui::kit::TextLine::new(&mut ids).hint(t!("Ids, separated by commas")).width(w)).labelled_by(name).changed() {
-                        let list: Vec<Value> = ids.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|id| json!({ "id": id, "type": what })).collect();
-                        if list.is_empty() {
-                            if let Some(m) = sel.as_object_mut() {
-                                m.remove("default_values");
-                            }
-                        } else {
-                            sel["default_values"] = Value::Array(list);
-                        }
+            // Picked at first: ids of users, roles, channels, or user:/role: for mentionables.
+            let mut ids = list_of(sel, "default_values")
+                .iter()
+                .map(|d| {
+                    let id = text_of(d, "id");
+                    if t == 7 {
+                        let k = text_of(d, "type");
+                        if k == "role" { format!("role:{id}") } else { format!("user:{id}") }
+                    } else {
+                        id.to_string()
                     }
-                });
-            }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.horizontal(|ui| {
+                ui.set_min_height(crate::ui::kit::input_height(ui));
+                let name = label_column(ui, egui::Label::new(RichText::new(t!("Picked at first")).size(12.5)));
+                let w = ui.available_width();
+                let hint = if t == 7 { t!("user:123, role:456") } else { t!("Ids, separated by commas") };
+                if ui.add(crate::ui::kit::TextLine::new(&mut ids).hint(hint).width(w)).labelled_by(name).changed() {
+                    let list: Vec<Value> = ids
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|raw| {
+                            if t == 7 {
+                                if let Some(id) = raw.strip_prefix("role:") {
+                                    json!({ "id": id.trim(), "type": "role" })
+                                } else {
+                                    json!({ "id": raw.strip_prefix("user:").unwrap_or(raw).trim(), "type": "user" })
+                                }
+                            } else {
+                                let what = match t {
+                                    5 => "user",
+                                    6 => "role",
+                                    _ => "channel",
+                                };
+                                json!({ "id": raw, "type": what })
+                            }
+                        })
+                        .collect();
+                    if list.is_empty() {
+                        if let Some(m) = sel.as_object_mut() {
+                            m.remove("default_values");
+                        }
+                    } else {
+                        sel["default_values"] = Value::Array(list);
+                    }
+                }
+            });
         }
     }
 }
@@ -1469,9 +1527,17 @@ mod tests {
             assert!(p.contains(want), "{want} in:\n{p}");
         }
         let fine = json!({ "components": [
-            { "type": 1, "components": [{ "type": 2, "style": 5, "label": "Site", "url": "${link}" }] },
+            { "type": 1, "components": [{ "type": 2, "style": 5, "label": "Site", "url": "${link}" }, { "type": 2, "style": 6, "sku_id": "12345" }] },
             { "type": 12, "items": [{ "media": { "url": "C:/pics/cat.png" } }, { "media": { "url": "${user.avatarURL()}" } }] }
         ] });
         assert!(problems(&fine).is_empty(), "{:?}", problems(&fine));
+        let bad_struct = json!({ "components": [
+            { "type": 17, "components": [] },
+            { "type": 17, "components": [{ "type": 17, "components": [{ "type": 10, "content": "nested" }] }] },
+            { "type": 9, "components": [{ "type": 14 }], "accessory": { "type": 11, "media": { "url": "https://a.example/x.png" } } },
+            { "type": 13, "file": { "url": "" } }
+        ] });
+        let bp = problems(&bad_struct).join("\n");
+        assert!(bp.contains("needs at least one component") && bp.contains("inside another container") && bp.contains("only hold Text") && bp.contains("file component needs"), "{bp}");
     }
 }
