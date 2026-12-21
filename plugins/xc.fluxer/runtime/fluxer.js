@@ -30,15 +30,23 @@ module.exports = {
     if (!token) {
       throw new Error("No bot token set. Add it in Bot › Settings (or FLUXER_BOT_TOKEN in .env for exported bots).");
     }
-    api.client.once("ready", () => {
-      const servers = api.client.guilds?.size ?? 0;
-      rt.log.success(`Logged in as ${api.client.user?.username ?? "the bot"} · ${servers} servers`);
+    let onReady;
+    const ready = new Promise((resolve) => {
+      onReady = () => {
+        const servers = api.client.guilds?.size ?? 0;
+        rt.log.success(`Logged in as ${api.client.user?.username ?? "the bot"} · ${servers} servers`);
+        resolve();
+      };
+      api.client.once("ready", onReady);
     });
     try {
       await api.client.login(token);
     } catch (e) {
+      api.client.off?.("ready", onReady);
       throw new Error(`Login failed: ${e.message}`);
     }
+    // Wait until the client emits ready so Bot Started sees populated guilds and user.
+    if (!api.client.isReady?.()) await ready;
   },
 };
 

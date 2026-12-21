@@ -8,6 +8,8 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 - **Find Server block (Discord & Fluxer)**: look up a server the bot is in by its id or name (`discord.find_server` with optional `Missing` branch and server picker dropdown, plus `fluxer.find_server`). Fields with `pick: "server"` (or `discord.guild` by id) now list the bot's servers in a searchable dropdown.
 
 ### Fixed
+- **`Bot Started` waits until Discord / Fluxer is ready**: `Bot Started` (`core.on_start`) and missed startup timers now wait for Discord's `ClientReady` (and Fluxer's `ready`) event after login instead of running while `guilds.cache` is still empty or unpopulated, so `Bot Info › Servers`, `Server Info › Channels` and `For Each` work right away without needing a `Wait` block. Always includes the baseline `Guilds` intent on Discord bots, and skips `Bot Started` when login fails.
+- **Clearer errors & cache fallback in `Create Invite` and `Server Info`**: `Create Invite` now explains cleanly when its channel input is empty or points to a category/thread that can't have invites, and `Server Info › Channels` falls back to `channels.fetch()` if the channel cache is empty.
 - **Color picker HEX input no longer clips**: moved the `R`, `G` and `B` inputs onto their own evenly spaced row below the swatch and `HEX` field so the full `#RRGGBB` value stays clearly readable inside the picker width.
 
 ## 0.4.0

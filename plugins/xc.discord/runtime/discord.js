@@ -12,7 +12,7 @@ module.exports = {
     const unknown = names.filter((n) => !(n in GatewayIntentBits));
     if (unknown.length) rt.log.warn(`Unknown intents ignored: ${unknown.join(", ")}`);
     const intents = names.filter((n) => n in GatewayIntentBits).map((n) => GatewayIntentBits[n]);
-    if (!intents.length) intents.push(GatewayIntentBits.Guilds);
+    if (!intents.includes(GatewayIntentBits.Guilds)) intents.push(GatewayIntentBits.Guilds);
     const sharding = shardOptions(rt.setting("shards"));
     const client = new Client({ intents, partials: [Partials.Channel, Partials.Message, Partials.Reaction], ...sharding });
     // With nobody listening, Node.js ends the bot when the client reports an error.
@@ -31,22 +31,31 @@ module.exports = {
     if (!token) {
       throw new Error("No bot token set. Add it in Bot › Settings (or DISCORD_TOKEN in .env for exported bots).");
     }
-    api.client.once(Events.ClientReady, async (client) => {
-      rt.log.success(`Logged in as ${client.user.tag} · ${client.guilds.cache.size} servers`);
-      try {
-        await registerCommands(rt, client);
-      } catch (e) {
-        rt.log.error(`Registering slash commands failed: ${e.message}`);
-      }
+    let onReady;
+    const ready = new Promise((resolve) => {
+      onReady = async (client) => {
+        rt.log.success(`Logged in as ${client.user.tag} · ${client.guilds.cache.size} servers`);
+        resolve(client);
+        try {
+          await registerCommands(rt, client);
+        } catch (e) {
+          rt.log.error(`Registering slash commands failed: ${e.message}`);
+        }
+      };
+      api.client.once(Events.ClientReady, onReady);
     });
     try {
       await api.client.login(token);
     } catch (e) {
+      api.client.off?.(Events.ClientReady, onReady);
       const hint = /disallowed intents/i.test(e.message)
         ? " Turn on the privileged intents for your bot in the Discord developer portal (Bot › Privileged Gateway Intents)."
         : "";
       throw new Error(`Login failed: ${e.message}.${hint}`);
     }
+    // Wait until Discord finishes sending READY + GUILD_CREATE so Bot Started
+    // sees populated servers, channels and client.user without needing a Wait block.
+    if (!api.client.isReady?.()) await ready;
   },
 };
 

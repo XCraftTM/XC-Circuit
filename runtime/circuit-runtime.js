@@ -260,16 +260,20 @@ class Runtime {
     }
     for (const ws of this.workspaces.values()) ws.listen();
 
+    let libFailed = false;
     for (const { mod, api } of libs) {
       if (!mod.start) continue;
       try {
         await mod.start(this, api);
       } catch (e) {
+        libFailed = true;
         this.log.error(`${e.message}${errorDetails(e)}`);
       }
     }
-    for (const h of this.startHandlers) h({});
-    await this.timers.start();
+    if (!libFailed) {
+      for (const h of this.startHandlers) h({});
+      await this.timers.start();
+    }
     this.emit("ready", {});
   }
 

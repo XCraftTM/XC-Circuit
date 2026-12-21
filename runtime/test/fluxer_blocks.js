@@ -304,6 +304,21 @@ const message = (content, extra = {}) => ({
     client.guilds.delete(gNum.id);
   }
   assert.deepStrictEqual(await run("fluxer.bot_info", {}), { bot: client.user, servers: 1, ping: 42, uptime: 5 });
+  // Fluxer runtime library: start() waits until ready fires so Bot Started sees guilds.
+  {
+    const c = new EventEmitter();
+    c.guilds = new Map();
+    c.user = null;
+    c.login = async () => {
+      setTimeout(() => {
+        c.user = { id: "b", username: "FluxBot" };
+        c.guilds.set("g1", { id: "g1", name: "Ready" });
+        c.emit("ready");
+      }, 25);
+    };
+    await library.start({ secret: () => "tok", log: { success() {} } }, { client: c });
+    assert.strictEqual(c.guilds.get("g1")?.name, "Ready", "Fluxer start() waits for ready");
+  }
   // fluxer.js gives no ping: a request to Fluxer is timed instead.
   {
     const ws = client.ws;

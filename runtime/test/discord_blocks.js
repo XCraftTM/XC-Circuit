@@ -671,6 +671,64 @@ assert.deepStrictEqual(
     assert.deepStrictEqual(missed, { branch: "missing", out: { server: null } });
     await assert.rejects(findSrv("nope", false), /No server named "nope"/);
   }
+
+  // Create Invite guards & Server Info channels fallback.
+  {
+    await assert.rejects(all["discord.create_invite"].run({ fields: { ...defaults("discord.create_invite"), channel: undefined } }), /channel input was empty/);
+    await assert.rejects(all["discord.create_invite"].run({ fields: { ...defaults("discord.create_invite"), channel: { id: "cat1", name: "Info" } } }), /not categories or threads/);
+    await assert.rejects(all["discord.server_info"].run({ fields: { server: undefined, info: "channels" } }), /Connect a server/);
+    const fetchedCh = { id: "c9", name: "general" };
+    const uncachedGuild = { channels: { cache: new Map(), fetch: async () => new Map([["c9", fetchedCh]]) } };
+    const chs = await all["discord.server_info"].run({ fields: { server: uncachedGuild, info: "channels" } });
+    assert.deepStrictEqual(chs.result, [fetchedCh], "Server Info channels falls back to fetch when cache is empty");
+  }
+
+  // Discord runtime library: always includes Guilds intent and start() waits for ClientReady.
+  {
+    const { EventEmitter } = require("events");
+    const discordLib = require("../../plugins/xc.discord/runtime/discord.js");
+    let capturedOpts = null;
+    class FakeClient extends EventEmitter {
+      constructor(opts) {
+        super();
+        capturedOpts = opts;
+        this.guilds = { cache: new Map() };
+        this.user = null;
+      }
+      isReady() {
+        return this.user != null;
+      }
+      async login() {
+        setTimeout(() => {
+          this.user = { id: "b1", tag: "Bot#0001" };
+          this.guilds.cache.set("g1", { id: "g1", name: "Ready Guild" });
+          this.emit("clientReady", this);
+        }, 25);
+        return "tok";
+      }
+    }
+    const stubDiscord = {
+      Client: FakeClient,
+      Events: { ClientReady: "clientReady" },
+      GatewayIntentBits: { Guilds: 1, GuildMessages: 512 },
+      Partials: { Channel: 0, Message: 1, Reaction: 2 },
+      PermissionFlagsBits: {},
+    };
+    const fakeRt = {
+      require: () => stubDiscord,
+      intents: () => ["GuildMessages"],
+      setting: () => "",
+      secret: () => "tok",
+      nodesOf: () => [],
+      bundle: { project: { data: {} } },
+      opts: { dataDir: require("os").tmpdir() },
+      log: { info() {}, success() {}, warn() {}, error() {} },
+    };
+    const api = discordLib.setup(fakeRt);
+    assert.ok(capturedOpts.intents.includes(stubDiscord.GatewayIntentBits.Guilds), "Guilds intent is always included");
+    await discordLib.start(fakeRt, api);
+    assert.strictEqual(api.client.guilds.cache.get("g1")?.name, "Ready Guild", "start() resolves only after ClientReady");
+  }
 }
 
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);

@@ -9,7 +9,11 @@ const INFO = {
   description: ["Description", "text", (s) => s.description ?? ""],
   boostLevel: ["Boost level", "number", (s) => s.premiumTier],
   boosts: ["Boost count", "number", (s) => s.premiumSubscriptionCount ?? 0],
-  channels: ["Channels", "list<discord.channel>", (s) => [...s.channels.cache.values()]],
+  channels: [
+    "Channels",
+    "list<discord.channel>",
+    async (s) => (s.channels.cache.size ? [...s.channels.cache.values()] : [...(await s.channels.fetch()).values()].filter(Boolean)),
+  ],
   channelCount: ["Channel count", "number", (s) => s.channels.cache.size],
   roleCount: ["Role count", "number", (s) => s.roles.cache.size],
   systemChannel: ["System channel", "discord.channel?", (s) => s.systemChannel],
@@ -48,6 +52,7 @@ module.exports = {
     return { outputs: { result: { type, label, description: `The server's ${label.toLowerCase()}.` } } };
   },
   async run({ fields }) {
+    if (!fields.server) throw new Error("Connect a server.");
     const [, , read] = INFO[fields.info] || INFO.name;
     return { result: await read(fields.server) };
   },

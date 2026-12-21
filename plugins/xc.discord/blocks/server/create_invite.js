@@ -35,6 +35,13 @@ module.exports = {
     invite: { type: "discord.invite", description: "The invite itself: its uses, expiry and more." },
   },
   async run({ fields: f }) {
+    if (!f.channel) {
+      throw new Error("Connect a channel to create an invite for (the channel input was empty).");
+    }
+    if (typeof f.channel.createInvite !== "function") {
+      const name = f.channel.name ? `"${f.channel.name}"` : "this channel";
+      throw new Error(`Can't create an invite for ${name}: Discord only allows invites on text, voice, announcement, stage, forum or media channels (not categories or threads).`);
+    }
     const opts = {
       maxAge: Math.round((f.hours || 0) * 3600),
       maxUses: Math.floor(f.uses || 0),
