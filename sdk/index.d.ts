@@ -4,7 +4,7 @@
 export type TypeString = string;
 
 export interface FieldDef {
-  type: TypeString | "select" | "textarea" | "color" | "code" | "embed" | "slash-command-ref";
+  type: TypeString | "select" | "multiselect" | "textarea" | "color" | "code" | "embed" | "layout" | "modal" | "canvas" | "slash-command-ref";
   label?: string;
   description?: string;
   default?: unknown;
@@ -79,6 +79,12 @@ export interface Vars {
 
 /** What blocks get as `ctx` while the bot runs. */
 export interface Ctx {
+  /** This block's unique identifier as `workspace:node`. */
+  id: string;
+  /** What the bot's author typed into field `key`, before ${…} was filled; undefined when wired. */
+  typed(key: string): unknown;
+  /** Whether field `key` is exactly what the author typed (not wired, no ${…}). */
+  authored(key: string): boolean;
   /** Continues on one of the block's `flows`, after setting `outputs`. Resolves when the rest of the flow is done. */
   next(flow: string, outputs?: Record<string, unknown>): Promise<void>;
   /** Whether one of the block's `flows` has a wire: take an optional path (Missing) only when it's connected. */
@@ -130,7 +136,22 @@ export interface Ctx {
     call(name: string, data?: unknown): Promise<unknown>;
     onStart(h: () => void): void;
     setting(name: string): unknown;
+    /** A secret from Bot › Settings (OS credential store / .env). */
+    secret(name: string): string | undefined;
+    /** The bot's data folder on disk (stored data, databases, files). */
+    dataDir: string;
   };
+  /** A file the block listed in `requires.assets`, as a path on disk. */
+  asset(name: string): string;
+  /** One-time persistent timers (Schedule / On Scheduled). */
+  timers: {
+    schedule(options: { name: string; at: number | Date; key?: string; data?: unknown }): Promise<{ id: string; name: string; due: number; key?: string; data: unknown; replaced: boolean }>;
+    cancel(filter: { id?: string; key?: string; name?: string }): Promise<number>;
+    list(name?: string): Promise<{ id: string; name: string; due: number; key?: string; data: unknown }[]>;
+    on(name: string, fn: (timer: { id: string; name: string; key: string | null; data: unknown; due: Date; late: number }) => void, options?: { catchUp?: boolean }): void;
+  };
+  /** Opens a configured database connection by id, name, "default", or inline connection spec. */
+  db(which?: string | Record<string, unknown>): Promise<any>;
   /** Inside a Try Zone with a timeout: fires when the zone gives up. */
   abortSignal?: AbortSignal;
   /** Loads an npm package listed in the block's requires.dependencies (or Node's own modules). */
@@ -171,8 +192,12 @@ export interface BlockLook {
 export interface BlockRequires {
   /** Discord gateway intents, such as "GuildMessages". */
   intents?: string[];
+  /** Permissions needed (list, or { field: { choice: list } }), used for invite links and error messages. */
+  permissions?: string[] | Record<string, Record<string, string[]>>;
   /** npm packages: name → version. */
   dependencies?: Record<string, string>;
+  /** Files next to the block bundled with the bot (read via ctx.asset(name)). */
+  assets?: string[];
 }
 
 /**

@@ -4,7 +4,7 @@ the Plugins workflow publishes on the repository's "plugins" release. The app
 downloads a plugin from there when its version is higher than its own copy.
 
     python tools/plugin_updates.py pack [out-dir]   # zips + index.json (default dist/plugin-updates)
-    python tools/plugin_updates.py check            # a changed plugin must have a new version
+    python tools/plugin_updates.py check [--strict] # a changed plugin must have a new version
 
 `check` compares every plugin with the published index: a plugin whose files
 changed while its version stayed the same (or went down) fails, with what to
@@ -101,13 +101,13 @@ def version_key(v):
     return tuple(int(p) if p.isdigit() else 0 for p in v.lstrip('v').split('-')[0].split('.'))
 
 
-def check():
+def check(strict=False):
     try:
         with urllib.request.urlopen(INDEX_URL, timeout=20) as r:
             published = {p['id']: p for p in json.load(r)['plugins']}
     except Exception as e:  # nothing published yet, or offline
         print(f'No published index to compare with ({e}); nothing to check.')
-        return 0
+        return 1 if strict else 0
     problems = []
     for folder, m in plugins():
         pid, version = m['id'], m['version']
@@ -140,7 +140,7 @@ if __name__ == '__main__':
     if what == 'pack':
         pack(sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, 'dist', 'plugin-updates'))
     elif what == 'check':
-        sys.exit(check())
+        sys.exit(check(strict='--strict' in sys.argv[2:]))
     else:
         print(__doc__)
         sys.exit(2)

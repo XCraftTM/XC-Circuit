@@ -30,12 +30,13 @@ export interface Workspace {
   links: string[];
   zones?: Record<string, { title: string; rect: [number, number, number, number]; retry: number; timeoutMs?: number }>;
   notes?: Record<string, { title: string; text?: string; rect: [number, number, number, number]; color?: string; loose?: boolean }>;
+  disabled?: boolean;
 }
 
 export type BotEvent =
   | { type: "started" }
   | { type: "stopped" }
-  | { type: "log"; level: "info" | "success" | "warn" | "error"; text: string }
+  | { type: "log"; level: "info" | "success" | "warn" | "error" | "mcp"; text: string }
   | { type: "block"; workspace: string; block: string; phase: "enter" | "exit" | "error"; ms?: number; error?: string };
 
 /** What render(ui) uses to describe a panel or overlay. Every method returns the ui, to chain calls. */
@@ -54,6 +55,12 @@ export interface Ui {
   /** A picture from the plugin's folder (PNG, JPEG or SVG). */
   image(file: string, options?: { width?: number; height?: number; tint?: Color }): Ui;
   row(fill: (ui: Ui) => void): Ui;
+  toggle(label: unknown, on: boolean, onChange?: (on: boolean) => void): Ui;
+  select(value: unknown, choices: string[] | [string, string][] | Record<string, string>, onChange?: (value: string) => void, options?: { width?: number }): Ui;
+  number(value: number, onChange?: (value: number) => void, options?: { min?: number; max?: number; step?: number; suffix?: unknown }): Ui;
+  slider(value: number, min: number, max: number, onChange?: (value: number) => void, options?: { step?: number; suffix?: unknown }): Ui;
+  color(value: unknown, onChange?: (hex: string) => void): Ui;
+  note(text: unknown, options?: { title?: unknown; tone?: "info" | "warn" | "error" | "success" | string }): Ui;
   section(title: unknown, fill: (ui: Ui) => void, options?: { open?: boolean }): Ui;
 }
 
@@ -64,6 +71,8 @@ export interface Xc {
   panel(def: { id: string; title?: string; render(ui: Ui): void }): void;
   /** Adds a check; what it returns shows in the Problems panel. */
   check(fn: () => Problem | Problem[] | null | undefined | void): void;
+  /** Adds a tool AI agents can call through XC Circuit's MCP server. */
+  tool(def: { name: string; description?: string; input?: Record<string, unknown>; run(args: Record<string, any>): unknown }): void;
   /** Floats something over the whole editor. x, y: where it starts (negative: from the right or bottom edge). */
   overlay(def: { id: string; width: number; height: number; x?: number; y?: number; frame?: boolean; draggable?: boolean; render(ui: Ui): void; onClick?(): void }): void;
   moveOverlay(id: string, x: number, y: number): void;
@@ -117,8 +126,40 @@ export interface Xc {
    * click (a button, a link, an overlay's onClick) or an agent's tool; from a timer, a check or render it throws. */
   run(id: string): void;
   botRunning(): boolean;
+  /** Installed block types matching words of `query` (all without): [{ type, name, category, kind, description }]. */
+  blockTypes(query?: string): { type: string; name: string; category?: string; kind: "event" | "action" | "value"; description: string }[];
+  /** A block type's definition (fields, outputs, flows), or null. */
+  blockType(type: string): Record<string, any> | null;
   /** A block type's source file. */
   blockSource(type: string): { type: string; plugin: string; file: string; version: string; source: string; cut: boolean };
+  /** A placed block's current values and pins, with their types. */
+  blockPins(workspace: string, block: string): Record<string, any>;
+  /** Connects two pins ("3.next" to "4.in"), checked like a wire drawn on the canvas. */
+  connect(workspace: string, from: string, to: string): void;
+  /** Creates a new workspace and returns its key. */
+  addWorkspace(name: string, options?: { folder?: string }): string;
+  /** What the Problems panel currently lists. */
+  problems(): { source: string; message: string; workspace?: string | null; block?: string | null }[];
+  /** The Console's last lines (default 50). */
+  console(lines?: number): { time: string; level: string; text: string; workspace?: string | null; block?: string | null }[];
+  /** Translates `text` into the app's language from plugin locales. */
+  t(text: unknown): string;
+  /** Normalizes a field value (embeds, layouts, modals, canvases; Discord JSON accepted). */
+  fieldValue(type: string, field: string, value: unknown): any;
+  /** Opens a builder (Embed, Layout, Modal, Canvas, or Slash Commands) for a block field. */
+  openBuilder(workspace: string, block: string, field: string): string;
+  /** Drawn positions and sizes of blocks in a workspace: { id: [x, y, w, h] }. */
+  blockRects(workspace: string): Record<string, [number, number, number, number]>;
+  /** Copies text to the system clipboard. */
+  copyText(text: unknown): void;
+  /** XC Circuit's MCP server controls (only privileged for the bundled xc.agents plugin on user clicks). */
+  agents: {
+    clients(): Record<string, any>[];
+    install(client: string): any;
+    remove(client: string): any;
+    snippet(): string;
+    link(): Record<string, any>;
+  };
   /** The installed plugins (and turned-off ones), with their block types. */
   plugins(): { id: string; name: string; version: string; author: string; description: string; turnedOn: boolean; optional: boolean; blocks: string[]; editorScript: boolean }[];
   /** The app's settings (the Settings page), with the shortcuts as they are now. Nothing secret. */

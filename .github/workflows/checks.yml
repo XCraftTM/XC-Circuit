@@ -69,7 +69,7 @@ jobs:
       # notice the update (see tools/plugin_updates.py).
       - name: Plugin versions
         if: matrix.os == 'ubuntu-22.04'
-        run: python tools/plugin_updates.py check
+        run: python tools/plugin_updates.py check --strict
 
       # AGENTS.md points AI agents to every docs page in one file.
       - name: Docs for AI agents
@@ -77,38 +77,7 @@ jobs:
         run: python tools/agent_docs.py check
 
       - name: Runtime tests
-        shell: bash
-        run: |
-          node runtime/test/smoke.js
-          node runtime/test/library.js
-          node runtime/test/template.js
-          node runtime/test/helpers.js
-          node runtime/test/discord_blocks.js
-          node runtime/test/discord_events.js
-          node runtime/test/discord_actions.js
-          node runtime/test/discord_music.js
-          node runtime/test/fluxer_blocks.js
-          node runtime/test/fluxer_run.js
-          node runtime/test/fluxer_more.js
-          node runtime/test/store.js
-          node runtime/test/exported.js
-          node runtime/test/conversions.js
-          node runtime/test/collections.js
-          node runtime/test/from_id.js
-          node runtime/test/permissions.js
-          node runtime/test/discord_forms.js
-          node runtime/test/text_dates.js
-          node runtime/test/event_values.js
-          node runtime/test/backups.js < /dev/null
-          node runtime/test/databases.js
-          node runtime/test/canvas.js
-          node runtime/test/timers.js
-          node runtime/test/alerts.js
-          node runtime/test/files.js
-          node runtime/test/web_guard.js
-          node runtime/test/server_tools.js
-          node runtime/test/captcha.js
-          node runtime/test/transcript.js
+        run: node runtime/test/run.js
 
   # The database blocks against real servers: MariaDB, PostgreSQL and
   # MongoDB (SQLite runs with the other runtime tests). Linux runners only
@@ -209,6 +178,8 @@ jobs:
           curl -fsS http://127.0.0.1:7421/status | grep '"projects"'
           docker logs full 2>&1 | grep 'Pair the first one'
           docker exec full test -f /data/host.sqlite
+          code=$(docker logs full 2>&1 | sed -n 's/.*code[[:space:]]*\([A-Z0-9-]*\).*/\1/p' | tail -1)
+          if [ -n "$code" ]; then node host/test/running.js http://127.0.0.1:7421 "$code"; fi
           docker rm -f full
 
   website:
