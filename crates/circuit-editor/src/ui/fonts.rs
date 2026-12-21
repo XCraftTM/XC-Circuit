@@ -40,9 +40,13 @@ fn definitions(console_font: Option<&str>, emoji: Option<Arc<FontData>>) -> (Fon
             family.insert(at, COLOR_EMOJI.into());
         }
     }
-    fonts.font_data.insert("Inter-Regular".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))));
-    fonts.font_data.insert("Inter-SemiBold".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"))));
-    fonts.font_data.insert("JetBrainsMono-Regular".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"))));
+    // Disable TrueType bytecode hinting on Inter and JetBrains Mono: their
+    // ClearType-oriented instructions distort curves under egui's grayscale
+    // analytic rasterizer, especially on SemiBold and dark-on-accent buttons.
+    let smooth = egui::FontTweak { hinting: Some(false), subpixel_binning: Some(true), ..Default::default() };
+    fonts.font_data.insert("Inter-Regular".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf")).tweak(smooth.clone())));
+    fonts.font_data.insert("Inter-SemiBold".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")).tweak(smooth.clone())));
+    fonts.font_data.insert("JetBrainsMono-Regular".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf")).tweak(smooth)));
 
     // Inter Regular leads proportional UI text; egui's bundled fonts remain as fallbacks.
     if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {

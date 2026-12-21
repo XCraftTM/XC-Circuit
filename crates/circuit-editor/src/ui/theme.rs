@@ -147,6 +147,14 @@ impl Theme {
         // For code that only has a ui (plugins' panels): kit::theme_of.
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KIT_THEME), self.clone()));
         let mut v = if self.dark { Visuals::dark() } else { Visuals::light() };
+        // Inter has full Regular/SemiBold weights, so egui's default dark-mode
+        // `2c - c^2` transfer curve (tuned for thin Ubuntu-Light) bloats stems
+        // and dark-on-accent buttons. A gentle gamma keeps both smooth and crisp.
+        v.text_options.color_transfer_function = if self.dark {
+            egui::epaint::FontColorTransferFunction::Gamma(0.88)
+        } else {
+            egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
+        };
         v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         let radius = CornerRadius::same(6);
         v.panel_fill = self.panel;
