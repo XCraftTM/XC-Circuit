@@ -1,7 +1,7 @@
-//! Fonts beyond egui's own: a bold Ubuntu (egui writes in Ubuntu Light), for
-//! bold text in message previews, the Console's font: egui's monospaced
-//! one, or one installed on the computer, and the computer's colour emoji.
-//! Ubuntu Font Licence: assets/fonts/LICENCE.txt.
+//! Bundled interface fonts: Inter (Regular and SemiBold) for the UI and
+//! previews, JetBrains Mono for code, shortcuts and the Console (or an
+//! installed font chosen in Settings), plus the computer's colour emoji.
+//! SIL Open Font License 1.1: assets/fonts/Inter-OFL.txt and JetBrainsMono-OFL.txt.
 
 use std::sync::{Arc, OnceLock};
 
@@ -40,8 +40,19 @@ fn definitions(console_font: Option<&str>, emoji: Option<Arc<FontData>>) -> (Fon
             family.insert(at, COLOR_EMOJI.into());
         }
     }
-    fonts.font_data.insert("Ubuntu-Bold".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Ubuntu-Bold.ttf"))));
-    let mut bold = vec!["Ubuntu-Bold".to_string()];
+    fonts.font_data.insert("Inter-Regular".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))));
+    fonts.font_data.insert("Inter-SemiBold".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"))));
+    fonts.font_data.insert("JetBrainsMono-Regular".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"))));
+
+    // Inter Regular leads proportional UI text; egui's bundled fonts remain as fallbacks.
+    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
+        prop.insert(0, "Inter-Regular".to_string());
+    }
+    // JetBrains Mono leads monospace text (code, keycaps, IDs, default Console).
+    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+        mono.insert(0, "JetBrainsMono-Regular".to_string());
+    }
+    let mut bold = vec!["Inter-SemiBold".to_string()];
     bold.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(BOLD.into()), bold);
     // The Console's font first, then egui's monospaced one (and its
@@ -252,6 +263,17 @@ pub fn console(ctx: &egui::Context, size: f32) -> FontId {
 /// Bold text at `size` (see `usable`).
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// SemiBold interface text at `size`, falling back to the regular proportional
+/// font in test contexts that did not call [`install`].
+pub fn semibold(ctx: &egui::Context, size: f32) -> FontId {
+    let family = FontFamily::Name(BOLD.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+        FontId::new(size, family)
+    } else {
+        FontId::proportional(size)
+    }
 }
 
 /// `job`, with its bold text in the regular font where the bold one isn't in
