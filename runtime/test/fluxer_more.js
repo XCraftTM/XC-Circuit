@@ -1,7 +1,6 @@
 // The Fluxer blocks for roles, bans, emojis, webhooks, invites, threads,
-// permissions, reactions, waiting, the audit log and the server, and the
-// events for bans, roles, members, voice, invites and emojis: run against a
-// stand-in for the fluxer.js client (the methods of @fluxerjs/core 3.3).
+// permissions, reactions, waiting, stages, forums, announcements, the audit log
+// and the server: run against a stand-in for the fluxer.js client (@fluxerjs/core 3.5).
 // Usage: node runtime/test/fluxer_more.js
 "use strict";
 
@@ -211,6 +210,159 @@ const listen = (id, fields = {}) => {
   const msgOf = lib.explainError({ statusCode: 403, message: "Missing Permissions" }, all["fluxer.manage_role"], {});
   assert.match(msgOf, /needs this: Manage Roles\./);
   assert.strictEqual(lib.explainError({ statusCode: 404 }, all["fluxer.manage_role"], {}), null);
+
+  // ---- Fluxer 3.4 / 3.5 features ----
+  {
+    // Instance discovery & locale in runtime library setup()
+    const fluxerLib = require("../../plugins/xc.fluxer/runtime/fluxer.js");
+    const discoveryCalls = [];
+    const origLoad = Module._load;
+    Module._load = function (req, ...rest) {
+      if (req === "@fluxerjs/core") {
+        class FakeClient extends EventEmitter {
+          constructor(o) {
+            super();
+            this.opts = o;
+          }
+          static async fromDiscovery(origin, o) {
+            discoveryCalls.push([origin, o]);
+            return new FakeClient({ origin, ...o });
+          }
+        }
+        return { Client: FakeClient };
+      }
+      return origLoad.call(this, req, ...rest);
+    };
+    try {
+      const api = await fluxerLib.setup({
+        require: (m) => require(m),
+        setting: (k) => ({ instanceUrl: "https://selfhosted.example", locale: "de-DE", prefix: "!" }[k]),
+        log: { error() {} },
+      });
+      assert.deepStrictEqual(discoveryCalls, [["https://selfhosted.example", { locale: "de-DE" }]]);
+      assert.strictEqual(api.client.opts.origin, "https://selfhosted.example");
+    } finally {
+      Module._load = origLoad;
+    }
+
+    // Channel types 5/10/11/12/13/15/16/998 + Stage + RTC info
+    const stageChan = {
+      id: "st1",
+      type: 13,
+      name: "Town Hall",
+      guildId: "g1",
+      rtcRegion: "eu-central",
+      rtcP2p: true,
+      isLive: true,
+      stageInstance: { id: "si1", topic: "AMA", setTopic: async (t) => ({ id: "si1", topic: t }), delete: record("end stage") },
+      counts: { listenerCount: 42, speakerCount: 3, requestCount: 2 },
+      createStageInstance: async (o) => ({ id: "si2", topic: o.topic }),
+      inviteToSpeak: record("invite speaker"),
+      moveToAudience: record("move audience"),
+      setSuppressed: record("suppress"),
+      setRequestToSpeak: record("raise hand"),
+    };
+    assert.strictEqual((await run("fluxer.channel_info", { channel: stageChan, info: "kind" })).result, "Stage");
+    assert.strictEqual((await run("fluxer.channel_info", { channel: stageChan, info: "isStage" })).result, true);
+    assert.strictEqual((await run("fluxer.channel_info", { channel: stageChan, info: "rtcRegion" })).result, "eu-central");
+    assert.strictEqual((await run("fluxer.channel_info", { channel: stageChan, info: "rtcP2p" })).result, true);
+    assert.strictEqual((await run("fluxer.channel_info", { channel: stageChan, info: "stageLive" })).result, true);
+    assert.strictEqual((await run("fluxer.channel_info", { channel: stageChan, info: "stageTopic" })).result, "AMA");
+
+    // Stage action block
+    o = await run("fluxer.stage", { action: "start", channel: stageChan, topic: "Release Q&A", notify: true });
+    assert.deepStrictEqual([o.live, o.topic, o.listeners, o.speakers, o.requests], [true, "Release Q&A", 42, 3, 2]);
+    o = await run("fluxer.stage", { action: "edit", channel: stageChan, topic: "Updated" });
+    assert.strictEqual(o.topic, "Updated");
+    await run("fluxer.stage", { action: "inviteSpeaker", channel: stageChan, who: "<@9>" });
+    assert.deepStrictEqual(calls.pop(), ["invite speaker", "9"]);
+    await run("fluxer.stage", { action: "moveToAudience", channel: stageChan, who: "" });
+    assert.deepStrictEqual(calls.pop(), ["move audience", undefined]);
+    await run("fluxer.stage", { action: "becomeSpeaker", channel: stageChan });
+    assert.deepStrictEqual(calls.pop(), ["suppress", false]);
+    await run("fluxer.stage", { action: "raiseHand", channel: stageChan });
+    assert.deepStrictEqual(calls.pop(), ["raise hand", true]);
+    o = await run("fluxer.stage", { action: "end", channel: stageChan, disconnectAll: true });
+    assert.strictEqual(o.live, false);
+    assert.deepStrictEqual(calls.pop(), ["end stage", { disconnectAll: true, reason: undefined }]);
+
+    // Stage events
+    const stageStarts = listen("fluxer.on_stage_event", { when: "start" });
+    const stageCounts = listen("fluxer.on_stage_event", { when: "counts" });
+    client.emit("stageInstanceCreate", { id: "si1", guildId: "g1", channelId: "st1", topic: "Kickoff", channel: stageChan, guild: server });
+    client.emit("stageCountsUpdate", { guildId: "g1", channelId: "st1", listenerCount: 10, speakerCount: 2, requestCount: 1 });
+    assert.deepStrictEqual([stageStarts[0].topic, stageStarts[0].listeners], ["Kickoff", 42]);
+    assert.deepStrictEqual([stageCounts[0].listeners, stageCounts[0].speakers, stageCounts[0].requests], [10, 2, 1]);
+
+    // Announcement crosspost + follow + follower stats
+    const crossposted = [];
+    await run("fluxer.message_action", { message: { id: "m9", crosspost: async () => crossposted.push("m9") }, action: "crosspost" });
+    assert.deepStrictEqual(crossposted, ["m9"]);
+    const annChan = {
+      id: "ann1",
+      type: 5,
+      send: async () => ({}),
+      follow: async (targetId) => ({ channel_id: targetId, webhook_id: "wh77" }),
+      fetchFollowerStats: async () => ({ channel_count: 14, guild_count: 9 }),
+    };
+    o = await run("fluxer.announcements", { action: "follow", channel: annChan, target: { id: "c9" } });
+    assert.strictEqual(o.webhookId, "wh77");
+    o = await run("fluxer.announcements", { action: "stats", channel: annChan });
+    assert.deepStrictEqual([o.channels, o.servers], [14, 9]);
+
+    // Link channel creation with url
+    const srvCreate = { ...server, createChannel: async (opts) => ({ id: "ln1", ...opts }) };
+    o = await run("fluxer.manage_channel", { action: "create", server: srvCreate, name: "Docs", kind: "998", url: "https://example.com" });
+    assert.deepStrictEqual([o.channel.type, o.channel.url], [998, "https://example.com"]);
+
+    // Targeted fetchBan (single-user lookup instead of fetching all bans)
+    const fastBanSrv = {
+      fetchBan: async (uid) => {
+        if (uid === "55") return { user: { id: "55" }, reason: "raid" };
+        const err = new Error("Unknown Ban");
+        err.statusCode = 404;
+        throw err;
+      },
+      fetchBans: async () => {
+        throw new Error("should not call fetchBans");
+      },
+    };
+    o = await run("fluxer.bans", { action: "check", server: fastBanSrv, who: "<@55>" });
+    assert.deepStrictEqual([o.banned, o.reason], [true, "raid"]);
+    o = await run("fluxer.bans", { action: "check", server: fastBanSrv, who: "<@99>" });
+    assert.deepStrictEqual([o.banned, o.reason], [false, ""]);
+
+    // Forum tags & active/archived threads + create_thread appliedTags
+    const forumChan = {
+      id: "f1",
+      type: 15,
+      availableTags: [{ id: "t1", name: "Bug" }, { id: "t2", name: "Idea" }],
+      setAvailableTags: async (tags) => ({ id: "f1", availableTags: tags }),
+      threads: {
+        createPost: async (opts) => ({ id: "th1", ...opts }),
+        fetchArchived: async (opts) => ({ threads: [{ id: "th2", name: `Old ${opts.type}` }], hasMore: false }),
+      },
+    };
+    o = await run("fluxer.forum_tags", { action: "listTags", channel: forumChan });
+    assert.deepStrictEqual([o.count, o.names], [2, ["Bug", "Idea"]]);
+    o = await run("fluxer.forum_tags", { action: "setTags", channel: forumChan, tags: "Help\nQuestion" });
+    assert.deepStrictEqual(o.names, ["Help", "Question"]);
+    o = await run("fluxer.forum_tags", { action: "archivedThreads", channel: forumChan, archiveType: "private", limit: 10 });
+    assert.deepStrictEqual(o.names, ["Old private"]);
+    o = await run("fluxer.forum_tags", { action: "activeThreads", server: { ...server, fetchActiveThreads: async () => ({ threads: [{ id: "th3", name: "Live" }] }) } });
+    assert.deepStrictEqual(o.names, ["Live"]);
+    o = await run("fluxer.create_thread", { from: "forum", channel: forumChan, name: "Help me", text: "Details", tags: "t1, t2" });
+    assert.deepStrictEqual(o.thread.appliedTags, ["t1", "t2"]);
+
+    // Role icon + RequestToSpeak overwrite + forwarded message snapshots
+    assert.strictEqual(all["fluxer.role_info"].run({ fields: { role: role("4", { icon: "hash123" }), info: "icon" } }).value, "hash123");
+    await run("fluxer.set_permissions", { channel, for: "everyone", allow: ["RequestToSpeak"] });
+    assert.deepStrictEqual(calls.pop(), ["overwrite", "g1", { type: 0, allow: ["RequestToSpeak"], deny: undefined }]);
+    const fwdInfo = all["fluxer.message_info"].run({
+      fields: { message: { id: "m8", content: "", author: { id: "1" }, createdAt: new Date(0), messageSnapshots: [{ content: "Original post", embeds: [], attachments: [], stickers: [] }] } },
+    });
+    assert.deepStrictEqual([fwdInfo.isForwarded, fwdInfo.forwardedText, fwdInfo.snapshots.length], [true, "Original post", 1]);
+  }
 
   console.log("fluxer more test passed");
 })().catch((e) => {

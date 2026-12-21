@@ -7,7 +7,7 @@ module.exports = {
     name: "Bans",
     description: "Lists a server's bans with their reasons, or checks whether someone is banned.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "moderation",
@@ -32,11 +32,27 @@ module.exports = {
   },
   async run({ fields: f, ctx }) {
     if (!f.server) throw new Error("Connect the server");
+    if (f.action === "check") {
+      const userId = ctx.fluxer.id(f.who, "user");
+      if (!userId) throw new Error("Connect who, or type their id");
+      if (typeof f.server.fetchBan === "function") {
+        try {
+          const ban = await f.server.fetchBan(userId);
+          return { bans: [], count: 0, banned: Boolean(ban), reason: ban?.reason ?? "" };
+        } catch (e) {
+          const status = Number(e?.statusCode ?? e?.status ?? 0);
+          const msg = `${e?.code ?? ""} ${e?.message ?? ""}`;
+          if (status === 404 || /unknown.?ban|not.?found/i.test(msg)) {
+            return { bans: [], count: 0, banned: false, reason: "" };
+          }
+          throw e;
+        }
+      }
+      const bans = await f.server.fetchBans();
+      const ban = bans.find((b) => String(b.user?.id) === userId);
+      return { bans: [], count: 0, banned: Boolean(ban), reason: ban?.reason ?? "" };
+    }
     const bans = (await f.server.fetchBans()).map((b) => ({ user: b.user, userId: b.user?.id, reason: b.reason ?? "", until: b.expiresAt ?? null }));
-    if (f.action !== "check") return { bans, count: bans.length, banned: false, reason: "" };
-    const userId = ctx.fluxer.id(f.who, "user");
-    if (!userId) throw new Error("Connect who, or type their id");
-    const ban = bans.find((b) => String(b.userId) === userId);
-    return { bans: [], count: 0, banned: Boolean(ban), reason: ban?.reason ?? "" };
+    return { bans, count: bans.length, banned: false, reason: "" };
   },
 };

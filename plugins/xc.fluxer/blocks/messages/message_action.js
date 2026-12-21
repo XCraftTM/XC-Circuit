@@ -5,6 +5,7 @@ const ACTIONS = {
   clearReactions: "Remove all reactions",
   pin: "Pin it",
   unpin: "Unpin it",
+  crosspost: "Publish (crosspost announcement)",
 };
 
 module.exports = {
@@ -12,13 +13,13 @@ module.exports = {
   kind: "action",
   info: {
     name: "Change Message",
-    description: "Deletes, pins or unpins a message, or adds and removes reactions.",
+    description: "Deletes, pins, unpins or publishes (crossposts) a message, or adds and removes reactions.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "messages",
-    aliases: ["Delete message", "Add reaction", "React", "Pin message", "Unpin"],
+    aliases: ["Delete message", "Add reaction", "React", "Pin message", "Unpin", "Crosspost", "Publish announcement"],
   },
   look: {
     icon: "message",
@@ -31,6 +32,7 @@ module.exports = {
         clearReactions: ["ManageMessages"],
         pin: ["PinMessages"],
         unpin: ["PinMessages"],
+        crosspost: ["SendMessages"],
       },
     },
   },
@@ -61,6 +63,9 @@ module.exports = {
         return void (await m.pin());
       case "unpin":
         return void (await m.unpin());
+      case "crosspost":
+        if (typeof m.crosspost !== "function") throw new Error("This message can't be crossposted");
+        return void (await m.crosspost());
       default:
         await m.delete(fields.reason || undefined);
     }

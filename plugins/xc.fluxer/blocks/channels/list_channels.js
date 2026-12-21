@@ -1,4 +1,14 @@
-const KINDS = { all: "Every kind", 0: "Text", 2: "Voice", 4: "Categories", 5: "Announcements" };
+const KINDS = {
+  all: "Every kind",
+  0: "Text",
+  2: "Voice",
+  4: "Categories",
+  5: "Announcements",
+  13: "Stages",
+  15: "Forums",
+  16: "Media",
+  998: "Links",
+};
 
 module.exports = {
   id: "fluxer.list_channels",
@@ -7,7 +17,7 @@ module.exports = {
     name: "Server Channels",
     description: "Gets a server's channels, optionally only one kind, in their order.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "channels",

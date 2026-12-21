@@ -153,6 +153,8 @@ order = 30
 
 [settings]
 token = { type = "secret", group = "Connection", label = "Bot token", required = true, placeholder = "Paste the token from the Fluxer developer portal", description = "Create a bot in the Fluxer developer portal and copy its token." }
+instanceUrl = { type = "text", group = "Connection", label = "Instance address", default = "", placeholder = "https://fluxer.com (empty for default)", description = "For self-hosted Fluxer servers. The bot looks up the instance's endpoints automatically." }
+locale = { type = "text", group = "Connection", label = "Language (locale)", default = "", placeholder = "en-US (empty for default)", description = "Optional BCP 47 language tag (such as en-US or de-DE) sent to Fluxer." }
 prefix = { type = "text", group = "Messages", label = "Text command prefix", default = "!", placeholder = "!", description = "What text commands start with, such as !help.", pattern = '\S{1,5}', patternHint = "1 to 5 characters, without spaces." }
 
 # npm packages the runtime library needs, installed before Run and listed in exports.

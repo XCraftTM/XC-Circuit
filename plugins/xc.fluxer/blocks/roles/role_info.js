@@ -7,6 +7,7 @@ const INFO = {
   hoist: "Shown separately",
   mentionable: "Mentionable",
   emoji: "Emoji",
+  icon: "Icon",
 };
 
 module.exports = {
@@ -16,7 +17,7 @@ module.exports = {
     name: "Role Info",
     description: "One thing about a role: its name, color, position and more.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "roles",
@@ -44,6 +45,7 @@ module.exports = {
       hoist: () => Boolean(r.hoist),
       mentionable: () => Boolean(r.mentionable),
       emoji: () => r.unicodeEmoji ?? "",
+      icon: () => (typeof r.iconURL === "function" ? r.iconURL() ?? "" : r.icon ?? ""),
     }[f.info];
     return { value: value ? value() : null };
   },

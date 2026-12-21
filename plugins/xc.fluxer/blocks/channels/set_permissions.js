@@ -22,6 +22,7 @@ const PERMISSIONS = {
   Speak: "Speak",
   Stream: "Video",
   UseVad: "Use Voice Activity",
+  RequestToSpeak: "Request to Speak",
   MuteMembers: "Mute Members",
   DeafenMembers: "Deafen Members",
   MoveMembers: "Move Members",
@@ -39,7 +40,7 @@ module.exports = {
     name: "Set Channel Permissions",
     description: "Allows or denies permissions in one channel for a role, a member or everyone, or resets them. For private channels and locking.",
     author: "XC Team",
-    version: "1.1.1",
+    version: "1.2.0",
   },
   search: {
     category: "channels",

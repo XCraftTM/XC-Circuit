@@ -5,9 +5,22 @@
 module.exports = {
   id: "fluxer",
 
-  setup(rt) {
+  async setup(rt) {
     const { Client } = rt.require("@fluxerjs/core");
-    const client = new Client();
+    const instanceUrl = String(rt.setting("instanceUrl") ?? "").trim();
+    const locale = String(rt.setting("locale") ?? "").trim();
+    const opts = {};
+    if (locale) opts.locale = locale;
+    let client;
+    if (instanceUrl) {
+      if (typeof Client.fromDiscovery === "function") {
+        client = await Client.fromDiscovery(instanceUrl, Object.keys(opts).length ? opts : undefined);
+      } else {
+        client = new Client({ ...opts, instance: { api_public: instanceUrl } });
+      }
+    } else {
+      client = Object.keys(opts).length ? new Client(opts) : new Client();
+    }
     client.on("error", (e) => rt.log.error(`Fluxer: ${e?.message || e}`));
     return makeApi(client, () => rt.setting("prefix"));
   },
@@ -40,7 +53,17 @@ function makeApi(client, prefixSetting) {
     embed,
     /** A channel from a channel or its id (or <#id>). */
     async channel(value) {
-      if (value && typeof value === "object" && typeof value.send === "function") return value;
+      if (
+        value &&
+        typeof value === "object" &&
+        (typeof value.send === "function" ||
+          typeof value.edit === "function" ||
+          typeof value.isTextBased === "function" ||
+          typeof value.createStageInstance === "function" ||
+          value.threads != null)
+      ) {
+        return value;
+      }
       const channelId = id(value, "channel");
       if (!channelId) throw new Error("Connect a channel or type its id");
       return client.channels.resolve(channelId);
@@ -94,7 +117,14 @@ async function imageData(value) {
 }
 
 /** Fluxer's names for permissions, where the flag name doesn't read well. */
-const PERMISSION_NAMES = { ManageGuild: "Manage Server", ManageExpressions: "Manage Expressions", ModerateMembers: "Timeout Members", CreateInstantInvite: "Create Invite", ViewChannel: "View Channels" };
+const PERMISSION_NAMES = {
+  ManageGuild: "Manage Server",
+  ManageExpressions: "Manage Expressions",
+  ModerateMembers: "Timeout Members",
+  CreateInstantInvite: "Create Invite",
+  ViewChannel: "View Channels",
+  RequestToSpeak: "Request to Speak",
+};
 const permissionName = (flag) => PERMISSION_NAMES[flag] || String(flag).replace(/([a-z])([A-Z])/g, "$1 $2");
 
 /** The permissions a block needs: a list, or a list per value of one field. */

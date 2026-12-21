@@ -8,7 +8,7 @@ module.exports = {
     name: "Create Thread",
     description: "Starts a thread on a message or in a channel, or a post in a forum. Send Message › Send to channel then posts in it.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "channels",
@@ -26,6 +26,7 @@ module.exports = {
     channel: { type: "fluxer.channel", pin: "only", required: true, show: { from: ["channel", "forum"] }, description: "The channel, or the forum." },
     name: { type: "text", default: "Discussion", description: "The thread's name." },
     text: { type: "textarea", default: "", show: { from: ["forum"] }, label: "First message", description: "What the forum post says." },
+    tags: { type: "text", default: "", advanced: true, show: { from: ["forum"] }, label: "Tag ids", description: "Optional comma-separated tag ids to apply (up to 5)." },
     archive: { type: "select", pin: false, default: "1440", choices: ARCHIVE, label: "Hide after", advanced: true, description: "After how long without messages it is archived." },
   },
   outputs: {
@@ -43,7 +44,14 @@ module.exports = {
     if (f.from === "forum") {
       const text = String(f.text ?? "").trim();
       if (!text) throw new Error("A forum post needs a first message");
-      return { thread: await channel.threads.createPost({ name, message: { content: text.slice(0, 2000) }, autoArchiveDuration }) };
+      const appliedTags = String(f.tags ?? "")
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      const opts = { name, message: { content: text.slice(0, 2000) }, autoArchiveDuration };
+      if (appliedTags.length) opts.appliedTags = appliedTags;
+      return { thread: await channel.threads.createPost(opts) };
     }
     return { thread: await channel.threads.create({ name, autoArchiveDuration }) };
   },

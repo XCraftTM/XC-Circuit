@@ -5,13 +5,19 @@ const PERMISSIONS = {
   ManageRoles: "Manage roles",
   ManageChannels: "Manage channels",
   ManageMessages: "Manage messages",
+  PinMessages: "Pin messages",
+  BypassSlowmode: "Bypass slowmode",
   KickMembers: "Kick members",
   BanMembers: "Ban members",
   ModerateMembers: "Time out members",
   ManageNicknames: "Manage nicknames",
+  ManageExpressions: "Manage emojis & stickers",
   MentionEveryone: "Mention @everyone",
   ViewAuditLog: "View the audit log",
   SendMessages: "Send messages",
+  MuteMembers: "Mute members",
+  MoveMembers: "Move members",
+  RequestToSpeak: "Request to speak",
 };
 const CHECKS = { role: "Has a role", permission: "Has a permission" };
 
@@ -22,7 +28,7 @@ module.exports = {
     name: "Member Has",
     description: "Whether a member has a role, or a permission such as Ban members. For commands only some may use.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "roles",
