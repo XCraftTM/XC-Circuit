@@ -8,6 +8,8 @@
 
 Add **Build Canvas** (in *Embeds & Layouts*) and press **Edit canvas…** on it, or **Open Canvas Builder** in the Inspector.
 
+![The Canvas Builder with a Rank card, layers, preview values and properties](/screens/canvas-builder.png)
+
 - **Start from** a Rank card, Welcome card or Profile card, or start empty.
 - **Size** in pixels, with common sizes to pick from, and a **background** colour (or see-through).
 - **Layers**, drawn bottom to top:

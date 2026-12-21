@@ -20,7 +20,9 @@ What's **not** shared: the bot token and other secrets (they're in the [credenti
 
 ## Build modes
 
-Each project has a **build mode**, chosen in File › New Project: *Discord Bot* (discord.js) or *Fluxer Bot* (fluxer.js). The mode decides which blocks the picker offers, the categories they're sorted into, the settings in Bot › Settings, and which npm packages the bot needs. Build modes come from plugins; see [Build modes](/api/build-modes).
+Each project has a **build mode**, chosen in File › New Project: *Discord Bot* (discord.js) or *Fluxer Bot* (`@fluxerjs/core` 3.5, including self-hosted Fluxer instances, Stage channels, Announcements and Forums). The mode decides which blocks the picker offers, the categories they're sorted into, the settings in Bot › Settings, and which npm packages the bot needs. Build modes come from plugins; see [Build modes](/api/build-modes).
+
+![The Start window showing recent Discord and Fluxer projects](/screens/start-window.png)
 
 ## Workspaces
 
@@ -39,6 +41,7 @@ File › New Project can start from a working bot (welcome and auto role, modera
 
 ## Safety nets
 
+- **Remembered workspace & tabs:** each project remembers which workspaces, visual builders (Embed, Layout, Modal, Canvas, Slash Commands), Bot Settings page, config tabs (Remote, Git, Host, Live session) and popped-out windows were open when you closed or switched away, and brings them right back next time.
 - **Undo/redo** per workspace (Ctrl+Z / Ctrl+Y).
 - **Backups**: every save keeps a snapshot outside the project (the newest 20, plus one a day for 14 days). File › Restore from backup… compares them with now and restores the whole project or one workspace.
 - **Crash recovery**: unsaved changes are copied every 30 seconds (Settings › Backups changes how often) and offered back after a crash.

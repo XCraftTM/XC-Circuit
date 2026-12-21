@@ -58,3 +58,94 @@
   border: 1px solid var(--vp-c-divider);
   margin: 12px 0;
 }
+
+/* Home page screenshot showcase: clean, restrained layout without clutter. */
+.xc-home {
+  max-width: 1152px;
+  margin: 0 auto;
+  padding: 24px 24px 72px;
+}
+
+.xc-section {
+  margin-top: 64px;
+}
+
+.xc-section:first-child {
+  margin-top: 32px;
+}
+
+.xc-section-head {
+  max-width: 720px;
+  margin-bottom: 24px;
+}
+
+.xc-section-head h2 {
+  font-size: 26px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--vp-c-text-1);
+  margin: 0 0 8px;
+}
+
+.xc-section-head p {
+  font-size: 15.5px;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+  margin: 0;
+}
+
+.xc-section-head a {
+  color: var(--vp-c-brand-1);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.xc-section-head a:hover {
+  text-decoration: underline;
+}
+
+.xc-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+@media (max-width: 820px) {
+  .xc-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.xc-figure {
+  margin: 0;
+}
+
+.xc-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--vp-c-divider);
+  background: var(--vp-c-bg-soft);
+}
+
+.xc-figure figcaption {
+  margin-top: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}
+
+.xc-figure figcaption strong {
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+}
+
+.xc-figure figcaption code {
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+}

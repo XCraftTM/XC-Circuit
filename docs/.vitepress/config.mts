@@ -79,6 +79,7 @@ export default defineConfig({
             { text: "Projects and workspaces", link: "/explanations/projects" },
             { text: "Variables and stored data", link: "/explanations/data" },
             { text: "Databases", link: "/explanations/databases" },
+            { text: "Visual builders (Embeds, Layouts, Modals)", link: "/explanations/builders" },
             { text: "Pictures with Build Canvas", link: "/explanations/canvas" },
             { text: "New-post alerts", link: "/explanations/alerts" },
             { text: "Server tools", link: "/explanations/server-tools" },

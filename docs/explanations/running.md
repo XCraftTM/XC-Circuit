@@ -9,7 +9,7 @@ Your bot is a Node.js program. When you press **Run** (F5), XC Circuit:
 3. Bundles the runtime, your project and the blocks it uses into a run folder in the project's `.circuit/` folder.
 4. Starts Node.js with the bot token from the credential store, and stays connected to it.
 
-While the bot runs, the editor shows what it does: blocks glow when they run, failures turn them red, logs go to the Console, and the Stored Data view shows the bot's data. **Save** (Ctrl+S) restarts a running bot with your changes. **Stop** (Shift+F5) ends it.
+While the bot runs, the editor shows what it does: blocks glow when they run, failures turn them red, logs go to the **Console** (which switches cleanly between **Local** and **Remote** once a remote server is configured), and the Stored Data view shows the bot's data. **Save** (Ctrl+S) restarts a running bot with your changes. **Stop** (Shift+F5) ends it.
 
 The bot runs as its own process: if a block crashes Node.js, the editor is unaffected, and the editor can't freeze the bot.
 
@@ -21,7 +21,7 @@ Discord waits 3 seconds for an answer to a slash command, button, select menu or
 
 ## What Export does
 
-**Bot › Export…** writes a folder that runs on its own, without XC Circuit:
+**Bot › Export…** opens as an in-app tab (with a non-blocking folder picker) and writes a folder that runs on its own, without XC Circuit:
 
 | File | What it is |
 | --- | --- |
@@ -40,7 +40,7 @@ node index.js
 
 The token is read from `.env` (`DISCORD_TOKEN=…` for Discord bots, `FLUXER_BOT_TOKEN=…` for Fluxer bots). Stored data goes into `data/`. Exporting again into the same folder keeps what you filled into `.env`.
 
-An exported bot keeps itself running: `node index.js` watches the bot, starts it again a few seconds after a crash (waiting longer when it keeps crashing right away) and at once when a Restart block asks for it. A bot that can't start, because its token is missing or wrong, stays stopped. If something else already restarts your bot (pm2, systemd, Docker, a hosting panel), start it with `node index.js --no-restart` or set `XC_NO_RESTART=1`.
+An exported bot keeps itself running: `node index.js` watches the bot, starts it again a few seconds after a crash (waiting longer when it keeps crashing right away) and at once when a Restart block asks for it. A bot that can't start — because its token is missing or wrong, or startup fails — exits cleanly instead of looping (including on Node.js 24). If something else already restarts your bot (pm2, systemd, Docker, a hosting panel), start it with `node index.js --no-restart` or set `XC_NO_RESTART=1`.
 
 To put it on a server and keep it up to date there without copying files by hand, see [Putting your bot on a server](./hosting).
 

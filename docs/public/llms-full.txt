@@ -6,7 +6,85 @@ All pages of https://xcrafttm.github.io/XC-Circuit, in the order of its sidebar.
 
 <!-- docs/index.md · https://xcrafttm.github.io/XC-Circuit/ -->
 
+<script setup>
+import { withBase } from 'vitepress'
+</script>
 
+<div class="xc-home">
+  <section class="xc-section">
+    <div class="xc-section-head">
+      <h2>One workspace from idea to running bot</h2>
+      <p>Connect events, actions and values on a fast GPU-accelerated canvas. Inspect every field on the right, watch logs in the Console below, and let XC Circuit remember your open workspaces, builders and floating windows per project.</p>
+    </div>
+    <figure class="xc-figure xc-figure-hero">
+      <img :src="withBase('/screens/hero.png')" alt="XC Circuit editor showing a /count slash command workspace, Inspector and Console" />
+      <figcaption>The main editor: Workspaces and Slash Commands on the left, wired blocks framed by a note in the middle, Inspector on the right, and Console at the bottom.</figcaption>
+    </figure>
+  </section>
+
+  <section class="xc-section">
+    <div class="xc-section-head">
+      <h2>Design Discord messages, modals and images visually</h2>
+      <p>Skip hand-writing nested JSON. Every builder shows a live preview alongside values from earlier blocks and converts cleanly to and from Discord's JSON format. <a :href="withBase('/explanations/builders')">Read the Builders guide</a>.</p>
+    </div>
+    <div class="xc-grid-2">
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/layout-builder.png')" alt="Layout Builder designing a Discord Components V2 container with a select menu and buttons" />
+        <figcaption><strong>Layout Builder (Components V2)</strong> — Containers, markdown text, sections, separators, select menus and button rows with live Discord preview.</figcaption>
+      </figure>
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/embed-builder.png')" alt="Embed Builder with author, fields, footer, live Discord preview and Values from earlier blocks" />
+        <figcaption><strong>Embed Builder</strong> — Rich embeds with colour picker, fields, author, footer, timestamps and live <code>${…}</code> value chips.</figcaption>
+      </figure>
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/modal-builder.png')" alt="Modal Builder showing text inputs, radio group, checkbox group, checkbox and file upload with live preview" />
+        <figcaption><strong>Modal Builder</strong> — Build interactive forms with text boxes, select menus, radio groups, checkbox groups, checkboxes and file uploads.</figcaption>
+      </figure>
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/canvas-builder.png')" alt="Canvas Builder designing a Rank card with avatar, gradient progress bar and preview values" />
+        <figcaption><strong>Canvas Builder</strong> — Drag, resize and style welcome, rank and profile cards with dynamic <code>${…}</code> text, avatars and progress bars.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="xc-section">
+    <div class="xc-section-head">
+      <h2>Build together live — or version everything in Git</h2>
+      <p>Invite teammates with an encrypted link for live co-editing with role-based permissions and live Builder sync, or keep every revision in GitHub, GitLab, Gitea or your own Host. See <a :href="withBase('/explanations/live')">Live sessions</a> and <a :href="withBase('/explanations/git')">Git sync</a>.</p>
+    </div>
+    <div class="xc-grid-2">
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/live-session.png')" alt="Live session host panel with role presets, pending access requests and shared Activity Log" />
+        <figcaption><strong>Role-based permissions &amp; Activity Log</strong> — Assign Viewer, Editor, Co-host or custom per-workspace roles, approve live access requests, lock or pause sessions, and jump straight to any edit.</figcaption>
+      </figure>
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/live-canvas.png')" alt="Canvas during a live session showing peer pointers, Builder badges and recent edit highlights" />
+        <figcaption><strong>Live presence on the canvas</strong> — See teammates' cursors, selected blocks, active Builder badges and recent edit highlights in real time.</figcaption>
+      </figure>
+    </div>
+    <figure class="xc-figure" style="margin-top: 20px;">
+      <img :src="withBase('/screens/git-sync.png')" alt="Built-in Git sidebar and settings tab with changed files and version history" />
+      <figcaption><strong>Built-in Git sync</strong> — Store, Fetch, browse earlier versions and resolve conflicts block-by-block without installing Git.</figcaption>
+    </figure>
+  </section>
+
+  <section class="xc-section">
+    <div class="xc-section-head">
+      <h2>Deploy to any server and connect AI agents</h2>
+      <p>Upload changed files automatically over SFTP, Calagopus or your own Host, monitor both local and remote runs in one Console, or pair Claude, Cursor and VS Code through MCP. See <a :href="withBase('/explanations/hosting')">Remote hosting</a> and <a :href="withBase('/explanations/ai-agents')">AI agents (MCP)</a>.</p>
+    </div>
+    <div class="xc-grid-2">
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/remote-console.png')" alt="In-app Remote settings tab above the unified Local and Remote Console showing a running bot" />
+        <figcaption><strong>Remote deployment &amp; Unified Console</strong> — Switch between Local and Remote in the title bar or Console to upload, start, restart and stream colour-coded server logs.</figcaption>
+      </figure>
+      <figure class="xc-figure">
+        <img :src="withBase('/screens/ai-agents.png')" alt="AI agents MCP panel docked beside the canvas for Claude Desktop, Claude Code, Cursor and VS Code" />
+        <figcaption><strong>AI agents (MCP)</strong> — One-click setup for Claude Desktop, Claude Code, Cursor and VS Code, backed by a standalone <code>xc-circuit-mcp</code> server.</figcaption>
+      </figure>
+    </div>
+  </section>
+</div>
 
 
 ---
@@ -44,15 +122,32 @@ These pages explain how XC™ Circuit works and why it works that way. Read them
 
 - **[Events, actions and values](./blocks-and-wires)**: the three kinds of blocks, and how a flow runs through them.
 - **[Texts and `${…}`](./expressions)**: JavaScript in any text, and where the names in it come from.
-- **[Projects and workspaces](./projects)**: what's in a project folder, and how to organize a bot.
-- **[Variables and stored data](./data)**: values for one run, for a workspace, for the whole bot, and data that survives restarts.
-- **[Try Zones and errors](./errors)**: what happens when something fails, and how to handle it.
+- **[Projects and workspaces](./projects)**: what's in a project folder, build modes (Discord & Fluxer), session restore and backups.
+- **[Variables and stored data](./data)**: run/workspace/global variables, `store.json`, timers that survive restarts, and files.
+- **[Databases](./databases)**: MariaDB, MySQL, PostgreSQL, SQLite and MongoDB connections and blocks.
+- **[Try Zones and errors](./errors)**: catching failures, retries, timeouts and the Problems panel.
 
-## Behind the scenes
+## Visual builders & media
 
-- **[Plugins](./plugins)**: everything is a plugin; the kinds of plugins and what each may do.
-- **[Running and exporting](./running)**: how the editor runs your bot, and what an export contains.
-- **[Tokens and safety](./safety)**: where secrets are kept, and why editor scripts are sandboxed.
+- **[Visual builders](./builders)**: Embed Builder, Layout Builder (Components V2), Modal Builder (including Radio Groups, Checkboxes and File Uploads), Slash Commands and Discord JSON.
+- **[Pictures with Build Canvas](./canvas)**: designing dynamic rank, welcome and profile cards.
+- **[New-post alerts](./alerts)**: YouTube, Twitch, RSS and social alerts.
+- **[Captcha](./captcha)** · **[Transcripts](./transcripts)** · **[Server tools](./server-tools)**: verification captchas, ticket transcripts, and SSH/Docker/RCON/Minecraft blocks.
+
+## Sharing, multiplayer & hosting
+
+- **[Running and exporting](./running)**: running locally with F5 and exporting standalone Node.js bots.
+- **[Putting your bot on a server](./hosting)**: uploading over SFTP, Calagopus or your own Host, plus the unified Local & Remote Console.
+- **[Keeping a project in Git](./git)**: built-in Store, Fetch, version history and structured conflict resolution.
+- **[The Host: a place of your own](./host)**: self-hosting projects, an encrypted secret vault and a live relay.
+- **[Live sessions: working together](./live)**: real-time co-editing, live Builder sync, role-based permissions, presence indicators and the shared Activity Log.
+
+## Extending & reference
+
+- **[Plugins](./plugins)**: everything is a plugin; block plugins, editor scripts, themes and translations.
+- **[AI agents (MCP)](./ai-agents)**: connecting Claude, Cursor or VS Code to XC Circuit through MCP.
+- **[Tokens and safety](./safety)**: where secrets live, how redaction works, and why plugins are sandboxed.
+- **[Everything the editor does](./editor-reference)**: a complete one-line reference of every editor feature and shortcut.
 
 
 ---
@@ -620,7 +715,9 @@ Also connect **Interaction** to Send Message's **Interaction**, as before.
 
 ## 3. Try it
 
-**F5**, then use `/count` a few times. The number keeps going up, also after restarting the bot. The **Stored Data** view (database icon on the left) shows what's saved.
+**F5**, then use `/count` a few times. The number keeps going up, also after restarting the bot. The **Stored Data** view (database icon on the left) shows what's saved and lets you inspect or edit entries live:
+
+![The Stored Data view showing saved user counts](/screens/stored-data.png)
 
 ::: tip Let the editor write it
 Type `${` in any text: a list shows what earlier blocks give. Pick one and it's written for you, such as `${#2.value}`.
@@ -992,7 +1089,9 @@ What's **not** shared: the bot token and other secrets (they're in the [credenti
 
 ## Build modes
 
-Each project has a **build mode**, chosen in File › New Project: *Discord Bot* (discord.js) or *Fluxer Bot* (fluxer.js). The mode decides which blocks the picker offers, the categories they're sorted into, the settings in Bot › Settings, and which npm packages the bot needs. Build modes come from plugins; see [Build modes](/api/build-modes).
+Each project has a **build mode**, chosen in File › New Project: *Discord Bot* (discord.js) or *Fluxer Bot* (`@fluxerjs/core` 3.5, including self-hosted Fluxer instances, Stage channels, Announcements and Forums). The mode decides which blocks the picker offers, the categories they're sorted into, the settings in Bot › Settings, and which npm packages the bot needs. Build modes come from plugins; see [Build modes](/api/build-modes).
+
+![The Start window showing recent Discord and Fluxer projects](/screens/start-window.png)
 
 ## Workspaces
 
@@ -1011,6 +1110,7 @@ File › New Project can start from a working bot (welcome and auto role, modera
 
 ## Safety nets
 
+- **Remembered workspace & tabs:** each project remembers which workspaces, visual builders (Embed, Layout, Modal, Canvas, Slash Commands), Bot Settings page, config tabs (Remote, Git, Host, Live session) and popped-out windows were open when you closed or switched away, and brings them right back next time.
 - **Undo/redo** per workspace (Ctrl+Z / Ctrl+Y).
 - **Backups**: every save keeps a snapshot outside the project (the newest 20, plus one a day for 14 days). File › Restore from backup… compares them with now and restores the whole project or one workspace.
 - **Crash recovery**: unsaved changes are copied every 30 seconds (Settings › Backups changes how often) and offered back after a crash.
@@ -1050,7 +1150,9 @@ Variables are gone when the bot stops.
 
 So `xp` for *Member* gives everyone their own XP in each server, while `xp` for *User* follows a person across servers.
 
-The data is kept in `store.json`: in the project's `.circuit/data/` folder while the bot runs from the editor, and in `data/` next to an exported bot. While you work in the editor, the **Stored Data** view in the side bar shows it.
+The data is kept in `store.json`: in the project's `.circuit/data/` folder while the bot runs from the editor, and in `data/` next to an exported bot. While you work in the editor, the **Stored Data** view in the side bar shows it, and lets you inspect, edit or delete entries live.
+
+![The Stored Data side bar view showing saved buckets and values](/screens/stored-data.png)
 
 ## Backups of bot data
 
@@ -1106,6 +1208,8 @@ Add a database in **Bot › Settings › Databases** (MariaDB, MySQL, PostgreSQL
 ## Adding a database
 
 **Bot › Settings › Databases › + Add database**, then:
+
+![Bot settings Databases page with SQLite and PostgreSQL connections](/screens/databases.png)
 
 | Kind | What it needs |
 | --- | --- |
@@ -1180,6 +1284,75 @@ An export gets the database's npm package (`mysql2`, `pg` or `mongodb`) in its `
 
 ---
 
+<!-- docs/explanations/builders.md · https://xcrafttm.github.io/XC-Circuit/explanations/builders -->
+
+# Visual builders (Embeds, Layouts, Modals & Slash Commands)
+
+Instead of writing Discord JSON by hand, XC™ Circuit gives you dedicated visual builders that open as tabs right next to your workspaces. Every builder has its actions (**Cancel**, **Apply**, **Apply and close**) pinned in the top header, shows a live preview on the right, lists **Values from earlier blocks** underneath, and switches cleanly between **Builder** and **JSON**.
+
+## Embed Builder
+
+Select a **Build Embed** block and press **Edit embed…** (or **Open Embed Builder** in the Inspector).
+
+![Embed Builder with author, fields, live preview and Values from earlier blocks](/screens/embed-builder.png)
+
+- **Colour**: pick from Discord presets, use the full colour picker, or click **`${}`** to compute the colour at run time (for example `${role.hexColor}`).
+- **Content**: author (with link and icon), title (with link), markdown description, up to 25 fields (inline or full width), thumbnail, large image, footer, and timestamp (current time or fixed date).
+- **Live Discord limits**: the builder checks Discord's character and field limits as you type (ignoring `${…}` expressions, whose final length is only known when the bot runs).
+- **Values from earlier blocks**: click any value on the right (such as `#1.user` or `#1.server`) to insert it at the cursor, or click **Hide** to give the preview the full column.
+
+## Layout Builder (Components V2)
+
+Select a **Build Layout** block and press **Edit layout…** to build whole Discord messages with Components V2 — then set **Send Message** (or **Send via Webhook**) to *Format: Layout* and connect the block.
+
+![Layout Builder designing a Discord Components V2 ticket panel](/screens/layout-builder.png)
+
+- **Components supported**: Containers (with accent colour and spoiler toggle), Markdown Text, Sections (with a thumbnail or button accessory), Media Galleries, File attachments, Separators, Action Rows with Buttons (every style, emoji, link and Premium), and Select Menus (string options, users, roles, channels — including Announcement Thread and Media channels — and mentionables with default values).
+- **Live Discord V2 preview**: shows your container accent bar, markdown formatting, select menus and button styles with `${…}` chips.
+- **Attachments**: local files inside your project folder referenced by Media Gallery or File components are attached automatically when sending.
+
+## Modal Builder
+
+Select a **Show Modal** block and press **Edit form…** to design interactive popup forms with up to 5 parts.
+
+![Modal Builder with text input, radio group, checkbox group, checkbox and file upload](/screens/modal-builder.png)
+
+Every modern Discord modal input is supported:
+
+| Component | What the user sees | Output on **Modal Submitted** |
+| --- | --- | --- |
+| **Text input** | One-line or multi-line text box with length limits and placeholder | `text` |
+| **Select menu** | Choose from your options, or pick users, roles or channels | `list<text>`, `list<user>`, `list<role>` or `list<channel>` |
+| **Radio group** | Pick one option from a list of radio buttons | `text` (chosen value) |
+| **Checkbox group** | Tick several options from a checklist | `list<text>` (chosen values) |
+| **Single checkbox** | One yes / no toggle with optional default state | `boolean` |
+| **File upload** | Upload files with optional allowed `file_types` (e.g. `image/png`) | `list<file>` |
+| **Text** | Markdown text explaining the form | — |
+
+When you connect a **Modal Submitted** event with the same **Custom id**, XC Circuit automatically adds one typed output pin per answer id — no manual parsing needed.
+
+## Slash Commands
+
+Open **Bot › Slash Commands…** (or click any command under **Slash commands** in the Workspaces sidebar) to configure every command your bot registers on startup.
+
+![Slash Commands editor showing command settings, Discord preview and sticky Save header](/screens/slash-commands.png)
+
+- Configure **options** (text, numbers, users, channels by kind, roles, attachments with allowed `file_types`, choices, min/max limits, autocomplete), **subcommands and groups**, **translations** in all Discord locales, **permissions** across all 52 Discord permission flags, **contexts** (servers, bot DMs, private channels), **install types**, and **age-restricted**.
+- Drag commands into folders in the sidebar, or right-click to disable a command temporarily without deleting it.
+
+## Two-way Discord JSON & Live Session sync
+
+Every builder includes a **JSON** tab holding Discord's exact payload format:
+
+- Paste JSON straight from the Discord Developer Docs, `discord.js` `toJSON()`, or another builder — changes apply immediately once valid (syntax errors point to the exact line and column).
+- During a [Live session](./live), edits made in any builder sync in both directions with teammates using 3-way merging, show a presence banner when someone else is editing the same builder, and respect guest edit permissions.
+- XC Circuit remembers which builders were open (including floating windows) when you close the app or switch projects, so you pick up right where you left off.
+
+For drawing dynamic images (welcome cards, rank cards, profiles), see [Pictures with Build Canvas](./canvas).
+
+
+---
+
 <!-- docs/explanations/canvas.md · https://xcrafttm.github.io/XC-Circuit/explanations/canvas -->
 
 # Pictures with Build Canvas
@@ -1191,6 +1364,8 @@ An export gets the database's npm package (`mysql2`, `pg` or `mongodb`) in its `
 ## The Canvas Builder
 
 Add **Build Canvas** (in *Embeds & Layouts*) and press **Edit canvas…** on it, or **Open Canvas Builder** in the Inspector.
+
+![The Canvas Builder with a Rank card, layers, preview values and properties](/screens/canvas-builder.png)
 
 - **Start from** a Rank card, Welcome card or Profile card, or start empty.
 - **Size** in pixels, with common sizes to pick from, and a **background** colour (or see-through).
@@ -1420,6 +1595,8 @@ If you have an **On Error** event, it runs when a block outside any Try Zone fai
 
 A Try Zone is a frame around some blocks that catches what goes wrong inside it. Select a block and choose **Try Zone** above it; drop more blocks in or out.
 
+![A Try Zone retrying an API call twice and routing failures to an error reply](/screens/try-zone.png)
+
 A zone has its own outputs:
 
 - **Done**: the flow continues here when everything inside finished.
@@ -1515,7 +1692,7 @@ Your bot is a Node.js program. When you press **Run** (F5), XC Circuit:
 3. Bundles the runtime, your project and the blocks it uses into a run folder in the project's `.circuit/` folder.
 4. Starts Node.js with the bot token from the credential store, and stays connected to it.
 
-While the bot runs, the editor shows what it does: blocks glow when they run, failures turn them red, logs go to the Console, and the Stored Data view shows the bot's data. **Save** (Ctrl+S) restarts a running bot with your changes. **Stop** (Shift+F5) ends it.
+While the bot runs, the editor shows what it does: blocks glow when they run, failures turn them red, logs go to the **Console** (which switches cleanly between **Local** and **Remote** once a remote server is configured), and the Stored Data view shows the bot's data. **Save** (Ctrl+S) restarts a running bot with your changes. **Stop** (Shift+F5) ends it.
 
 The bot runs as its own process: if a block crashes Node.js, the editor is unaffected, and the editor can't freeze the bot.
 
@@ -1527,7 +1704,7 @@ Discord waits 3 seconds for an answer to a slash command, button, select menu or
 
 ## What Export does
 
-**Bot › Export…** writes a folder that runs on its own, without XC Circuit:
+**Bot › Export…** opens as an in-app tab (with a non-blocking folder picker) and writes a folder that runs on its own, without XC Circuit:
 
 | File | What it is |
 | --- | --- |
@@ -1546,7 +1723,7 @@ node index.js
 
 The token is read from `.env` (`DISCORD_TOKEN=…` for Discord bots, `FLUXER_BOT_TOKEN=…` for Fluxer bots). Stored data goes into `data/`. Exporting again into the same folder keeps what you filled into `.env`.
 
-An exported bot keeps itself running: `node index.js` watches the bot, starts it again a few seconds after a crash (waiting longer when it keeps crashing right away) and at once when a Restart block asks for it. A bot that can't start, because its token is missing or wrong, stays stopped. If something else already restarts your bot (pm2, systemd, Docker, a hosting panel), start it with `node index.js --no-restart` or set `XC_NO_RESTART=1`.
+An exported bot keeps itself running: `node index.js` watches the bot, starts it again a few seconds after a crash (waiting longer when it keeps crashing right away) and at once when a Restart block asks for it. A bot that can't start — because its token is missing or wrong, or startup fails — exits cleanly instead of looping (including on Node.js 24). If something else already restarts your bot (pm2, systemd, Docker, a hosting panel), start it with `node index.js --no-restart` or set `XC_NO_RESTART=1`.
 
 To put it on a server and keep it up to date there without copying files by hand, see [Putting your bot on a server](./hosting).
 
@@ -1559,7 +1736,9 @@ Exported bots are yours: you may run, share and sell them. See the [licence](htt
 
 # Putting your bot on a server
 
-A bot only answers while it runs. Running it from the editor is fine while you build it; to keep it online, it runs on a server: a VPS, a computer at home, or a hosting service with a game panel. XC Circuit calls that place the bot's **remote**. **Bot › Remote…** puts it there for you, and can do that again after every save.
+A bot only answers while it runs. Running it from the editor is fine while you build it; to keep it online, it runs on a server: a VPS, a computer at home, or a hosting service with a game panel. XC Circuit calls that place the bot's **remote**. **Bot › Remote…** opens as an in-app tab to put it there for you, and can do that again after every save.
+
+![Remote configuration tab and unified Local | Remote Console](/screens/remote-console.png)
 
 ## How it gets there
 
@@ -1600,11 +1779,11 @@ The first time XC Circuit connects to an SFTP server, it keeps the server's key 
 
 **Sign in with the panel** opens the panel's page for making an API key in your browser, with the permissions XC Circuit needs: reading your servers, their console, Start, Stop and Restart, and writing files. Approve it there, and the panel hands the key back to XC Circuit (on a one-time address on your computer). The key is named after the bot, such as *XC Circuit · Test Bot #a1b2* (the tag keeps it apart from earlier keys, as a panel takes each name once). You can also make a key yourself in the panel (Account › API Keys) and paste it: it needs the servers.read permission, and the servers are listed as soon as it's in. Then choose the server in the list.
 
-**Bot › Remote console** shows the chosen server: its state, CPU and memory, **Start**, **Restart**, **Stop** and **Kill** (ends it at once, without letting it save), and its live console, in the colours the server prints (as in the panel). Like the Console, it can be a tab anywhere or an icon in the activity bar, shown in the side bar (drag its tab there). Left open when you close XC Circuit, the console tab comes back, connected, the next time it starts with that project.
+**Unified Console (`Local | Remote`).** Once a Calagopus server or [XC Circuit Host](host.md) remote is configured, the main **Console** panel gets a **Local | Remote** switch right in its toolbar (with a live status dot for the remote). Pick **Remote** — or open **Bot › Remote console** — to see the server's state, CPU and memory, **Start**, **Restart**, **Stop** and **Kill** (ends it at once, without letting it save), and its live colourised console output in the same panel you already use.
 
 ### Running the bot on the server
 
-With a Calagopus server chosen and signed in, a **Local | Remote** switch shows beside **Run** at the top right. Pick **Remote**, and Run, Restart and Stop (the buttons, F5 and Shift+F5, the Bot menu and the status bar) act on the server instead of this computer:
+With a Calagopus server or XC Circuit Host chosen and signed in, a **Local | Remote** switch also shows beside **Run** at the top right. Pick **Remote**, and Run, Restart and Stop (the buttons, F5 and Shift+F5, the Bot menu and the status bar) act on the server instead of this computer — and the Console automatically switches to **Remote** so you see the server's output immediately:
 
 - **Run** uploads what changed, then starts the server, so it runs the version you see. When it runs already, the button says **Restart**: it uploads, then restarts it.
 - **Stop** stops the server.
@@ -1620,7 +1799,9 @@ Picking Remote stops the bot running here, so the two don't both answer. The swi
 
 # Keeping a project in Git
 
-A project is a folder of small text files, so it fits well in a Git repository: on GitHub, GitLab, Gitea or any other place that speaks Git over HTTPS. That gives you the bot on several computers, a history of every version, and a way to work on it with others. **Share › Git…** does it from inside XC Circuit; you don't need Git installed.
+A project is a folder of small text files, so it fits well in a Git repository: on GitHub, GitLab, Gitea or any other place that speaks Git over HTTPS. That gives you the bot on several computers, a history of every version, and a way to work on it with others. **Share › Git…** opens as an in-app tab inside XC Circuit; you don't need Git installed.
+
+![Git sidebar and in-app Git tab with changed files and earlier versions](/screens/git-sync.png)
 
 ## Setting it up
 
@@ -1826,11 +2007,13 @@ What goes wrong comes back as `error { re, why }`. The source is one file, [`hos
 
 # Live sessions: working together
 
-In a live session several people work in one project at the same time. One of them **hosts**: the project is theirs, it is saved on their computer, and the bot runs there. The others are **guests**: they see every change as it happens, and may change what the host lets them.
+In a live session several people work in one project at the same time. One of them **hosts**: the project is theirs, it is saved on their computer, and the bot runs there. The others are **guests**: they see every change as it happens — on the canvas and inside visual builders — and may change what the host lets them.
 
-::: warning New
-Live sessions are new in 0.3.0. Stored Data and where the bot is uploaded to stay with the host; a guest doesn't see them.
+::: info What stays with the host
+Bot settings, secrets, Stored Data, and where the bot is uploaded to stay on the host's computer. Guests never see them.
 :::
+
+![Live session host controls, access requests and activity log](/screens/live-session.png)
 
 ## Starting one
 
@@ -1856,11 +2039,45 @@ Your app tries to get back in by itself, for about two minutes. Back in, you are
 
 ## Seeing each other
 
-Everyone has a colour. On the canvas you see the others' **pointers** with their names, gliding along as they move, in the workspace they are in, and a block someone has **selected** is framed in their colour with their name on it: so two people don't change the same block without noticing.
+Everyone has a colour. On the canvas you see the others' **pointers** with their names, gliding along as they move, in the workspace they are in, and a block someone has **selected** is framed in their colour with their name on it. When a peer edits a block, a subtle highlight marks what changed so two people don't edit the same thing by accident.
 
-## What guests may do
+![Live pointers, builder badges and peer indicators on the canvas](/screens/live-canvas.png)
 
-A new guest only **watches**. The host ticks, per guest, what they may change, and can change that at any time:
+Presence indicators show across the whole editor:
+
+- **Workspaces sidebar:** coloured dots next to each workspace show who is working there.
+- **Canvas blocks:** if someone has an Embed, Layout, Modal or Canvas Builder open for a block, a coloured badge (`Maya · Layout Builder`) shows right on that block.
+- **Status bar & activity bar:** coloured peer dots and the live guest count stay visible while you work; click them to open the Live session tab.
+- **Jump to a peer:** press **Go to** next to anyone in the Live session tab to jump straight to their workspace, block, or open builder.
+
+### Shared Activity Log
+
+The **Activity** list inside the Live session tab records every notable action in the session — edits, builder saves, joins, leaves, role changes, and bot runs — with who did it and when. Click **Show** on an entry to jump straight to the workspace or block it touched.
+
+### Live Builder sync
+
+Embed, Layout, Modal, Canvas, and Slash Command Builders sync live across everyone in the session:
+
+- Open builders show who else is viewing or editing the same builder at the top.
+- When another person saves changes to the same block or command while your builder is open, XC Circuit merges their fields with yours automatically (3-way merge) instead of wiping out what you typed.
+- Guests without edit permission for that workspace or Slash Commands open builders in **view-only** mode, with a clear banner and **Request edit access** button.
+
+## Permissions and roles
+
+The host controls what guests can do in the **Live session** tab (which opens as an in-app tab). You can pick a **default role** for newly joining guests (`Viewer` by default), or switch any guest at any time between three presets — or tick individual rights for a **Custom** setup:
+
+- **Viewer:** watches the canvas, Console and open builders; cannot edit.
+- **Editor:** edits blocks, wires, notes, builders and Slash Commands across the project.
+- **Co-host:** full editing rights plus workspaces, running/stopping the bot, Discord server lists and live wire values.
+
+Session-wide controls sit at the top of the tab:
+
+- **Lock session:** stops new guests from joining with the invitation link while keeping everyone already inside.
+- **Pause guest edits:** switches all guests to view-only immediately (for example while reorganising a flow) and restores their roles when resumed.
+- **Bulk role buttons:** switch everyone to **All Viewer** or **All Editor** in one click.
+- **Access requests:** a guest who tries to edit (or presses **Request edit access**) sends a live prompt to the host. The host sees an orange request card with **Approve** (grants the matching permission) or **Dismiss**.
+
+Individual permissions you can tick per guest:
 
 | | Lets a guest |
 | --- | --- |
@@ -1872,7 +2089,7 @@ A new guest only **watches**. The host ticks, per guest, what they may change, a
 | **Servers, channels, roles** | pick from the bot's servers, channels and roles in a block's fields; without it a field only shows the id that is in it |
 | **Values on wires** | see what went through the wires when the bot ran: real members' names and messages |
 
-The host checks every change against this before taking it. A change a guest may not make is taken back at the guest's, with a word why. Bot settings, secrets, where the bot is uploaded to and plugins are the host's alone. **Send away** removes a guest.
+The host checks every change against these rules before accepting it, and the guest's editor blocks disallowed actions locally too (menus, shortcuts, drags and builder saves). Bot settings, secrets, where the bot is uploaded to and plugins stay the host's alone. **Send away** removes a guest.
 
 ## When several change the same thing
 
@@ -1909,6 +2126,8 @@ AI agents such as Claude can work on your bot in XC Circuit: look at your worksp
 
 Open **Plugins › AI agents panel**. For each AI client found on your computer there's a button:
 
+![The AI agents (MCP) panel docked next to a workspace](/screens/ai-agents.png)
+
 | Client | What **Add** does | Then |
 | --- | --- | --- |
 | Claude Desktop | adds XC Circuit to `claude_desktop_config.json` | quit and reopen Claude Desktop |
@@ -1943,7 +2162,7 @@ What the agent can do:
 | `connect` · `disconnect` | wires, checked like ones you draw |
 | `create_workspace` · `get_slash_commands` · `set_slash_commands` | workspaces and commands |
 | `add_note` · `set_note` · `delete_note` | notes on the canvas, also framing blocks you name |
-| `open_builder` | opens the Embed, Layout or Canvas Builder (or Slash Commands) on a block, to show you |
+| `open_builder` | opens the Embed, Layout, Modal or Canvas Builder (or Slash Commands) on a block, to show you |
 | `screenshot` | a picture of the canvas (a workspace fitted to view, or centred on a block, at a zoom it picks if it likes), so the agent sees what it built |
 | `get_problems` · `get_console` | what's wrong, and what the bot logged |
 | `list_block_types` · `get_block_source` · `list_plugins` | every block, a block's code (to see exactly what it does), the plugins |
@@ -1965,7 +2184,7 @@ Every tool the agent uses is written to the **Console** as an **MCP** line ("AI 
 
 ## How it works
 
-The AI client starts `xc-circuit --mcp`, which speaks MCP over its input and output. It passes the agent's requests to the running app through a connection on your computer only (`127.0.0.1`, with a secret written to XC Circuit's data folder, in a file only you can read). A program that connects without the secret is let go. The app answers them with the plugins' tools: plugins can add their own with [`xc.tool`](/api/editor#xc-tool).
+The AI client starts `xc-circuit-mcp` (the lightweight standalone MCP binary, with no graphics dependencies — `xc-circuit --mcp` also works), which speaks MCP over its input and output. Using `xc-circuit-mcp` keeps your AI client connected without locking the main `xc-circuit.exe` binary on Windows. It passes the agent's requests to the running app through a connection on your computer only (`127.0.0.1`, with a secret written to XC Circuit's data folder, in a file only you can read). A program that connects without the secret is let go. The app answers them with the plugins' tools: plugins can add their own with [`xc.tool`](/api/editor#xc-tool).
 
 ## Turn it off
 
@@ -2019,6 +2238,8 @@ Blocks run in your bot, which is a normal Node.js program. A block can read file
 <!-- Kept from the README: every feature of the editor, one row each. -->
 # Everything the editor does
 
+![Command Palette opened over the editor](/screens/command-palette.png)
+
 | Action | How |
 | --- | --- |
 | Add a block | Add block in the canvas toolbar (bottom left), right-click empty canvas, or press Space |
@@ -2051,7 +2272,7 @@ Blocks run in your bot, which is a normal Node.js program. A block can read file
 | Side bar | Git, Host and Live session can be dragged there too, like the panels. The activity bar's icon picks what it shows (Workspaces, Search, Git, Stored Data, Live session and Plugins to start with); clicking the one shown folds it away. Two at once: drag an icon (or one of those tabs) onto the side bar's lower half, or right-click an icon › Show in the lower half; it shows under the first, and the line between them drags to share the height. Drag a view by its name to move it: onto the other half, onto the activity bar, or out into the window as a tab. With two shown, click a name to fold that view away to its heading (click again, or drag the line, to bring it back); double-click the line for half each. Right-click a half's name to swap the halves, close one, or move it to the main area; clicking an icon that shows hides that half. The icons work like tabs: drag one to reorder them, or out onto the main area to make it a tab there. Drag a tab (Workspaces, Inspector, Console, Problems, the Server console, a plugin's panel) onto the activity bar to make it an icon. Right-click an icon › Move to the main area. View › Side bar and View › Panels tick what's open, as an icon or a tab: untick to take it away, tick to bring it back (Workspaces, Stored Data and Plugins into the activity bar, panels as a tab). Narrow, Settings and Bot settings show their pages as a dropdown |
 | Tour | Help › Take the tour: build a tiny bot on a practice project. What to click next glows (the Add block button, the Math entry, the two pins to wire, the Inspector's fields, Run), the card says what to do right now and what went wrong, and Do it for me does any step. Skip any time; arrow keys move between steps |
 | Git | Share › Git… keeps the project in a Git repository (GitHub, GitLab, Gitea …): **Store** records what changed and sends it, **Fetch** gets what is stored and puts the two together; files both sides changed are asked about. Sign in with GitHub in the browser, or with an access token. See [Keeping a project in Git](git.md). |
-| Live session | Share › Live session… lets several people work in one project at once: one hosts (the project and the bot stay theirs), guests join with an invitation and may change what the host ticks for them. Sealed between the apps; the relay only passes it on. See [Live sessions](live.md). |
+| Live session | Share › Live session… opens as an in-app tab so several people can work in one project at once: one hosts (the project and the bot stay theirs), guests join with an invitation and get role presets (Viewer, Editor, Co-host, or Custom per-permission ticks), session lock, pause guest edits, live Edit access requests, live Builder sync (Embed, Layout, Modal, Canvas, Slash Commands), peer presence indicators across the sidebar, canvas and status bar, and a shared Activity Log. Sealed between the apps; the relay only passes it on. See [Live sessions](live.md). |
 | Host | Share › Host… pairs this computer with an XC Circuit Host (a container you run yourself), keeps a project on it, adds further devices by a code, and sends and gets a project's secrets through its vault, sealed on the devices. See [The Host](host.md). |
 | Backups | Every save keeps a snapshot outside the project (newest 20, plus one a day for 14 days; Settings › Backups). File › Restore from backup… compares them with now and restores the project or one workspace. Unsaved changes are copied every 30 s (Settings › Backups › Crash recovery) and offered back after a crash |
 | Bot data backups | A bot backs up its saved data (store.json) when it starts and every 6 hours, keeping the newest 10 in data/backups. If the data is empty or damaged it asks: restore a backup or start empty (a dialog in XC Circuit, a question in the terminal) |
@@ -2062,18 +2283,20 @@ Blocks run in your bot, which is a normal Node.js program. A block can read file
 | Tabs by keyboard | Ctrl+W (File › Close Tab; change it in Settings › Shortcuts) closes the workspace, builder or page in front, as its × does; panels stay. Ctrl+1 to Ctrl+9 go to that tab of the area you are in (click into the Console first for the bottom panels' tabs); Ctrl+9 is its last tab. Ctrl+Shift+T (File › Reopen Closed Tab) brings back the tab closed last, where it was; a builder or the bot's settings with what was being edited. Again for the one before (the last 25, until the project closes) |
 | Project folder | File › Open Project Folder, or the folder button at the top of the Workspaces view, shows the project's files in the system's file manager |
 | Command palette | Ctrl+P or the search box in the title bar: run any command, open a workspace, or jump to a block |
-| Editor tabs | Every tab shows an icon before its name. The Embed Builder, Layout Builder, Modal Builder, Canvas Builder, Slash Commands and Bot settings open as tabs beside the workspaces; drag a tab onto any side or next to other tabs to dock it there. A line or a lit area shows where it goes. Closing a builder's tab cancels it |
+| Editor tabs & session restore | Every tab shows an icon before its name. Workspaces, visual builders (Embed, Layout, Modal, Canvas, Slash Commands), Bot settings and configuration tabs (New project, Export, Remote, Git, Host, Live session) all open as tabs with sticky centered top action headers — no bottom bar taking up vertical space. Drag any tab onto a side to dock it, or outside the window to pop it out onto another monitor. Closing a builder tab cancels its draft. Each project remembers which workspaces, builders, config tabs, Bot settings page and popped-out windows were open and restores them automatically next time |
+| Menus | View, Plugins and activity menus stay open while you toggle checkboxes or preview themes, so you can change several options in one go |
+| File & folder pickers | Native OS open/save/folder pickers run off the UI thread on Windows, Linux and macOS so the editor window never freezes while picking a file or project folder |
 | Title bar | Drag to move, double-click to maximize, drag the window edges to resize; View › Use system title bar switches to the system one |
 | Save | Ctrl+S (restarts a running bot) |
-| Console | Every line with its time and level. Chips show one level: Info, Done, Warnings, Errors, and MCP (what AI agents did) once there is some. The Filter box keeps only lines with its text; Clear empties the Console. Show block jumps to the block that wrote a line |
+| Console | Unified **Local \| Remote** console in one panel: when a remote server is configured, switch between local runs and your live server console (with status dot, CPU/RAM and Start/Restart/Stop/Kill controls) right from the Console toolbar. Every local line shows its time and level, with Info, Done, Warnings, Errors and MCP filter chips, text Filter, Clear and Show block |
 | Panels | The Inspector, Console and Problems are tabs: drag them to dock anywhere, or onto the activity bar. Right-click a tab › Close or Move to the activity bar; middle-click closes it. Drag the line between two areas to resize them. Reopen closed ones from View › Panels |
-| Setup windows | What is set up once and closed again opens in a real window of its own, beside XC Circuit's: New project, Export, Bot › Remote…, importing and exporting workspaces. It has XC Circuit's title bar (or the system's, with Settings › Use system title bar) and can go on another monitor. Git, Host and Live session open the same way once they are no longer an icon in the activity bar |
+| In-app config tabs | New project, Export, Bot › Remote…, Share › Git…, Share › Host…, Share › Live session… and workspace import/export all open as clean in-app tabs beside your workspaces (with sticky centered top headers), and can still be dragged out into their own OS windows on another monitor whenever you want |
 | Side bar views | Every view has its name on top, its own buttons beside it and a ⋯ menu, and sections that fold away (click a heading; it shows a count). **Search**: type words to find workspaces and blocks by name, number (#12) or what is typed into them; click a block to open its workspace and show it. **Git**: a line for what changed, Store and Fetch, the changed parts by name and the stored versions (right-click one › Go back to this); the gear opens Git's window for where it is stored, signing in and conflicts. **Plugins**: a search, Installed and Built in, each plugin with what it does and who made it; its gear (or a right-click) turns it off, removes it or shows its folder, and + installs one from a .zip file. The Git and Problems icons show how much waits. Right-click the activity bar to tick what is an icon in it, or to hide the bar |
 | Notifications | Errors and warnings show for a few seconds as a card in the bottom right corner: a failed block's with **Show block**, others with Show the Console. How storing in Git and an upload went is told there too, and what is under way (saving, storing, uploading, a download) shows with a spinner or a bar. The bell at the end of the status bar counts the unread ones and opens the list: × removes one, Clear all empties it, and Do not disturb keeps everything in the list without showing it. The same message again counts up |
 | Start window | Without a project, XC Circuit is a small start window: **Projects** (a search, the recent projects with their kind and Git branch, and New Project, Open, Get from Git), **Live session** (join one with an invitation), **Host**, **Plugins**, **Learn** (the tour, the example bot, the docs, setup) and **Settings** at the bottom. Opening a project turns it into the editor's window, as big and where that was last; File › Close Project brings the start window back |
 | Window layout | Buttons at the right of the title bar: **Customize Layout** ticks the activity bar, the side bar, the bottom panels, the right panels and the status bar, and puts the side bar on the left or right; the three beside it hide and show the side bar, the bottom panels and the right panels (also View › Layout). What was in a hidden part comes back with it. The bottom panels' tab bar ends in two buttons: fill the window (and back), and hide |
 | Plugin pages | Click a plugin in the Plugins view: its page opens as a tab, with what it is, who made it, how many blocks it adds in which categories, its commands and panels, and its folder |
-| Themes | Modern Dark (what a fresh install starts with), Graphite, Midnight and Light come with the app; the gear › Themes or Settings › Appearance switches, and plugins can add more |
+| Themes & typography | Modern Dark (what a fresh install starts with), Graphite, Midnight and Light come with the app; the gear › Themes or Settings › Appearance switches, and plugins can add more. The interface uses crisp Inter (Regular & SemiBold) and JetBrains Mono for code, tokens and shortcut keycaps, with automatic high-contrast text on accent buttons |
 | Status bar | Left: the bot's state (click to run or stop it), what waits in Git, the problems, and who is in a live session. Right: Saved, the last upload, the kind of bot (its settings), and an update when there is one. Each opens what it is about |
 | Gear menu | The gear at the bottom of the activity bar: Command Palette, Settings, Bot settings, Plugins, Themes and Check for Updates |
 | Older computers | Settings › Window › **Lighter drawing**: tick what to leave out, or All: No shadows, No fading, Still glows (no 30-times-a-second redrawing for them) and Simpler edges (about half the triangles); all of them when the app draws without a graphics card or with Older OpenGL on an older one, unless that's unticked. **Graphics**: Automatic, OpenGL or Older OpenGL from the next start, for graphics chips that can't do DirectX 12 or Vulkan. Settings › Editor › **Save layout and settings after**: how long after the last change the app saves its layout and settings (5 s to start with; each change in the meantime starts the wait again, and it always saves when it closes) |
@@ -2097,12 +2320,12 @@ Blocks run in your bot, which is a normal Node.js program. A block can read file
 | Databases | Bot › Settings › Databases: connections to MariaDB, MySQL, PostgreSQL, SQLite or MongoDB, each with Test connection; the default database; where stored values are kept. The blocks Get Rows, Insert Row, Update Rows, Delete Rows and SQL Query use them ([Databases](./databases)) |
 | Stored data | Stored Data (the database icon in the activity bar) shows what `ctx.store` saved: add, change or delete values (read-only while the bot runs). Pick a database at the top to see its tables as a grid: page through the rows, double-click a cell to change it, Change and Delete in front of each row, Add row |
 | Plugins | The Plugins view of the side bar: every plugin and how it runs, Install…, Reload, Open folder. A switch turns a plugin off or on; the trash can removes it (after asking). The plugins that come with the app can't be turned off or removed |
-| Bot settings | Bot › Settings: pages on the left (Connection, Slash commands, Messages, Music, Privileged intents, and pages plugins add), the page on the right, Save at the bottom. A page with something required but unset shows a count in the list, one with a value that doesn't fit shows it in red |
+| Bot settings | Bot › Settings: pages on the left (Connection, Slash commands, Messages, Music, Databases, Privileged intents, and pages plugins add), the page on the right, and **Cancel / Save / Save and close** pinned in the top header next to the page title. A page with something required but unset shows a count in the list, one with a value that doesn't fit shows it in red |
 | Bot token | Bot › Settings › Connection (kept in Windows Credential Manager / Linux Secret Service). The eye button shows what you typed, Copy copies the saved token without showing it, and values are checked as you type (a build mode's settings can set `pattern`, a regular expression, and `patternHint`; `sensitive = true` hides a text setting behind the eye button) |
 | Invite your bot | Under the bot token, once one is typed or saved: pick the permissions (**What your blocks need**, made from the project's blocks and listed under it, or common bot permissions, Administrator or none), then **Open invite page** opens Discord's page for adding the bot to a server, or **Copy link** copies the link |
 | Run / Stop | F5 / Shift+F5, or Run in the title bar. Running blocks glow; failures show on the block |
 | Export | Bot › Export… writes a folder that runs with `node index.js` |
-| Remote | Bot › Remote… uploads the bot to its server over SFTP or a Calagopus panel, by hand or after every save; only changed files are sent, and the server's `data/` is never touched. For a Calagopus server, sign in through the browser; Bot › Remote console has Start, Restart, Stop, Kill and the live console ([Putting your bot on a server](./hosting)) |
+| Remote | Bot › Remote… opens as an in-app tab to upload the bot to its server over SFTP, a Calagopus panel or an XC Circuit Host, by hand or after every save; only changed files are sent, and the server's `data/` is never touched. For a Calagopus server or Host, sign in through the browser and control Start, Restart, Stop, Kill and the live console directly inside the unified **Local \| Remote** Console ([Putting your bot on a server](./hosting)) |
 
 Running needs Node.js 22 or newer; the first start page (or Settings › Bot › Node.js) finds or installs it. The first run installs the mode's npm packages (discord.js, or @fluxerjs/core for Fluxer bots) once, into `%APPDATA%\XC Circuit\packages` or `~/.local/share/xc-circuit/packages`.
 

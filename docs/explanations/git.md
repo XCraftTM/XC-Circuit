@@ -1,6 +1,8 @@
 # Keeping a project in Git
 
-A project is a folder of small text files, so it fits well in a Git repository: on GitHub, GitLab, Gitea or any other place that speaks Git over HTTPS. That gives you the bot on several computers, a history of every version, and a way to work on it with others. **Share › Git…** does it from inside XC Circuit; you don't need Git installed.
+A project is a folder of small text files, so it fits well in a Git repository: on GitHub, GitLab, Gitea or any other place that speaks Git over HTTPS. That gives you the bot on several computers, a history of every version, and a way to work on it with others. **Share › Git…** opens as an in-app tab inside XC Circuit; you don't need Git installed.
+
+![Git sidebar and in-app Git tab with changed files and earlier versions](/screens/git-sync.png)
 
 ## Setting it up
 

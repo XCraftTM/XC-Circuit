@@ -28,7 +28,9 @@ Also connect **Interaction** to Send Message's **Interaction**, as before.
 
 ## 3. Try it
 
-**F5**, then use `/count` a few times. The number keeps going up, also after restarting the bot. The **Stored Data** view (database icon on the left) shows what's saved.
+**F5**, then use `/count` a few times. The number keeps going up, also after restarting the bot. The **Stored Data** view (database icon on the left) shows what's saved and lets you inspect or edit entries live:
+
+![The Stored Data view showing saved user counts](/screens/stored-data.png)
 
 ::: tip Let the editor write it
 Type `${` in any text: a list shows what earlier blocks give. Pick one and it's written for you, such as `${#2.value}`.

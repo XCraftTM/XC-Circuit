@@ -1,6 +1,8 @@
 # Putting your bot on a server
 
-A bot only answers while it runs. Running it from the editor is fine while you build it; to keep it online, it runs on a server: a VPS, a computer at home, or a hosting service with a game panel. XC Circuit calls that place the bot's **remote**. **Bot › Remote…** puts it there for you, and can do that again after every save.
+A bot only answers while it runs. Running it from the editor is fine while you build it; to keep it online, it runs on a server: a VPS, a computer at home, or a hosting service with a game panel. XC Circuit calls that place the bot's **remote**. **Bot › Remote…** opens as an in-app tab to put it there for you, and can do that again after every save.
+
+![Remote configuration tab and unified Local | Remote Console](/screens/remote-console.png)
 
 ## How it gets there
 
@@ -41,11 +43,11 @@ The first time XC Circuit connects to an SFTP server, it keeps the server's key 
 
 **Sign in with the panel** opens the panel's page for making an API key in your browser, with the permissions XC Circuit needs: reading your servers, their console, Start, Stop and Restart, and writing files. Approve it there, and the panel hands the key back to XC Circuit (on a one-time address on your computer). The key is named after the bot, such as *XC Circuit · Test Bot #a1b2* (the tag keeps it apart from earlier keys, as a panel takes each name once). You can also make a key yourself in the panel (Account › API Keys) and paste it: it needs the servers.read permission, and the servers are listed as soon as it's in. Then choose the server in the list.
 
-**Bot › Remote console** shows the chosen server: its state, CPU and memory, **Start**, **Restart**, **Stop** and **Kill** (ends it at once, without letting it save), and its live console, in the colours the server prints (as in the panel). Like the Console, it can be a tab anywhere or an icon in the activity bar, shown in the side bar (drag its tab there). Left open when you close XC Circuit, the console tab comes back, connected, the next time it starts with that project.
+**Unified Console (`Local | Remote`).** Once a Calagopus server or [XC Circuit Host](host.md) remote is configured, the main **Console** panel gets a **Local | Remote** switch right in its toolbar (with a live status dot for the remote). Pick **Remote** — or open **Bot › Remote console** — to see the server's state, CPU and memory, **Start**, **Restart**, **Stop** and **Kill** (ends it at once, without letting it save), and its live colourised console output in the same panel you already use.
 
 ### Running the bot on the server
 
-With a Calagopus server chosen and signed in, a **Local | Remote** switch shows beside **Run** at the top right. Pick **Remote**, and Run, Restart and Stop (the buttons, F5 and Shift+F5, the Bot menu and the status bar) act on the server instead of this computer:
+With a Calagopus server or XC Circuit Host chosen and signed in, a **Local | Remote** switch also shows beside **Run** at the top right. Pick **Remote**, and Run, Restart and Stop (the buttons, F5 and Shift+F5, the Bot menu and the status bar) act on the server instead of this computer — and the Console automatically switches to **Remote** so you see the server's output immediately:
 
 - **Run** uploads what changed, then starts the server, so it runs the version you see. When it runs already, the button says **Restart**: it uploads, then restarts it.
 - **Stop** stops the server.

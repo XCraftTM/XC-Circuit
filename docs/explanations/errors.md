@@ -12,6 +12,8 @@ If you have an **On Error** event, it runs when a block outside any Try Zone fai
 
 A Try Zone is a frame around some blocks that catches what goes wrong inside it. Select a block and choose **Try Zone** above it; drop more blocks in or out.
 
+![A Try Zone retrying an API call twice and routing failures to an error reply](/screens/try-zone.png)
+
 A zone has its own outputs:
 
 - **Done**: the flow continues here when everything inside finished.

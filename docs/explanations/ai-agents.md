@@ -6,6 +6,8 @@ AI agents such as Claude can work on your bot in XC Circuit: look at your worksp
 
 Open **Plugins › AI agents panel**. For each AI client found on your computer there's a button:
 
+![The AI agents (MCP) panel docked next to a workspace](/screens/ai-agents.png)
+
 | Client | What **Add** does | Then |
 | --- | --- | --- |
 | Claude Desktop | adds XC Circuit to `claude_desktop_config.json` | quit and reopen Claude Desktop |
@@ -40,7 +42,7 @@ What the agent can do:
 | `connect` · `disconnect` | wires, checked like ones you draw |
 | `create_workspace` · `get_slash_commands` · `set_slash_commands` | workspaces and commands |
 | `add_note` · `set_note` · `delete_note` | notes on the canvas, also framing blocks you name |
-| `open_builder` | opens the Embed, Layout or Canvas Builder (or Slash Commands) on a block, to show you |
+| `open_builder` | opens the Embed, Layout, Modal or Canvas Builder (or Slash Commands) on a block, to show you |
 | `screenshot` | a picture of the canvas (a workspace fitted to view, or centred on a block, at a zoom it picks if it likes), so the agent sees what it built |
 | `get_problems` · `get_console` | what's wrong, and what the bot logged |
 | `list_block_types` · `get_block_source` · `list_plugins` | every block, a block's code (to see exactly what it does), the plugins |
@@ -62,7 +64,7 @@ Every tool the agent uses is written to the **Console** as an **MCP** line ("AI 
 
 ## How it works
 
-The AI client starts `xc-circuit --mcp`, which speaks MCP over its input and output. It passes the agent's requests to the running app through a connection on your computer only (`127.0.0.1`, with a secret written to XC Circuit's data folder, in a file only you can read). A program that connects without the secret is let go. The app answers them with the plugins' tools: plugins can add their own with [`xc.tool`](/api/editor#xc-tool).
+The AI client starts `xc-circuit-mcp` (the lightweight standalone MCP binary, with no graphics dependencies — `xc-circuit --mcp` also works), which speaks MCP over its input and output. Using `xc-circuit-mcp` keeps your AI client connected without locking the main `xc-circuit.exe` binary on Windows. It passes the agent's requests to the running app through a connection on your computer only (`127.0.0.1`, with a secret written to XC Circuit's data folder, in a file only you can read). A program that connects without the secret is let go. The app answers them with the plugins' tools: plugins can add their own with [`xc.tool`](/api/editor#xc-tool).
 
 ## Turn it off
 

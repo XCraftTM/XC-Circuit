@@ -1,10 +1,12 @@
 # Live sessions: working together
 
-In a live session several people work in one project at the same time. One of them **hosts**: the project is theirs, it is saved on their computer, and the bot runs there. The others are **guests**: they see every change as it happens, and may change what the host lets them.
+In a live session several people work in one project at the same time. One of them **hosts**: the project is theirs, it is saved on their computer, and the bot runs there. The others are **guests**: they see every change as it happens — on the canvas and inside visual builders — and may change what the host lets them.
 
-::: warning New
-Live sessions are new in 0.3.0. Stored Data and where the bot is uploaded to stay with the host; a guest doesn't see them.
+::: info What stays with the host
+Bot settings, secrets, Stored Data, and where the bot is uploaded to stay on the host's computer. Guests never see them.
 :::
+
+![Live session host controls, access requests and activity log](/screens/live-session.png)
 
 ## Starting one
 
@@ -30,11 +32,45 @@ Your app tries to get back in by itself, for about two minutes. Back in, you are
 
 ## Seeing each other
 
-Everyone has a colour. On the canvas you see the others' **pointers** with their names, gliding along as they move, in the workspace they are in, and a block someone has **selected** is framed in their colour with their name on it: so two people don't change the same block without noticing.
+Everyone has a colour. On the canvas you see the others' **pointers** with their names, gliding along as they move, in the workspace they are in, and a block someone has **selected** is framed in their colour with their name on it. When a peer edits a block, a subtle highlight marks what changed so two people don't edit the same thing by accident.
 
-## What guests may do
+![Live pointers, builder badges and peer indicators on the canvas](/screens/live-canvas.png)
 
-A new guest only **watches**. The host ticks, per guest, what they may change, and can change that at any time:
+Presence indicators show across the whole editor:
+
+- **Workspaces sidebar:** coloured dots next to each workspace show who is working there.
+- **Canvas blocks:** if someone has an Embed, Layout, Modal or Canvas Builder open for a block, a coloured badge (`Maya · Layout Builder`) shows right on that block.
+- **Status bar & activity bar:** coloured peer dots and the live guest count stay visible while you work; click them to open the Live session tab.
+- **Jump to a peer:** press **Go to** next to anyone in the Live session tab to jump straight to their workspace, block, or open builder.
+
+### Shared Activity Log
+
+The **Activity** list inside the Live session tab records every notable action in the session — edits, builder saves, joins, leaves, role changes, and bot runs — with who did it and when. Click **Show** on an entry to jump straight to the workspace or block it touched.
+
+### Live Builder sync
+
+Embed, Layout, Modal, Canvas, and Slash Command Builders sync live across everyone in the session:
+
+- Open builders show who else is viewing or editing the same builder at the top.
+- When another person saves changes to the same block or command while your builder is open, XC Circuit merges their fields with yours automatically (3-way merge) instead of wiping out what you typed.
+- Guests without edit permission for that workspace or Slash Commands open builders in **view-only** mode, with a clear banner and **Request edit access** button.
+
+## Permissions and roles
+
+The host controls what guests can do in the **Live session** tab (which opens as an in-app tab). You can pick a **default role** for newly joining guests (`Viewer` by default), or switch any guest at any time between three presets — or tick individual rights for a **Custom** setup:
+
+- **Viewer:** watches the canvas, Console and open builders; cannot edit.
+- **Editor:** edits blocks, wires, notes, builders and Slash Commands across the project.
+- **Co-host:** full editing rights plus workspaces, running/stopping the bot, Discord server lists and live wire values.
+
+Session-wide controls sit at the top of the tab:
+
+- **Lock session:** stops new guests from joining with the invitation link while keeping everyone already inside.
+- **Pause guest edits:** switches all guests to view-only immediately (for example while reorganising a flow) and restores their roles when resumed.
+- **Bulk role buttons:** switch everyone to **All Viewer** or **All Editor** in one click.
+- **Access requests:** a guest who tries to edit (or presses **Request edit access**) sends a live prompt to the host. The host sees an orange request card with **Approve** (grants the matching permission) or **Dismiss**.
+
+Individual permissions you can tick per guest:
 
 | | Lets a guest |
 | --- | --- |
@@ -46,7 +82,7 @@ A new guest only **watches**. The host ticks, per guest, what they may change, a
 | **Servers, channels, roles** | pick from the bot's servers, channels and roles in a block's fields; without it a field only shows the id that is in it |
 | **Values on wires** | see what went through the wires when the bot ran: real members' names and messages |
 
-The host checks every change against this before taking it. A change a guest may not make is taken back at the guest's, with a word why. Bot settings, secrets, where the bot is uploaded to and plugins are the host's alone. **Send away** removes a guest.
+The host checks every change against these rules before accepting it, and the guest's editor blocks disallowed actions locally too (menus, shortcuts, drags and builder saves). Bot settings, secrets, where the bot is uploaded to and plugins stay the host's alone. **Send away** removes a guest.
 
 ## When several change the same thing
 

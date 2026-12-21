@@ -10,6 +10,8 @@ Add a database in **Bot › Settings › Databases** (MariaDB, MySQL, PostgreSQL
 
 **Bot › Settings › Databases › + Add database**, then:
 
+![Bot settings Databases page with SQLite and PostgreSQL connections](/screens/databases.png)
+
 | Kind | What it needs |
 | --- | --- |
 | **MariaDB / MySQL**, **PostgreSQL** | Host, port, user, password and the database's name. Turn on SSL/TLS for databases on the internet. |

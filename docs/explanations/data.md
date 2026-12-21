@@ -28,7 +28,9 @@ Variables are gone when the bot stops.
 
 So `xp` for *Member* gives everyone their own XP in each server, while `xp` for *User* follows a person across servers.
 
-The data is kept in `store.json`: in the project's `.circuit/data/` folder while the bot runs from the editor, and in `data/` next to an exported bot. While you work in the editor, the **Stored Data** view in the side bar shows it.
+The data is kept in `store.json`: in the project's `.circuit/data/` folder while the bot runs from the editor, and in `data/` next to an exported bot. While you work in the editor, the **Stored Data** view in the side bar shows it, and lets you inspect, edit or delete entries live.
+
+![The Stored Data side bar view showing saved buckets and values](/screens/stored-data.png)
 
 ## Backups of bot data
 
