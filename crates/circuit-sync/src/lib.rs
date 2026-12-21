@@ -141,7 +141,7 @@ impl Sync {
             Some(sync) => sync,
             None => {
                 let mut options = git2::RepositoryInitOptions::new();
-                options.initial_head("main");
+                options.initial_head("main")?;
                 Sync { repo: Repository::init_opts(root, &options).with_context(|| format!("making a repository in {}", root.display()))? }
             }
         };
@@ -153,7 +153,7 @@ impl Sync {
     /// `dir`: for a shared drive or a stick, where no GitHub is.
     pub fn start_bare(dir: &Path) -> Result<()> {
         let mut options = git2::RepositoryInitOptions::new();
-        options.bare(true).initial_head("main");
+        options.bare(true).initial_head("main")?;
         Repository::init_opts(dir, &options).with_context(|| format!("making a repository in {}", dir.display()))?;
         Ok(())
     }
@@ -577,7 +577,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let bare = dir.join("stored.git");
         let mut options = git2::RepositoryInitOptions::new();
-        options.bare(true).initial_head("main");
+        options.bare(true).initial_head("main").unwrap();
         Repository::init_opts(&bare, &options).unwrap();
         (dir.clone(), bare.to_string_lossy().replace('\\', "/"))
     }

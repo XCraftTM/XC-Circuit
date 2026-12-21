@@ -17,9 +17,9 @@ serde_json.workspace = true
 rustls.workspace = true
 ureq.workspace = true
 # libgit2, built in (users rarely have Git installed), over HTTPS only.
-git2 = { version = "0.21", default-features = false, features = ["https", "vendored-libgit2"] }
+git2 = { version = "0.22", default-features = false, features = ["https", "vendored-libgit2"] }
 
 # Windows speaks HTTPS through the system; elsewhere OpenSSL is built in too,
 # so the app needs none installed.
 [target.'cfg(not(windows))'.dependencies]
-git2 = { version = "0.21", default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
+git2 = { version = "0.22", default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
