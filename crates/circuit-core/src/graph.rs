@@ -157,7 +157,70 @@ pub struct Clip {
 
 pub const CLIP_FORMAT: &str = "xc-circuit-clip/1";
 
+/// Metadata returned by [`Workspace::validate_link`] for a valid wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkMeta {
+    pub is_action: bool,
+    pub multi: bool,
+}
+
 impl Workspace {
+    /// Checks whether `link` is valid between `from_shape` and `to_shape`:
+    /// blocks cannot wire to themselves, pins must exist and accept wires,
+    /// Action vs Value kinds and pin types must match, and the wire must not
+    /// close a cycle in `flow`.
+    pub fn validate_link(
+        &self,
+        link: &Link,
+        from_shape: &crate::block::BlockShape,
+        to_shape: &crate::block::BlockShape,
+        types: &dyn crate::types::TypeInfo,
+        flow: &Flow,
+    ) -> Result<LinkMeta, String> {
+        use crate::block::PinMode;
+        use crate::types::{Compat, PinType};
+        if link.from.node == link.to.node {
+            return Err("a block can't be wired to itself".into());
+        }
+        let from_ty = if from_shape.flows.contains(&link.from.pin) {
+            PinType::Action
+        } else if let Some(o) = from_shape.output(&link.from.pin) {
+            o.ty.clone()
+        } else {
+            let mut have: Vec<&str> = from_shape.flows.iter().map(String::as_str).collect();
+            have.extend(from_shape.outputs.iter().map(|(k, _)| k.as_str()));
+            return Err(format!("block {} has no output `{}` (it has: {})", link.from.node, link.from.pin, have.join(", ")));
+        };
+        let (to_ty, multi) = if link.to.pin == ACTION_IN {
+            if !to_shape.action_in {
+                return Err(format!("block {} is an event: nothing runs it", link.to.node));
+            }
+            (PinType::Action, true)
+        } else {
+            match to_shape.field(&link.to.pin) {
+                Some(f) if f.pin == PinMode::Inline => {
+                    return Err(format!("the field `{}` of block {} can't take a wire: set its value instead", link.to.pin, link.to.node));
+                }
+                Some(f) => (f.ty.clone(), f.multi),
+                None => {
+                    let mut have = vec![ACTION_IN.to_string()];
+                    have.extend(to_shape.visible_fields().filter(|(_, f)| f.pin != PinMode::Inline).map(|(k, _)| k.clone()));
+                    return Err(format!("block {} has no input `{}` (it has: {})", link.to.node, link.to.pin, have.join(", ")));
+                }
+            }
+        };
+        if from_ty.is_action() != to_ty.is_action() {
+            return Err("an Action (flow) pin connects only to another block's `in`, and values only to fields".into());
+        }
+        if from_ty.compat(&to_ty, types) == Compat::No {
+            return Err(format!("a {from_ty} doesn't fit into a {to_ty}"));
+        }
+        if flow.would_loop(link) {
+            return Err("that wire would make a loop".into());
+        }
+        Ok(LinkMeta { is_action: from_ty.is_action(), multi })
+    }
+
     /// Fields with a wire into them are pins, as when the wire is drawn in
     /// the editor. Workspace files written by hand (or by older versions)
     /// may leave them out of `pins`; a field that can also be typed (a

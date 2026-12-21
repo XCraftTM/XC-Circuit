@@ -779,54 +779,17 @@ impl api::Host for EditorHost<'_> {
 
     fn connect(&mut self, workspace: &str, from: &str, to: &str) -> Result<(), String> {
         let link = circuit_core::graph::Link { from: pin_ref(from)?, to: pin_ref(to)? };
-        if link.from.node == link.to.node {
-            return Err("a block can't be wired to itself".into());
-        }
         let from_shape = self.shape(workspace, &link.from.node)?;
         let to_shape = self.shape(workspace, &link.to.node)?;
-        use circuit_core::types::PinType;
-        let from_ty = if from_shape.flows.contains(&link.from.pin) {
-            PinType::Action
-        } else if let Some(o) = from_shape.output(&link.from.pin) {
-            o.ty.clone()
-        } else {
-            let mut have: Vec<&str> = from_shape.flows.iter().map(String::as_str).collect();
-            have.extend(from_shape.outputs.iter().map(|(k, _)| k.as_str()));
-            return Err(format!("block {} has no output `{}` (it has: {})", link.from.node, link.from.pin, have.join(", ")));
-        };
-        let (to_ty, multi) = if link.to.pin == circuit_core::graph::ACTION_IN {
-            if !to_shape.action_in {
-                return Err(format!("block {} is an event: nothing runs it", link.to.node));
-            }
-            (PinType::Action, true)
-        } else {
-            match to_shape.field(&link.to.pin) {
-                Some(f) if f.pin == circuit_core::block::PinMode::Inline => return Err(format!("the field `{}` of block {} can't take a wire: set its value instead", link.to.pin, link.to.node)),
-                Some(f) => (f.ty.clone(), f.multi),
-                None => {
-                    let mut have = vec![circuit_core::graph::ACTION_IN.to_string()];
-                    have.extend(to_shape.visible_fields().filter(|(_, f)| f.pin != circuit_core::block::PinMode::Inline).map(|(k, _)| k.clone()));
-                    return Err(format!("block {} has no input `{}` (it has: {})", link.to.node, link.to.pin, have.join(", ")));
-                }
-            }
-        };
-        if from_ty.is_action() != to_ty.is_action() {
-            return Err("an Action (flow) pin connects only to another block's `in`, and values only to fields".into());
-        }
-        if from_ty.compat(&to_ty, &self.ed.reg) == circuit_core::types::Compat::No {
-            return Err(format!("a {from_ty} doesn't fit into a {to_ty}"));
-        }
         let reg = &self.ed.reg;
         let project = self.ed.project.as_mut().ok_or("no project is open")?;
         let ws = project.workspaces.get_mut(workspace).ok_or_else(|| format!("no workspace `{workspace}`"))?;
         let value_block = |id: &str| ws.nodes.get(id).and_then(|n| reg.block(&n.block)).is_some_and(|d| d.kind == circuit_core::block::BlockKind::Value);
-        if ws.flow(value_block).would_loop(&link) {
-            return Err("that wire would make a loop".into());
-        }
-        let action = from_ty.is_action();
+        let flow = ws.flow(value_block);
+        let meta = ws.validate_link(&link, &from_shape, &to_shape, reg, &flow)?;
         let (to_node, to_pin) = (link.to.node.clone(), link.to.pin.clone());
-        ws.connect(link, !action && !multi);
-        if !action
+        ws.connect(link, !meta.is_action && !meta.multi);
+        if !meta.is_action
             && let Some(n) = ws.nodes.get_mut(&to_node)
             && !n.pins.contains(&to_pin)
         {

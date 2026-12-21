@@ -886,7 +886,11 @@ fn new_translation(ctx: &egui::Context, ed: &mut Editor, theme: &Theme, view: &m
         let dir = crate::bot::app_data_dir().join("plugins");
         let fallback = code.trim().to_string();
         let name = if name.trim().is_empty() { fallback.clone() } else { name.trim().to_string() };
-        match crate::i18n::create_translation(&dir, ed, code.trim(), &name, english.trim()) {
+        let extra: Vec<String> = crate::pages::new_project::templates(ed.examples_dir.as_deref(), &ed.reg)
+            .into_iter()
+            .flat_map(|s| [s.name, s.description])
+            .collect();
+        match crate::i18n::create_translation(&dir, &ed.reg, &extra, code.trim(), &name, english.trim()) {
             Ok(file) => {
                 ed.log(crate::editor::Level::Success, tf!("Translation file ready: {file}", file = file.display()));
                 let _ = open::that(&file);
