@@ -5,6 +5,7 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 ## Unreleased
 
 ### Added
+- **Multi-line Embed field values**: Embed field `Value` inputs in the Embed Builder now use a resizable multi-line text area (`Enter` inserts newlines, with `${` completion and full-width `Name` above it).
 - **Find Server block (Discord & Fluxer)**: look up a server the bot is in by its id or name (`discord.find_server` with optional `Missing` branch and server picker dropdown, plus `fluxer.find_server`). Fields with `pick: "server"` (or `discord.guild` by id) now list the bot's servers in a searchable dropdown.
 
 ### Fixed

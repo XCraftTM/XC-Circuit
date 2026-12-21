@@ -555,14 +555,12 @@ fn form(ui: &mut Ui, theme: &Theme, e: &mut EmbedData, set_time: &mut bool) {
     // Every row gets the same width, measured once: sizing each row from what is
     // left after the previous one made every row a little wider than the last.
     let inner_w = ui.available_width() - 2.0 * 10.0 - 2.0;
-    let name_w = (inner_w * 0.38).floor();
     for (i, f) in e.fields.iter_mut().enumerate() {
         egui::Frame::new().fill(theme.panel_header).stroke(Stroke::new(1.0, theme.line)).corner_radius(8).inner_margin(10).show(ui, |ui| {
             ui.set_width(inner_w);
-            ui.horizontal(|ui| {
-                ui.add(crate::ui::kit::TextLine::new(&mut f.name).hint(t!("Name")).width(name_w));
-                ui.add(crate::ui::kit::TextLine::new(&mut f.value).hint(t!("Value")).width(inner_w - name_w - 8.0));
-            });
+            ui.add(crate::ui::kit::TextLine::new(&mut f.name).hint(t!("Name")).width(inner_w));
+            ui.add_space(6.0);
+            ui.add(crate::ui::kit::TextArea::new(("embed-field-value", i), &mut f.value).hint(t!("Value")).rows(2).min_rows(2));
             ui.add_space(4.0);
             // The switch and buttons below, so the texts get the whole width.
             ui.horizontal(|ui| {
@@ -655,6 +653,30 @@ fn preview_message(ui: &mut Ui, theme: &Theme, e: &EmbedData, bot: Option<&crate
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Field values in the Embed Builder use a multi-line TextArea so Enter inserts a newline.
+    #[test]
+    fn embed_field_value_supports_enter_newlines() {
+        use egui_kittest::kittest::Queryable;
+        let theme = Theme::fallback();
+        let mut embed = EmbedData { fields: vec![EmbedField { name: "Rules".into(), value: "Line 1".into(), inline: false }], ..Default::default() };
+        let mut set_time = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 900.0)).build_ui(move |ui| {
+            form(ui, &theme, &mut embed, &mut set_time);
+            // Expose the live field value in AccessKit so we can assert it after typing Enter.
+            ui.label(format!("FIELD_VALUE={:?}", embed.fields[0].value));
+        });
+        h.run_steps(2);
+        let value_box = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).nth(1).expect("field value multiline text input");
+        value_box.click();
+        h.run_steps(2);
+        h.key_press(egui::Key::End);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("Line 2".into()));
+        h.run_steps(2);
+        assert!(h.query_by_label("FIELD_VALUE=\"Line 1\\nLine 2\"").is_some(), "Enter inside embed field value must insert a newline");
+    }
 
     /// "A set time" picked in one embed's builder doesn't carry over to the
     /// next embed: its "When it's sent" stays.
