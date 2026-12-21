@@ -190,11 +190,29 @@ struct Needs {
     blocks: bool,
 }
 
+/// Whether a live-session document key is safe: `@meta` or a valid workspace stem.
+pub fn valid_doc_key(key: &str) -> bool {
+    key == META || circuit_core::project::is_valid_workspace_key(key)
+}
+
+fn non_empty_part(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Object(m)) => !m.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        _ => false,
+    }
+}
+
 fn needs(key: &str, base: Option<&Value>, proposed: Option<&Value>) -> Needs {
     if key == META {
         return Needs { commands: base != proposed, ..Default::default() };
     }
-    let (Some(base), Some(proposed)) = (base, proposed) else { return Needs { workspaces: true, ..Default::default() } };
+    let (Some(base), Some(proposed)) = (base, proposed) else {
+        let has_blocks = proposed.is_some_and(|p| {
+            ["nodes", "links", "notes", "zones"].iter().any(|k| non_empty_part(p.get(*k)))
+        });
+        return Needs { workspaces: true, blocks: has_blocks, ..Default::default() };
+    };
     let mut out = Needs::default();
     let keys: BTreeSet<&String> = base.as_object().into_iter().flatten().map(|(k, _)| k).chain(proposed.as_object().into_iter().flatten().map(|(k, _)| k)).collect();
     for k in keys {
@@ -263,6 +281,7 @@ impl HostSide {
 
     fn record(&mut self, key: &str, state: Option<Value>) -> u64 {
         self.rev += 1;
+        let is_deleted = state.is_none();
         match &state {
             Some(v) => drop(self.docs.insert(key.to_string(), v.clone())),
             None => drop(self.docs.remove(key)),
@@ -271,6 +290,19 @@ impl HostSide {
         past.push_back((self.rev, state));
         while past.len() > PAST {
             past.pop_front();
+        }
+        // Keep history of deleted keys bounded so long sessions don't leak memory.
+        if is_deleted && self.past.len() > self.docs.len() + 128 {
+            let mut deleted: Vec<(String, u64)> = self
+                .past
+                .iter()
+                .filter(|(k, _)| !self.docs.contains_key(*k) && k.as_str() != key)
+                .map(|(k, q)| (k.clone(), q.back().map_or(0, |(r, _)| *r)))
+                .collect();
+            deleted.sort_by_key(|(_, r)| *r);
+            for (old_key, _) in deleted.into_iter().take(self.past.len().saturating_sub(self.docs.len() + 64)) {
+                self.past.remove(&old_key);
+            }
         }
         self.rev
     }
@@ -302,6 +334,11 @@ impl HostSide {
         match self.guests.remove(id) {
             Some(guest) => {
                 if let Some(ticket) = self.issued.remove(id) {
+                    if self.away.len() >= 64
+                        && let Some(drop_key) = self.away.keys().next().cloned()
+                    {
+                        self.away.remove(&drop_key);
+                    }
                     self.away.insert(ticket, guest);
                 }
                 vec![(None, Msg::Gone { id: id.to_string() })]
@@ -369,6 +406,10 @@ impl HostSide {
             }
             Msg::Propose { key, rev, state } => {
                 let Some(guest) = self.guests.get(from) else { return turn };
+                if !valid_doc_key(&key) {
+                    turn.send.push((to, Msg::Refused { why: "Invalid workspace key.".into() }));
+                    return turn;
+                }
                 let now = self.docs.get(&key).cloned();
                 let now_rev = self.rev_of(&key);
                 // What the guest started from: that version, if it is still
@@ -451,11 +492,11 @@ fn deleted_here(before: Option<&Value>, theirs: &Value) -> Option<Value> {
     (before != Some(theirs)).then(|| theirs.clone())
 }
 
-/// A ticket nobody can guess: 128 random bits.
+/// A ticket nobody can guess: 128 cryptographically random bits from the OS.
 fn new_ticket() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let part = || std::collections::hash_map::RandomState::new().build_hasher().finish();
-    format!("{:016x}{:016x}", part(), part())
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG unavailable");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether version `a` is newer than `b` (`0.3.1` against `0.3.0`).
@@ -552,6 +593,7 @@ impl GuestSide {
         let mut turn = GuestTurn::default();
         match msg {
             Msg::Welcome { host, files, docs, rev, perms, ticket, plugins } => {
+                let docs: Docs = docs.into_iter().filter(|(k, _)| valid_doc_key(k)).collect();
                 let again = !self.host.is_empty();
                 if again {
                     // Back in: each document follows what happened
@@ -602,6 +644,9 @@ impl GuestSide {
                 let _ = (key, state);
             }
             Msg::Update { key, rev, state } => {
+                if !valid_doc_key(&key) {
+                    return turn;
+                }
                 let (mine, before) = (now.get(&key).cloned(), self.synced.get(&key).cloned());
                 let local = if mine == before {
                     state.clone()
@@ -619,6 +664,9 @@ impl GuestSide {
                 }
             }
             Msg::Reset { key, rev, state, why } => {
+                if !valid_doc_key(&key) {
+                    return turn;
+                }
                 let (mine, before) = (now.get(&key).cloned(), self.synced.get(&key).cloned());
                 self.take(&key, rev, state.clone());
                 // Not asked again as it is: the copy is the host's now.
@@ -1010,5 +1058,29 @@ mod tests {
         // Messages go over the wire as JSON, and come back the same.
         let msg = Msg::Propose { key: "main".into(), rev: 3, state: Some(base) };
         assert_eq!(serde_json::from_str::<Msg>(&serde_json::to_string(&msg).unwrap()).unwrap(), msg);
+    }
+
+    #[test]
+    fn rejects_invalid_keys_and_blocks_on_workspace_create() {
+        let mut t = start();
+        t.join("g1", "Grace", "0.3.0");
+        // Workspaces-only permission lets a guest create an empty workspace,
+        // NOT sneak blocks into a newly created workspace without block permission.
+        let send = t.host.allow("g1", Perms { workspaces: true, ..Default::default() });
+        t.deliver(send);
+        let with_block = ws("Sneaky", json!({ "1": node("s", "hi", [0, 0]) }), json!([]));
+        assert_eq!(needs("sneaky", None, Some(&with_block)), Needs { workspaces: true, blocks: true, ..Default::default() });
+        let files = t.files.clone();
+        let turn = t.host.receive("g1", Msg::Propose { key: "sneaky".into(), rev: 0, state: Some(with_block) }, &files);
+        assert!(turn.changed.is_empty() && !t.host.docs().contains_key("sneaky"));
+        assert!(matches!(&turn.send[0].1, Msg::Reset { why, .. } if why.contains("change the blocks")));
+
+        // Path-traversal / malformed keys are ignored even with full permissions.
+        let send = t.host.allow("g1", Perms { workspaces: true, blocks: Blocks::All, ..Default::default() });
+        t.deliver(send);
+        for bad in ["../escape", "sub/ws", "bad\\ws", "", " leading", "trailing "] {
+            let turn = t.host.receive("g1", Msg::Propose { key: bad.into(), rev: 0, state: Some(ws("Bad", json!({}), json!([]))) }, &files);
+            assert!(turn.changed.is_empty() && !t.host.docs().contains_key(bad), "key {bad:?} must be rejected");
+        }
     }
 }

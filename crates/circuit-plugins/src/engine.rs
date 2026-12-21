@@ -21,116 +21,132 @@ const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 const GC_EVERY: u32 = 64;
 
 /// Sets up `module`/`require` shims and the helpers blocks may use in `define()`.
+/// Internal state (`__blocks`, `__classes`) stays inside a private closure and
+/// built-in prototypes are frozen so one plugin cannot tamper with another.
 const PRELUDE: &str = r#"
 "use strict";
-globalThis.__blocks = Object.create(null);
+(function () {
+  const __blocks = Object.create(null);
 
-// Top-level `require()` calls must not break loading in the editor, so they return
-// an inert stand-in. Real modules are only available in the bot.
-const __inert = () => new Proxy(function () {}, {
-  get: (_, key) => (key === Symbol.toPrimitive ? () => "" : __inert()),
-  apply: () => __inert(),
-  construct: () => __inert(),
-});
-const __sdk = { defineBlock: (block) => block };
-const __require = (name) => (name === "@xc-circuit/sdk" ? __sdk : __inert());
+  // Top-level `require()` calls must not break loading in the editor, so they return
+  // an inert stand-in. Real modules are only available in the bot.
+  const __inert = () => new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => "" : __inert()),
+    apply: () => __inert(),
+    construct: () => __inert(),
+  });
+  const __sdk = Object.freeze({ defineBlock: (block) => block });
+  const __require = (name) => (name === "@xc-circuit/sdk" ? __sdk : __inert());
 
-function __error(e) {
-  return JSON.stringify({ error: String(e && e.stack ? e.message + "\n" + e.stack : e) });
-}
-
-globalThis.__load = function (key, src) {
-  try {
-    const module = { exports: {} };
-    new Function("module", "exports", "require", src)(module, module.exports, __require);
-    let block = module.exports;
-    if (block && block.default) block = block.default;
-    if (!block || typeof block !== "object") throw new Error("the file does not export a block object");
-    __blocks[key] = block;
-    const out = {};
-    for (const k of Object.keys(block)) {
-      if (typeof block[k] === "function") out["has_" + k] = true;
-      else out[k] = block[k];
-    }
-    // Async blocks wait for something before the flow goes on: their run()
-    // awaits or chains a promise. Waiting for the rest of the flow
-    // (ctx.next) doesn't count, nor does the async keyword on its own.
-    if (typeof block.run === "function") {
-      const own = Function.prototype.toString.call(block.run).replace(/\b(await|return)\s+ctx\.next\s*\(/g, "ctx.next(");
-      out.async_run = /\bawait\b|\.then\s*\(|\bnew\s+Promise\b|\bPromise\.(all|allSettled|any|race)\s*\(/.test(own);
-    }
-    return JSON.stringify({ ok: out });
-  } catch (e) {
-    return __error(e);
+  function __error(e) {
+    return JSON.stringify({ error: String(e && e.stack ? e.message + "\n" + e.stack : e) });
   }
-};
 
-globalThis.__define = function (key, values, connected, project) {
-  try {
-    const block = __blocks[key];
-    const result = block.define({ values: JSON.parse(values), connected: JSON.parse(connected), project: JSON.parse(project) });
-    return JSON.stringify({ ok: result || {} });
-  } catch (e) {
-    return __error(e);
-  }
-};
+  let __classes = { roots: {}, classes: {} };
 
-globalThis.__migrate = function (key, values, from) {
-  try {
-    const result = __blocks[key].migrate(JSON.parse(values), from);
-    return JSON.stringify({ ok: result || {} });
-  } catch (e) {
-    return __error(e);
-  }
-};
+  const expose = (name, value) => Object.defineProperty(globalThis, name, {
+    value,
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
 
-// The class catalogs (contributes.classes): what the values behind pin types have.
-globalThis.__classes = { roots: {}, classes: {} };
-globalThis.__setClasses = function (json) {
-  try {
-    __classes = JSON.parse(json);
-    return JSON.stringify({ ok: true });
-  } catch (e) {
-    return __error(e);
-  }
-};
-
-globalThis.circuit = {
-  types: {
-    // "discord.user" -> { username: "Text", id: "Text", … }: the properties a
-    // pin type's values have, from the class catalogs; null when unknown.
-    members(type) {
-      const cls = __classes.roots[String(type || "").trim().replace(/\?$/, "")];
-      const def = cls && __classes.classes[cls];
-      if (!def) return null;
+  expose("__load", function (key, src) {
+    try {
+      const module = { exports: {} };
+      new Function("module", "exports", "require", src)(module, module.exports, __require);
+      let block = module.exports;
+      if (block && block.default) block = block.default;
+      if (!block || typeof block !== "object") throw new Error("the file does not export a block object");
+      __blocks[key] = block;
       const out = {};
-      for (const m of def.members.filter((m) => m.kind !== "method").sort((a, b) => a.name.localeCompare(b.name))) out[m.name] = m.type || "any";
-      return out;
-    },
-    // "object<{ name: text, xp: number }>" -> { name: "text", xp: "number" }
-    shape(type) {
-      const m = /^object<\{(.*)\}>$/.exec(String(type || "").trim());
-      if (!m) return null;
-      const out = {};
-      for (const part of m[1].split(",")) {
-        const [k, v] = part.split(":").map((s) => s && s.trim());
-        if (k) out[k] = v || "any";
+      for (const k of Object.keys(block)) {
+        if (typeof block[k] === "function") out["has_" + k] = true;
+        else out[k] = block[k];
       }
-      return out;
-    },
-    elementOf(type) {
-      const m = /^list<(.*)>$/.exec(String(type || "").trim());
-      return m ? m[1] : "any";
-    },
-  },
-  object: {
-    keysToChoices(shape) {
-      const out = {};
-      for (const k of Object.keys(shape || {})) out[k] = k;
-      return out;
-    },
-  },
-};
+      // Async blocks wait for something before the flow goes on: their run()
+      // awaits or chains a promise. Waiting for the rest of the flow
+      // (ctx.next) doesn't count, nor does the async keyword on its own.
+      if (typeof block.run === "function") {
+        const own = Function.prototype.toString.call(block.run).replace(/\b(await|return)\s+ctx\.next\s*\(/g, "ctx.next(");
+        out.async_run = /\bawait\b|\.then\s*\(|\bnew\s+Promise\b|\bPromise\.(all|allSettled|any|race)\s*\(/.test(own);
+      }
+      return JSON.stringify({ ok: out });
+    } catch (e) {
+      return __error(e);
+    }
+  });
+
+  expose("__define", function (key, values, connected, project) {
+    try {
+      const block = __blocks[key];
+      const result = block.define({ values: JSON.parse(values), connected: JSON.parse(connected), project: JSON.parse(project) });
+      return JSON.stringify({ ok: result || {} });
+    } catch (e) {
+      return __error(e);
+    }
+  });
+
+  expose("__migrate", function (key, values, from) {
+    try {
+      const result = __blocks[key].migrate(JSON.parse(values), from);
+      return JSON.stringify({ ok: result || {} });
+    } catch (e) {
+      return __error(e);
+    }
+  });
+
+  expose("__setClasses", function (json) {
+    try {
+      __classes = JSON.parse(json);
+      return JSON.stringify({ ok: true });
+    } catch (e) {
+      return __error(e);
+    }
+  });
+
+  const circuitApi = Object.freeze({
+    types: Object.freeze({
+      // "discord.user" -> { username: "Text", id: "Text", … }: the properties a
+      // pin type's values have, from the class catalogs; null when unknown.
+      members(type) {
+        const cls = __classes.roots[String(type || "").trim().replace(/\?$/, "")];
+        const def = cls && __classes.classes[cls];
+        if (!def) return null;
+        const out = {};
+        for (const m of def.members.filter((m) => m.kind !== "method").sort((a, b) => a.name.localeCompare(b.name))) out[m.name] = m.type || "any";
+        return out;
+      },
+      // "object<{ name: text, xp: number }>" -> { name: "text", xp: "number" }
+      shape(type) {
+        const m = /^object<\{(.*)\}>$/.exec(String(type || "").trim());
+        if (!m) return null;
+        const out = {};
+        for (const part of m[1].split(",")) {
+          const [k, v] = part.split(":").map((s) => s && s.trim());
+          if (k) out[k] = v || "any";
+        }
+        return out;
+      },
+      elementOf(type) {
+        const m = /^list<(.*)>$/.exec(String(type || "").trim());
+        return m ? m[1] : "any";
+      },
+    }),
+    object: Object.freeze({
+      keysToChoices(shape) {
+        const out = {};
+        for (const k of Object.keys(shape || {})) out[k] = k;
+        return out;
+      },
+    }),
+  });
+  Object.defineProperty(globalThis, "circuit", { value: circuitApi, writable: false, configurable: false, enumerable: true });
+
+  for (const proto of [Object.prototype, Array.prototype, Function.prototype, String.prototype, RegExp.prototype]) {
+    Object.freeze(proto);
+  }
+})();
 "#;
 
 #[derive(Deserialize)]

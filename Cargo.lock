@@ -945,6 +945,7 @@ version = "0.3.3"
 dependencies = [
  "anyhow",
  "circuit-core",
+ "getrandom 0.4.3",
  "git2",
  "serde",
  "serde_json",

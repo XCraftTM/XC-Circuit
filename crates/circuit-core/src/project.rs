@@ -53,12 +53,36 @@ pub fn is_project(dir: &Path) -> bool {
     dir.join(PROJECT_FILE).is_file() || dir.join(OLD_PROJECT_FILE).is_file()
 }
 
-/// The id in the project file of `dir`, when it has one (a project of the
-/// layout before has none until it is converted).
+/// Whether `id` is a safe project id: one path component of ASCII letters,
+/// digits, `-` and `_`, and not a Windows device name.
+pub fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !is_device_name(id)
+}
+
+/// Whether `stem` is a safe workspace file stem (one file inside `workspaces/`,
+/// never traversing directories or using Windows device names).
+pub fn is_valid_workspace_key(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem.len() <= 128
+        && !stem.starts_with('.')
+        && !stem.starts_with(' ')
+        && !stem.ends_with('.')
+        && !stem.ends_with(' ')
+        && !stem.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !stem.contains("..")
+        && !stem.chars().any(char::is_control)
+        && !is_device_name(stem)
+}
+
+/// The id in the project file of `dir`, when it has a valid one (a project
+/// of the layout before has none until it is converted).
 pub fn id_of(dir: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join(PROJECT_FILE)).ok()?;
     let id = serde_json::from_str::<Value>(&text).ok()?.get("id")?.as_str()?.to_string();
-    (!id.is_empty()).then_some(id)
+    is_valid_id(&id).then_some(id)
 }
 
 /// Gives the project in `dir` a new id, in its project file: for a copy that
@@ -164,6 +188,9 @@ pub struct Project {
     pub converted_from: Option<u32>,
     /// Command files that couldn't be read: never overwritten or deleted.
     pub unreadable_commands: Vec<(String, String)>,
+    /// `.circuit/local.json` existed on disk but couldn't be parsed: kept
+    /// untouched on save instead of silently overwriting or deleting it.
+    pub unreadable_local: Option<String>,
     /// Settings that came from local.json.
     local_settings: Vec<String>,
 }
@@ -193,7 +220,7 @@ fn command_root(entry: &Value) -> String {
 
 /// A file name (without its ending) for a command: its name, as far as a
 /// file can be called that.
-fn command_stem(root: &str) -> String {
+pub fn command_stem(root: &str) -> String {
     let stem: String = root.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
     let stem = stem.trim_matches('-').to_string();
     if stem.is_empty() {
@@ -229,6 +256,7 @@ impl Project {
         let mut converted_from = None;
         let mut local_settings = Vec::new();
         let mut unreadable_commands = Vec::new();
+        let mut unreadable_local = None;
         let mut more_open = IndexMap::new();
         if old {
             // Layout 1 had everything in its one file: it is whole already.
@@ -236,9 +264,9 @@ impl Project {
             meta.layout = LAYOUT;
         } else {
             unreadable_commands = read_commands(&root, &mut meta);
-            (local_settings, more_open) = read_local(&root, &mut meta);
+            (local_settings, more_open, unreadable_local) = read_local(&root, &mut meta);
         }
-        if meta.id.is_empty() {
+        if !is_valid_id(&meta.id) {
             meta.id = path_id(&root);
         }
         // No commands is the same as none listed.
@@ -283,7 +311,7 @@ impl Project {
             }
         }
         ordered.extend(workspaces);
-        Ok(Project { root, meta, workspaces: ordered, unreadable, removed: Vec::new(), private_settings: Vec::new(), converted_from, unreadable_commands, local_settings })
+        Ok(Project { root, meta, workspaces: ordered, unreadable, removed: Vec::new(), private_settings: Vec::new(), converted_from, unreadable_commands, unreadable_local, local_settings })
     }
 
     /// Whether setting `key` is kept on this computer only.
@@ -351,7 +379,7 @@ impl Project {
         let mut workspaces = IndexMap::new();
         workspaces.insert("main".to_string(), Workspace::new("Main"));
         let meta = ProjectMeta { id: new_id(), ..meta };
-        let mut project = Project { root, meta, workspaces, unreadable: Vec::new(), removed: Vec::new(), private_settings: Vec::new(), converted_from: None, unreadable_commands: Vec::new(), local_settings: Vec::new() };
+        let mut project = Project { root, meta, workspaces, unreadable: Vec::new(), removed: Vec::new(), private_settings: Vec::new(), converted_from: None, unreadable_commands: Vec::new(), unreadable_local: None, local_settings: Vec::new() };
         project.save()?;
         // Run output and test data stay out of version control.
         let ignore = project.root.join(".gitignore");
@@ -381,7 +409,9 @@ impl Project {
         let (shared, commands, local) = self.split();
         write_json(&self.root.join(PROJECT_FILE), &shared)?;
         write_commands(&self.root, &commands, &self.unreadable_commands)?;
-        write_local(&self.root, &local)?;
+        if self.unreadable_local.is_none() {
+            write_local(&self.root, &local)?;
+        }
         // A project of the layout before: its file is kept, out of the way,
         // so an older app no longer opens (and damages) the folder.
         if self.root.join(OLD_PROJECT_FILE).is_file() {
@@ -391,9 +421,13 @@ impl Project {
         }
         self.converted_from = None;
         for (stem, ws) in &self.workspaces {
+            anyhow::ensure!(is_valid_workspace_key(stem), "invalid workspace key `{stem}`");
             write_json(&self.workspace_path(stem), ws)?;
         }
         for stem in std::mem::take(&mut self.removed) {
+            if !is_valid_workspace_key(&stem) {
+                continue;
+            }
             let unsafe_to_delete = self.workspaces.contains_key(&stem) || self.unreadable.iter().any(|(s, _)| *s == stem);
             if !unsafe_to_delete {
                 match fs::remove_file(self.workspace_path(&stem)) {
@@ -527,9 +561,17 @@ fn write_local(root: &Path, local: &Local) -> Result<()> {
 /// Gives the keys of the settings it held, and the blocks whose More options
 /// are open. A file that can't be read is left as it is: the project opens
 /// without its local part.
-fn read_local(root: &Path, meta: &mut ProjectMeta) -> (Vec<String>, IndexMap<String, Vec<String>>) {
+fn read_local(root: &Path, meta: &mut ProjectMeta) -> (Vec<String>, IndexMap<String, Vec<String>>, Option<String>) {
     let path = root.join(LOCAL_DIR).join(LOCAL_FILE);
-    let Some(local) = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Local>(&text).ok()) else { return Default::default() };
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+        Err(e) => return (Vec::new(), IndexMap::new(), Some(format!("{e:#}"))),
+    };
+    let local = match serde_json::from_str::<Local>(&text) {
+        Ok(local) => local,
+        Err(e) => return (Vec::new(), IndexMap::new(), Some(format!("{e:#}"))),
+    };
     let keys: Vec<String> = local.settings.keys().cloned().collect();
     meta.settings.extend(local.settings);
     if let Some(Value::Array(list)) = meta.settings.get_mut(DATABASES) {
@@ -543,7 +585,7 @@ fn read_local(root: &Path, meta: &mut ProjectMeta) -> (Vec<String>, IndexMap<Str
     if let Some(hosting) = local.hosting {
         meta.data.insert(HOSTING.into(), hosting);
     }
-    (keys, local.more)
+    (keys, local.more, None)
 }
 
 /// Whether Windows keeps this file name (without its ending) for a device.
@@ -875,5 +917,27 @@ mod tests {
         p.save().unwrap();
         assert_eq!(Project::load(&dir).unwrap().workspaces[&key].name, "Nul");
         assert_eq!(p.new_workspace_key("nul"), "nul-workspace-2");
+    }
+
+    #[test]
+    fn rejects_traversal_ids_and_workspace_keys_and_preserves_unreadable_local() {
+        assert!(!is_valid_id("../escape") && !is_valid_id("/etc") && !is_valid_id("CON") && is_valid_id("0123abcd_ef-9"));
+        assert!(!is_valid_workspace_key("../circuit.project") && !is_valid_workspace_key("C:\\evil") && !is_valid_workspace_key("nul") && is_valid_workspace_key("main-2"));
+
+        let dir = temp("security-core");
+        let mut p = Project::create(&dir, "Sec", "none").unwrap();
+        // Corrupted .circuit/local.json must not be erased on save.
+        fs::create_dir_all(dir.join(LOCAL_DIR)).unwrap();
+        let local_path = dir.join(LOCAL_DIR).join(LOCAL_FILE);
+        fs::write(&local_path, "{broken json").unwrap();
+        let mut loaded = Project::load(&dir).unwrap();
+        assert!(loaded.unreadable_local.is_some());
+        loaded.save().unwrap();
+        assert_eq!(fs::read_to_string(&local_path).unwrap(), "{broken json");
+
+        // Invalid workspace key injected in memory fails save instead of escaping.
+        p.workspaces.insert("../escape".into(), Workspace::new("Escape"));
+        assert!(p.save().is_err());
+        assert!(!dir.join("escape.json").exists());
     }
 }

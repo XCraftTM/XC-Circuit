@@ -161,7 +161,7 @@ impl Sync {
     /// Gets a stored project into the new folder `root`.
     pub fn get(url: &str, root: &Path, login: &Login) -> Result<Sync> {
         let mut fetch = FetchOptions::new();
-        fetch.remote_callbacks(callbacks(login));
+        fetch.remote_callbacks(callbacks(login, Some(url)));
         let repo = git2::build::RepoBuilder::new().fetch_options(fetch).clone(url, root).map_err(|e| explain(e, "getting the project"))?;
         let sync = Sync { repo: keep_bytes(repo, root)? };
         // Written again, now byte for byte.
@@ -267,8 +267,9 @@ impl Sync {
     pub fn send(&self, login: &Login) -> Result<()> {
         let branch = self.branch()?;
         let mut remote = self.repo.find_remote(REMOTE).map_err(|_| anyhow!("The project isn't stored anywhere yet: set its repository first."))?;
+        let remote_url = remote.url().ok().map(str::to_string);
         let refused = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-        let mut cb = callbacks(login);
+        let mut cb = callbacks(login, remote_url.as_deref());
         let seen = refused.clone();
         cb.push_update_reference(move |_, status| {
             if let Some(why) = status {
@@ -293,8 +294,9 @@ impl Sync {
     /// Gets what is stored, without changing the project yet.
     pub fn fetch(&self, login: &Login) -> Result<()> {
         let mut remote = self.repo.find_remote(REMOTE).map_err(|_| anyhow!("The project isn't stored anywhere yet: set its repository first."))?;
+        let remote_url = remote.url().ok().map(str::to_string);
         let mut options = FetchOptions::new();
-        options.remote_callbacks(callbacks(login));
+        options.remote_callbacks(callbacks(login, remote_url.as_deref()));
         let spec = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
         remote.fetch(&[spec.as_str()], Some(&mut options), None).map_err(|e| explain(e, "fetching the project"))?;
         Ok(())
@@ -485,15 +487,35 @@ fn paths_of(repo: &Repository, before: Option<&Tree>, after: &Tree) -> Result<Ve
     Ok(paths)
 }
 
+/// Scheme and host[:port] of an http(s) URL, lowercased, for ensuring
+/// credentials are never sent across cross-host redirects or scheme downgrades.
+fn http_origin(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h).to_ascii_lowercase();
+    (!host.is_empty()).then_some((scheme, host))
+}
+
 /// Signing in with the login, once: a place that refuses it is not asked
-/// again and again.
-fn callbacks(login: &Login) -> RemoteCallbacks<'static> {
+/// again and again, and credentials are never sent to a different host or
+/// downgraded scheme after a redirect.
+fn callbacks(login: &Login, expected_url: Option<&str>) -> RemoteCallbacks<'static> {
     let login = login.clone();
+    let expected = expected_url.and_then(http_origin);
     let mut tried = false;
     let mut cb = RemoteCallbacks::new();
-    cb.credentials(move |_url, from_url, _allowed| {
+    cb.credentials(move |url, from_url, _allowed| {
         if tried || login.token.is_empty() {
             return Err(git2::Error::from_str("sign-in refused"));
+        }
+        if let Some(exp) = &expected
+            && http_origin(url).as_ref() != Some(exp)
+        {
+            return Err(git2::Error::from_str("sign-in refused: redirect to another host or scheme"));
         }
         tried = true;
         let user = if !login.user.is_empty() { login.user.as_str() } else { from_url.unwrap_or("git") };

@@ -126,7 +126,15 @@ impl PinType {
 
     /// Checks whether a value of type `self` may connect to a pin of type `to`.
     pub fn compat(&self, to: &PinType, info: &dyn TypeInfo) -> Compat {
+        self.compat_depth(to, info, 0)
+    }
+
+    fn compat_depth(&self, to: &PinType, info: &dyn TypeInfo, depth: usize) -> Compat {
         use PinType::*;
+        // Guard against cyclic `extends` definitions in third-party plugins.
+        if depth > 32 {
+            return Compat::No;
+        }
         if self.is_action() || to.is_action() {
             return if self.is_action() && to.is_action() { Compat::Yes } else { Compat::No };
         }
@@ -137,30 +145,30 @@ impl PinType {
             return Compat::Warn;
         }
         match (self, to) {
-            (_, Optional(t)) => self.required().compat(t, info),
-            (Optional(f), _) => f.compat(to, info).min(Compat::Warn),
-            (_, Union(ts)) => ts.iter().map(|t| self.compat(t, info)).max().unwrap_or(Compat::No),
-            (Union(fs), _) => fs.iter().map(|f| f.compat(to, info)).min().unwrap_or(Compat::No),
-            (List(a), List(b)) => a.compat(b, info),
+            (_, Optional(t)) => self.required().compat_depth(t, info, depth + 1),
+            (Optional(f), _) => f.compat_depth(to, info, depth + 1).min(Compat::Warn),
+            (_, Union(ts)) => ts.iter().map(|t| self.compat_depth(t, info, depth + 1)).max().unwrap_or(Compat::No),
+            (Union(fs), _) => fs.iter().map(|f| f.compat_depth(to, info, depth + 1)).min().unwrap_or(Compat::No),
+            (List(a), List(b)) => a.compat_depth(b, info, depth + 1),
             (Named(a), Named(b)) => {
                 if info.converts(a, b) {
                     return Compat::Convert;
                 }
                 match info.parent(a) {
-                    Some(parent) => parent.compat(to, info).min(Compat::Yes),
+                    Some(parent) => parent.compat_depth(to, info, depth + 1).min(Compat::Yes),
                     None => Compat::No,
                 }
             }
             // Unknown named types are objects; known ones walk their `extends` chain.
             (Named(a), Object) => match info.parent(a) {
-                Some(parent) => parent.compat(to, info),
+                Some(parent) => parent.compat_depth(to, info, depth + 1),
                 None => Compat::Yes,
             },
             (Named(_), Text) => Compat::Convert,
             (Number | Boolean | Date | Object, Text) => Compat::Convert,
             (Date, Number) => Compat::Convert,
             // One value where a list goes becomes a list of one: an embed into Embeds.
-            (_, List(item)) if !matches!(self, List(_)) => self.compat(item, info).min(Compat::Convert),
+            (_, List(item)) if !matches!(self, List(_)) => self.compat_depth(item, info, depth + 1).min(Compat::Convert),
             _ => Compat::No,
         }
     }

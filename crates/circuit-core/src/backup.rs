@@ -108,7 +108,7 @@ impl Backups {
         // By the project's id, so its backups stay with it when its folder
         // is moved or renamed. Those made while it went by its folder's path
         // come along the first time.
-        match crate::project::id_of(root) {
+        match crate::project::id_of(root).filter(|id| crate::project::is_valid_id(id)) {
             Some(id) => {
                 let by_id = self.base.join(id);
                 if !by_id.exists() && by_path.is_dir() {

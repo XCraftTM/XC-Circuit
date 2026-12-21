@@ -432,14 +432,27 @@ fn leaves_folder(pattern: &str) -> bool {
 }
 
 /// Expands contribution globs such as `blocks/**/*.{js,ts}` inside a plugin
-/// folder. Patterns that lead out of the folder find nothing.
+/// folder. Patterns that lead out of the folder, or symlinks pointing outside
+/// it, find nothing.
 fn expand(dir: &Path, patterns: &[String]) -> Vec<PathBuf> {
+    let raw = dir.to_string_lossy();
+    // Strip Windows verbatim prefix `\\?\` before escaping glob metacharacters
+    // (escaping `?` into `[?]` breaks `glob::glob` on canonicalized paths).
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    let base = glob::Pattern::escape(&stripped.replace('\\', "/"));
     let mut out = Vec::new();
     for pattern in patterns.iter().filter(|p| !leaves_folder(p)) {
         for p in brace_expand(pattern) {
-            let full = dir.join(&p).to_string_lossy().replace('\\', "/");
+            let rel = p.replace('\\', "/");
+            let full = format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/'));
             if let Ok(paths) = glob::glob(&full) {
-                out.extend(paths.flatten().filter(|p| p.is_file()));
+                out.extend(paths.flatten().filter(|p| p.is_file() && inside_plugin(dir, p)));
             }
         }
     }
@@ -449,14 +462,35 @@ fn expand(dir: &Path, patterns: &[String]) -> Vec<PathBuf> {
 }
 
 /// `blocks/*.{js,ts}` → `blocks/*.js`, `blocks/*.ts` (the glob crate has no braces).
+/// Bounded to prevent exponential expansion bombs and safe against malformed braces.
 fn brace_expand(pattern: &str) -> Vec<String> {
-    let (Some(open), Some(close)) = (pattern.find('{'), pattern.find('}')) else {
-        return vec![pattern.to_string()];
-    };
-    pattern[open + 1..close]
-        .split(',')
-        .flat_map(|alt| brace_expand(&format!("{}{}{}", &pattern[..open], alt, &pattern[close + 1..])))
-        .collect()
+    const MAX_EXPANSIONS: usize = 64;
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([pattern.to_string()]);
+    while let Some(cur) = queue.pop_front() {
+        let Some(open) = cur.find('{') else {
+            out.push(cur);
+            if out.len() >= MAX_EXPANSIONS {
+                break;
+            }
+            continue;
+        };
+        let Some(rel_close) = cur[open + 1..].find('}') else {
+            out.push(cur);
+            if out.len() >= MAX_EXPANSIONS {
+                break;
+            }
+            continue;
+        };
+        let close = open + 1 + rel_close;
+        for alt in cur[open + 1..close].split(',') {
+            if out.len() + queue.len() >= MAX_EXPANSIONS {
+                break;
+            }
+            queue.push_back(format!("{}{}{}", &cur[..open], alt, &cur[close + 1..]));
+        }
+    }
+    out
 }
 
 /// Sorts plugins so dependencies load first. Plugins in a cycle or with a
@@ -714,5 +748,13 @@ blocks = [\"blocks/*.js\"]
         let shape = BlockShape::build(def, values.as_object().unwrap(), Some(&d));
         assert_eq!(shape.output("target").unwrap().type_name, "discord.user?");
         assert_eq!(shape.field("command").unwrap().choice_list().len(), 1);
+    }
+
+    #[test]
+    fn brace_expand_handles_malformed_and_exponential_patterns() {
+        assert_eq!(brace_expand("a}b{c"), vec!["a}b{c"]);
+        assert_eq!(brace_expand("}{"), vec!["}{"]);
+        let bomb = "{a,b}".repeat(20);
+        assert!(brace_expand(&bomb).len() <= 64);
     }
 }
