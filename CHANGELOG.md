@@ -5,6 +5,7 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 ## Unreleased
 
 ### Added
+- **Remember open Builders, config tabs and floating windows**: XC Circuit now remembers open Embed, Layout, Modal, Canvas and Slash Command Builders, *Bot Settings* (including the active page), *Remote*, *Git*, *Host*, *Live session*, *Export*, and floating or popped-out windows per project across restarts and project switches, keeping your last active tab focused instead of resetting to the first workspace.
 - **New Discord modal inputs**: the Modal Builder, `Show Modal`, `Modal Submitted`, and `Form Field` now support Radio Groups (pick one option, type 21), Checkbox Groups (pick several options, type 22), single Checkboxes (yes/no, type 23), and File Upload allowed file types (`file_types`). `Modal Submitted` gives each radio group, checkbox group and checkbox its own typed output (`text`, `list<text>`, `boolean`).
 - **Components V2 in Discord webhooks & updated Layout Builder**: `Send via Webhook` can now send Components V2 layouts (`IsComponentsV2` + `withComponents`). The Layout Builder fixes Premium buttons, adds Mentionable Select default values, adds Announcement Thread and Media channel types, and checks Container, Section and File rules.
 - **2025–2026 Discord bot blocks & options**:

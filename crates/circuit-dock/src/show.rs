@@ -330,6 +330,9 @@ impl<T: Clone + PartialEq + Hash + std::fmt::Debug> Dock<T> {
                 p.places.truncate(before);
                 if let Some(r) = inner {
                     w.size = r.size();
+                    if r.width() >= 100.0 && r.height() >= 100.0 {
+                        w.os = Some(r);
+                    }
                 }
                 if closed || put_back {
                     back.push(id);

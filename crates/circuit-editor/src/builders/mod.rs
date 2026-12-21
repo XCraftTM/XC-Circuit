@@ -185,10 +185,30 @@ pub fn name(kind: Kind) -> &'static str {
     }
 }
 
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// A number for a builder just opened: several can be open, each in a tab of its own.
 pub fn next_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Ensures subsequent [`next_id`] values are strictly greater than `max_id`,
+/// preventing collisions when remapping persisted builder tab ids on startup.
+pub fn advance_id_past(max_id: u64) {
+    NEXT_ID.fetch_max(max_id.saturating_add(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Opens a builder of `kind` for `(ws, node, key)` if that workspace and block
+/// still exist in the project, returning its builder id.
+pub fn open_for(ed: &mut crate::editor::Editor, kind: Kind, ws: &str, node: &str, key: &str) -> Option<u64> {
+    ed.workspace(ws).and_then(|w| w.nodes.get(node))?;
+    match kind {
+        Kind::Embed => embed::open(ed, ws, node, key),
+        Kind::Layout => layout::open(ed, ws, node, key),
+        Kind::Modal => modal::open(ed, ws, node, key),
+        Kind::Canvas => canvas::open(ed, ws, node, key),
+    }
+    ed.builders.id_of(kind, ws, node, key)
 }
 
 /// An open builder's draft, as far as opening another one needs to know.
@@ -314,7 +334,15 @@ impl OpenBuilders {
 
     /// Whether a builder of `kind` is open for `(ws, node, key)`.
     pub fn is_open(&self, kind: Kind, ws: &str, node: &str, key: &str) -> bool {
-        self.entries.values().any(|d| d.kind() == kind && d.field() == (ws, node, key))
+        self.id_of(kind, ws, node, key).is_some()
+    }
+
+    /// The open builder's id for `(kind, ws, node, key)`, if open.
+    pub fn id_of(&self, kind: Kind, ws: &str, node: &str, key: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .find(|(_, d)| d.kind() == kind && d.field() == (ws, node, key))
+            .map(|(&id, _)| id)
     }
 
     pub fn get_embed(&self, id: u64) -> Option<&embed::EmbedEdit> {

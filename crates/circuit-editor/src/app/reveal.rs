@@ -50,6 +50,18 @@ pub struct Reveal {
 }
 
 impl Reveal {
+    /// A test-only already-revealed handle with no OS window.
+    #[cfg(test)]
+    pub fn test_shown() -> Self {
+        Reveal {
+            #[cfg(windows)]
+            hwnd: None,
+            #[cfg(windows)]
+            window: None,
+            frames: FRAMES,
+        }
+    }
+
     /// Cloaks the window (Windows only; elsewhere this does nothing).
     pub fn new(window: &impl raw_window_handle::HasWindowHandle) -> Self {
         #[cfg(windows)]

@@ -99,6 +99,8 @@ impl CircuitApp {
                 return;
             }
         }
+        // Remember open workspaces, builders and config tabs before closing.
+        self.remember_project_session();
         // A live session is this project's: it ends with it.
         self.bot.live.leave_for(None);
         self.bot.stop(&mut self.ed);
@@ -134,6 +136,8 @@ impl CircuitApp {
                 return;
             }
         }
+        // Remember the outgoing project's open workspaces, builders and tabs.
+        self.remember_project_session();
         // Another project: a live session (of the one open now) ends; not
         // when this is a guest's copy of the session's project arriving.
         self.bot.live.leave_for(Some(dir));
@@ -147,6 +151,16 @@ impl CircuitApp {
         // A guest's copy of a session's project another project took the place of.
         if let Some(old) = before.filter(|r| crate::bot::live::is_session_copy(r) && r != dir && self.ed.project.as_ref().is_some_and(|p| p.root != *r)) {
             let _ = std::fs::remove_dir_all(old);
+        }
+        // Bring back the dock layout from the start page before restoring tabs.
+        self.swap_start_page();
+        // Restore this project's remembered workspaces, builders and config tabs.
+        if self.tour.is_none()
+            && let Some(root) = self.ed.project.as_ref().map(|p| p.root.clone())
+            && !crate::bot::live::is_session_copy(&root)
+            && let Some(saved) = self.sessions.get(&super::session::project_key(&root)).cloned()
+        {
+            self.restore_switched_project_session(&saved);
         }
         // It couldn't be opened: the project before stays, and so does its canvas.
         if let Some(p) = self.ed.project.as_ref().filter(|p| p.root != dir)

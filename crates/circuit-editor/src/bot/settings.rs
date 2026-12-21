@@ -265,6 +265,18 @@ struct Invite {
 }
 
 impl SettingsDraft {
+    /// The currently selected page id (e.g. `"connection"`, `"xc:databases"`).
+    pub fn current_page(&self) -> &str {
+        &self.page
+    }
+
+    /// Switches to `page` if it exists in this draft.
+    pub fn select_page(&mut self, page: &str) {
+        if self.pages.iter().any(|p| p.id == page) {
+            self.page = page.to_string();
+        }
+    }
+
     /// Problems and missing required values on a page, for its mark in the list.
     fn page_marks(&self, page: &str) -> (usize, usize) {
         // The Databases page has its own list, and plugins can add settings to it too.

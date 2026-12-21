@@ -80,25 +80,72 @@ fn nothing() -> Rect {
     Rect::NOTHING
 }
 
+mod geom_serde {
+    use egui::{Pos2, Rect, Vec2, pos2, vec2};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub mod pos2_serde {
+        use super::*;
+        pub fn serialize<S: Serializer>(p: &Pos2, s: S) -> Result<S::Ok, S::Error> {
+            [p.x, p.y].serialize(s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Pos2, D::Error> {
+            let [x, y] = <[f32; 2]>::deserialize(d)?;
+            Ok(pos2(x, y))
+        }
+    }
+
+    pub mod vec2_serde {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &Vec2, s: S) -> Result<S::Ok, S::Error> {
+            [v.x, v.y].serialize(s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec2, D::Error> {
+            let [x, y] = <[f32; 2]>::deserialize(d)?;
+            Ok(vec2(x, y))
+        }
+    }
+
+    pub mod opt_rect_serde {
+        use super::*;
+        pub fn serialize<S: Serializer>(r: &Option<Rect>, s: S) -> Result<S::Ok, S::Error> {
+            r.map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]).serialize(s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Rect>, D::Error> {
+            let raw = Option::<[f32; 4]>::deserialize(d)?;
+            Ok(raw.map(|[x0, y0, x1, y1]| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1))))
+        }
+    }
+}
+
 /// A window floating over the dock, with its own layout.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
 pub struct Window<T> {
+    #[serde(skip, default)]
     pub id: u64,
     pub node: Node<T>,
     /// Where it is (its top left corner) and how big, as drawn last.
+    #[serde(with = "geom_serde::pos2_serde")]
     pub pos: Pos2,
+    #[serde(with = "geom_serde::vec2_serde")]
     pub size: egui::Vec2,
     /// Where to move it next frame (it was dragged by its tab bar).
+    #[serde(skip)]
     move_to: Option<Pos2>,
     /// Where it goes and how big it gets next frame (its top or left edge
     /// is being dragged; egui resizes windows it moves itself only).
+    #[serde(skip)]
     resize_to: Option<Rect>,
     /// While its top or left edge is dragged: where it was, and where the drag started.
+    #[serde(skip)]
     edge_drag: Option<(Rect, Pos2)>,
     /// Its layer, to tell which window is on top.
+    #[serde(skip)]
     layer: Option<egui::LayerId>,
     /// A window of its own outside the app's (on another monitor, say):
     /// where it first goes on the screen and how big. `None`: inside the app.
+    #[serde(default, with = "geom_serde::opt_rect_serde")]
     pub os: Option<Rect>,
 }
 
@@ -139,11 +186,11 @@ pub struct Place<T> {
 pub struct Dock<T> {
     /// The main area; `None` when it has no tabs.
     pub main: Option<Node<T>>,
-    /// Windows aren't kept: they hold editors whose drafts aren't either.
-    #[serde(skip)]
+    /// Floating and popped-out windows kept across restarts.
+    #[serde(default)]
     pub windows: Vec<Window<T>>,
     /// The tab the user last clicked into.
-    #[serde(skip)]
+    #[serde(default)]
     focused: Option<T>,
     /// Key presses in windows of their own, for the app's shortcuts.
     #[serde(skip)]
@@ -431,11 +478,41 @@ impl<T: Clone + PartialEq> Dock<T> {
 
     /// Puts `new` where `old` is.
     pub fn replace(&mut self, old: &T, new: T) {
+        let mut replaced = false;
         if let Some(leaf) = self.leaf_with(old)
             && let Some(i) = leaf.tabs.iter().position(|t| t == old)
         {
-            leaf.tabs[i] = new;
+            leaf.tabs[i] = new.clone();
+            replaced = true;
         }
+        if replaced && self.focused.as_ref() == Some(old) {
+            self.focused = Some(new);
+        }
+    }
+
+    /// Assigns fresh window ids to any deserialized windows, clamps degenerate
+    /// geometry and prunes empty windows.
+    pub fn restore_window_ids(&mut self) {
+        self.windows.retain_mut(|w| {
+            let Some(node) = prune(w.node.clone()) else { return false };
+            w.node = node;
+            if w.id == 0 {
+                w.id = self.next_window;
+                self.next_window += 1;
+            }
+            if !w.size.x.is_finite() || !w.size.y.is_finite() || w.size.x < 100.0 || w.size.y < 100.0 {
+                w.size = egui::vec2(760.0, 560.0);
+            }
+            if !w.pos.x.is_finite() || !w.pos.y.is_finite() {
+                w.pos = Pos2::new(80.0, 80.0);
+            }
+            if let Some(r) = w.os
+                && (!r.min.x.is_finite() || !r.min.y.is_finite() || !r.max.x.is_finite() || !r.max.y.is_finite() || r.width() < 100.0 || r.height() < 100.0)
+            {
+                w.os = None;
+            }
+            true
+        });
     }
 
     /// Adds a tab to the main area's first area (the main area, when empty).
@@ -962,10 +1039,19 @@ mod tests {
     fn layouts_round_trip() {
         let mut dock = Dock::new(vec!["console"]);
         dock.main.as_mut().unwrap().split(Edge::Top, 0.7, vec!["inspector"]);
-        dock.add_window(vec!["builder"], Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0)));
+        dock.add_window(vec!["builder"], Rect::from_min_size(egui::pos2(60.0, 40.0), egui::vec2(520.0, 380.0)));
+        dock.windows[0].os = Some(Rect::from_min_size(egui::pos2(200.0, 120.0), egui::vec2(640.0, 480.0)));
+        dock.focus(&"builder");
         let text = serde_json::to_string(&dock).unwrap();
-        let back: Dock<String> = serde_json::from_str(&text).unwrap();
-        assert_eq!(back.tabs().cloned().collect::<Vec<_>>(), ["inspector", "console"], "windows aren't kept");
+        let mut back: Dock<String> = serde_json::from_str(&text).unwrap();
+        back.restore_window_ids();
+        assert_eq!(back.tabs().cloned().collect::<Vec<_>>(), ["inspector", "console", "builder"], "floating windows round-trip");
+        assert_eq!(back.windows.len(), 1);
+        assert_ne!(back.windows[0].id, 0, "fresh window id assigned on restore");
+        assert_eq!(back.windows[0].pos, egui::pos2(60.0, 40.0));
+        assert_eq!(back.windows[0].size, egui::vec2(520.0, 380.0));
+        assert_eq!(back.windows[0].os, Some(Rect::from_min_size(egui::pos2(200.0, 120.0), egui::vec2(640.0, 480.0))));
+        assert_eq!(back.focused().map(String::as_str), Some("builder"));
     }
 
     /// A layout as egui_dock saved it (taken from the app's storage).

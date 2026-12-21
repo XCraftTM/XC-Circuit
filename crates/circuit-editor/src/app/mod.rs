@@ -39,6 +39,7 @@ mod menus;
 mod notices;
 mod plugins;
 mod projects;
+mod session;
 mod start;
 mod windows;
 #[cfg(test)]
@@ -269,6 +270,8 @@ pub struct CircuitApp {
     plugin_zip_pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
     /// Confirmation modal when installing a plugin .zip over an existing plugin: (zip path, plugin name).
     plugin_replace_ask: Option<(PathBuf, String)>,
+    /// Per-project open tabs, builders and floating windows remembered across restarts and project switches.
+    sessions: session::Sessions,
 }
 
 impl CircuitApp {
@@ -277,6 +280,7 @@ impl CircuitApp {
         let (plugin_dirs, bundled_root) = find_plugin_dirs();
         let theme_id: Option<String> = cc.storage.and_then(|s| eframe::get_value(s, KEY_THEME));
         let last_project: Option<PathBuf> = cc.storage.and_then(|s| eframe::get_value(s, KEY_PROJECT));
+        let saved_sessions: session::Sessions = cc.storage.and_then(|s| eframe::get_value(s, session::KEY_SESSIONS)).unwrap_or_default();
         let saved_dock: Option<Dock<Tab>> = cc.storage.and_then(|s| {
             eframe::get_value(s, KEY_LAYOUT).or_else(|| eframe::get_value::<crate::ui::dock::legacy::DockState<Tab>>(s, KEY_DOCK).map(|d| d.convert()))
         });
@@ -376,6 +380,7 @@ impl CircuitApp {
             .or_else(|| std::env::args_os().nth(1).map(PathBuf::from))
             .map(|p| if p.ends_with(circuit_core::project::PROJECT_FILE) || p.ends_with(circuit_core::project::OLD_PROJECT_FILE) { p.parent().map(Path::to_path_buf).unwrap_or(p) } else { p })
             .filter(|p| circuit_core::project::is_project(p));
+        let last_saved_root = last_project.clone();
         let project = if let Some(p) = asked {
             Some(p)
         } else if closed {
@@ -385,27 +390,29 @@ impl CircuitApp {
                 .filter(|p| ed.prefs.reopen_last_project && circuit_core::project::is_project(p))
                 .or_else(|| examples_dir.as_deref().and_then(writable_example))
         };
+        let same_as_last = project.is_some() && project == last_saved_root;
         if let Some(p) = project {
             ed.open_project(&p);
             if let Some(root) = ed.project.as_ref().map(|p| p.root.clone()) {
                 ed.prefs.remember_project(&root);
             }
         }
-        // The saved layout is used as-is; opening the project queued its first workspace.
+        // The saved layout is used as-is; builders, workspaces and config tabs
+        // are rehydrated right after `with_editor`.
+        let had_saved_dock = saved_dock.is_some();
         let dock = match saved_dock {
             Some(mut d) => {
-                let keys: Vec<String> = ed.project.as_ref().map(|p| p.workspaces.keys().cloned().collect()).unwrap_or_default();
+                d.restore_window_ids();
                 if repair_layout(&mut d) {
                     ed.log(Level::Warn, t!("The panel layout was damaged, so it was put back together."));
                 }
-                // Workspaces that are gone, and the Plugins tab from before it was the side bar's view.
-                close_tabs(&mut d, |t| matches!(t, Tab::Canvas(k) if !keys.contains(k)) || *t == Tab::Plugins);
                 d
             }
             None => default_layout(),
         };
 
         let mut app = Self::with_editor(cc, ed, dock, bundled_plugins);
+        app.sessions = saved_sessions;
         // Migrate any legacy separate Remote Console tab or activity icon into
         // the unified Console panel and reconnect it in Remote view.
         let had_remote_console = app.dock.contains(&Tab::ServerConsole) || app.ed.prefs.activity.iter().any(|k| k == "server-console");
@@ -416,6 +423,19 @@ impl CircuitApp {
             if app.bot.hosting.restore_console(&app.ed) {
                 app.bot.hosting.console_remote = true;
             }
+        }
+        if let Some(root) = app.ed.project.as_ref().map(|p| p.root.clone()) {
+            let saved = app.sessions.get(&session::project_key(&root)).cloned();
+            if same_as_last && had_saved_dock {
+                app.restore_open_tabs(saved.as_ref());
+            } else if let Some(saved) = saved {
+                clear_canvases(&mut app.dock);
+                app.restore_switched_project_session(&saved);
+            } else {
+                app.restore_open_tabs(None);
+            }
+        } else {
+            app.restore_open_tabs(None);
         }
         app.frame_stats = std::env::var_os("XC_FRAME_STATS").map(|_| (0, std::time::Instant::now()));
         app.fps = std::env::var_os("XC_FPS_OUT").map(|out| fps::Run::new(PathBuf::from(out), graphics.clone()));
@@ -445,6 +465,7 @@ impl CircuitApp {
             open_project_pick: None,
             plugin_zip_pick: None,
             plugin_replace_ask: None,
+            sessions: session::Sessions::new(),
             ed,
             dock,
             title: String::new(),
@@ -1101,9 +1122,11 @@ impl eframe::App for CircuitApp {
 
 impl CircuitApp {
     fn save_settings(&mut self, storage: &mut dyn eframe::Storage) {
+        self.remember_project_session();
         // Mid-tour, keep the user's own layout and project.
         let dock = self.dock_before_tour.as_ref().filter(|_| self.tour.is_some()).or(self.dock_before_start.as_ref()).unwrap_or(&self.dock);
         eframe::set_value(storage, KEY_LAYOUT, dock);
+        eframe::set_value(storage, session::KEY_SESSIONS, &self.sessions);
         eframe::set_value(storage, KEY_THEME, &self.ed.theme.id);
         eframe::set_value(storage, KEY_PREFS, &self.ed.prefs);
         eframe::set_value(storage, KEY_PLUGIN_STORAGE, &self.plugin_host.storage);
