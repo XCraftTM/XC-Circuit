@@ -279,9 +279,22 @@ fn hex(bytes: &[u8]) -> String {
 /// that must not be guessed (a sign-in's `state`, the token AI clients'
 /// connections show).
 pub fn random_hex(bytes: usize) -> Result<String> {
+    use ring::rand::SecureRandom;
     let mut buf = vec![0u8; bytes];
-    rustls::crypto::ring::default_provider().secure_random.fill(&mut buf).map_err(|_| anyhow::anyhow!("no random numbers"))?;
+    ring::rand::SystemRandom::new().fill(&mut buf).map_err(|_| anyhow::anyhow!("no random numbers"))?;
     Ok(hex(&buf))
+}
+
+/// Installs the process-wide `rustls` `ring` CryptoProvider once so `ureq`
+/// (configured with `rustls-no-provider`) shares the same crypto backend as
+/// `russh` and `host_link` without pulling `aws-lc-rs`/CMake into the build.
+pub fn ensure_tls_provider() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // Intentional: stay pure-ring across the workspace until russh migrates off ring.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
 }
 
 fn size(bytes: usize) -> String {
@@ -294,11 +307,13 @@ fn size(bytes: usize) -> String {
 
 /// TLS settings for the Calagopus console: the usual web roots, ring.
 pub(crate) fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
+    ensure_tls_provider();
     // Made once: every connection uses the same.
     static CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+            #[allow(deprecated)]
             let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
             let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().expect("ring supports the default TLS versions").with_root_certificates(roots).with_no_client_auth();
             std::sync::Arc::new(config)

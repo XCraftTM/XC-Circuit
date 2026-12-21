@@ -45,7 +45,16 @@ pub enum Answer {
     TooLate,
 }
 
+fn ensure_tls_provider() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 fn post(url: &str, form: &[(&str, &str)]) -> Result<Value> {
+    ensure_tls_provider();
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).http_status_as_error(false).build().into();
     let mut response = agent.post(url).header("Accept", "application/json").header("User-Agent", "XC-Circuit").send_form(form.iter().copied()).map_err(|e| anyhow!("Couldn't reach GitHub: {e}"))?;
     let text = response.body_mut().read_to_string().unwrap_or_default();
@@ -86,6 +95,7 @@ pub fn ask(site: &str, client_id: &str, code: &Code) -> Result<Answer> {
 /// The name of the account a token belongs to, to show who is signed in.
 /// `api` is `https://api.github.com`.
 pub fn account(api: &str, token: &str) -> Result<String> {
+    ensure_tls_provider();
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).http_status_as_error(false).build().into();
     let mut response = agent.get(&format!("{api}/user")).header("Accept", "application/vnd.github+json").header("User-Agent", "XC-Circuit").header("Authorization", &format!("Bearer {token}")).call().map_err(|e| anyhow!("Couldn't reach GitHub: {e}"))?;
     let v: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default();

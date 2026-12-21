@@ -204,6 +204,7 @@ fn pick_release(index: &str, file_kind: &str) -> Result<String> {
 }
 
 fn get_text(url: &str) -> Result<String> {
+    crate::hosting::ensure_tls_provider();
     let mut resp = ureq::get(url).call().with_context(|| format!("couldn't reach {url}"))?;
     Ok(resp.body_mut().read_to_string()?)
 }
@@ -228,6 +229,7 @@ fn download_release_file(version: &str, file: &str, dir: &Path, log: &mut dyn Fn
     let expected = published_sum(&sums, file)?;
     log(format!("Downloading {file} …"));
     let url = format!("{DIST}/{version}/{file}");
+    crate::hosting::ensure_tls_provider();
     let mut resp = ureq::get(&url).call().with_context(|| format!("couldn't download {url}"))?;
     let total = resp.body().content_length();
     let mut reader = resp.body_mut().as_reader().take(MAX_DOWNLOAD);

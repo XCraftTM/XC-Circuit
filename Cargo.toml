@@ -29,6 +29,9 @@ serde = { version = "1", features = ["derive"] }
 # preserve_order keeps fields, outputs and values in the order block files declare them.
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "1", features = ["preserve_order"] }
+# Pure-ring TLS shared across russh, rustls and ureq (avoids aws-lc-rs/CMake duplication).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 
 # eframe's default features, listed (winit's own defaults, which eframe's
 # bring along, come from circuit-editor's Linux dependency on it). `accesskit`

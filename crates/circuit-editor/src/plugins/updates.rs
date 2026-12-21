@@ -77,6 +77,7 @@ pub fn offers(index: &[Entry], loaded: &[(String, String)]) -> Vec<Offer> {
 }
 
 fn agent() -> ureq::Agent {
+    circuit_runner::hosting::ensure_tls_provider();
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into()
 }
 

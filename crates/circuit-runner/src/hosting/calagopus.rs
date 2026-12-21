@@ -57,6 +57,7 @@ pub fn base_url(typed: &str) -> String {
 
 impl Panel {
     pub fn new(base: &str, key: &str) -> Panel {
+        super::ensure_tls_provider();
         let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false).build().into();
         Panel { base: base_url(base), key: key.trim().to_string(), agent }
     }

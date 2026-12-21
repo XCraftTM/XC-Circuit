@@ -263,6 +263,7 @@ impl Updater {
 }
 
 fn agent(timeout: u64) -> ureq::Agent {
+    circuit_runner::hosting::ensure_tls_provider();
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout))).build().into()
 }
 

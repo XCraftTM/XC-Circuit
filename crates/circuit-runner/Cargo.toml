@@ -18,7 +18,7 @@ keyring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
-ureq = "3"
+ureq.workspace = true
 sha2 = "0.11"
 flate2 = "1"
 tar = "0.4"
@@ -28,7 +28,7 @@ russh = { version = "0.65", default-features = false, features = ["ring", "rsa"]
 russh-sftp = "4"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls.workspace = true
 webpki-roots = "1"
 # Sealing secrets for an XC Circuit Host's vault (the library rustls uses already).
 ring = "0.17"

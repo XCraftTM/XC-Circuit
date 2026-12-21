@@ -16,6 +16,7 @@ mod ui;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    circuit_runner::hosting::ensure_tls_provider();
     // `xc-circuit --export-icon <folder>`: the icon as PNGs and an .ico, for packaging.
     let args: Vec<String> = std::env::args().collect();
     // `xc-circuit --mcp`: the MCP server AI clients start (see mcp/stdio.rs).
