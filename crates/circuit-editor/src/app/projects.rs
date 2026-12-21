@@ -4,8 +4,8 @@ use super::*;
 
 impl CircuitApp {
     pub(super) fn open_project_dialog(&mut self) {
-        if let Some(dir) = rfd::FileDialog::new().set_title(t!("Open a Circuit project folder")).pick_folder() {
-            self.switch_project(&dir);
+        if self.open_project_pick.is_none() {
+            self.open_project_pick = Some(crate::ui::file_dialog::pick_folder(&self.egui, Some(t!("Open a Circuit project folder")), None));
         }
     }
 

@@ -264,6 +264,11 @@ pub struct CircuitApp {
     egui: egui::Context,
     /// When to save the layout and settings next.
     autosave: memory::Autosave,
+    /// In-flight non-blocking native file/folder pickers.
+    open_project_pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
+    plugin_zip_pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
+    /// Confirmation modal when installing a plugin .zip over an existing plugin: (zip path, plugin name).
+    plugin_replace_ask: Option<(PathBuf, String)>,
 }
 
 impl CircuitApp {
@@ -437,6 +442,9 @@ impl CircuitApp {
         CircuitApp {
             egui: cc.egui_ctx.clone(),
             autosave: memory::Autosave::default(),
+            open_project_pick: None,
+            plugin_zip_pick: None,
+            plugin_replace_ask: None,
             ed,
             dock,
             title: String::new(),
@@ -534,6 +542,16 @@ impl eframe::App for CircuitApp {
         self.shape_window(&ctx);
         self.reveal.frame(&ctx);
         self.poll_updates(&ctx);
+        // Poll non-blocking native file/folder dialogs (works from both start window and main window).
+        if let Some(Some(dir)) = crate::ui::file_dialog::poll(&mut self.open_project_pick) {
+            self.switch_project(&dir);
+        }
+        if let Some(Some(path)) = crate::ui::file_dialog::poll(&mut self.plugin_zip_pick) {
+            self.install_plugin_zip(&path, &ctx);
+        }
+        if crate::editor::exchange::poll_import(&mut self.ed) {
+            self.dock.focus(&Tab::WorkspaceImport);
+        }
         // Before anything is drawn: no frame shows the panels without a project.
         self.swap_start_page();
         // XC_FRAME_STATS=1 prints how many frames a second are drawn, to find

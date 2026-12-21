@@ -116,6 +116,8 @@ pub struct ExportDraft {
     pub chosen: IndexMap<String, bool>,
     /// Slash commands (first words) left out, though a chosen workspace uses them.
     pub skipped_commands: HashSet<String>,
+    /// In-flight non-blocking save-file picker.
+    pub pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
 }
 
 /// What the export starts with chosen.
@@ -140,7 +142,7 @@ pub fn open_export(ed: &mut Editor, preselect: Preselect) {
             (k.clone(), on)
         })
         .collect();
-    ed.ws_export = Some(ExportDraft { chosen, skipped_commands: HashSet::new() });
+    ed.ws_export = Some(ExportDraft { chosen, skipped_commands: HashSet::new(), pick: None });
 }
 
 /// The slash commands the chosen workspaces use: each first word with all
@@ -174,6 +176,12 @@ fn command_label(root: &str, entries: &[Value]) -> (String, Option<String>) {
 }
 
 pub fn export_tab(ui: &mut Ui, ed: &mut Editor) {
+    if let Some(Some(path)) = ed.ws_export.as_mut().and_then(|d| crate::ui::file_dialog::poll(&mut d.pick)) {
+        finish_export(ed, path);
+        if ed.ws_export.is_none() {
+            return;
+        }
+    }
     let theme = ed.theme.clone();
     let icon = ed.reg.icons.get("workspace").cloned();
     let (Some(project), Some(draft)) = (ed.project.as_ref(), ed.ws_export.as_mut()) else { return };
@@ -256,7 +264,7 @@ pub fn export_tab(ui: &mut Ui, ed: &mut Editor) {
             }
             Part::Footer => {
                 let any = draft.chosen.values().any(|on| *on);
-                ui.add_enabled_ui(any, |ui| go = kit::primary_button(ui, &theme, t!("Export…")).clicked());
+                ui.add_enabled_ui(any && draft.pick.is_none(), |ui| go = kit::primary_button(ui, &theme, t!("Export…")).clicked());
                 cancel = kit::secondary_button(ui, &theme, t!("Cancel")).clicked();
             }
         },
@@ -264,12 +272,34 @@ pub fn export_tab(ui: &mut Ui, ed: &mut Editor) {
     if cancel {
         ed.ws_export = None;
     } else if go {
-        run_export(ed);
+        start_export(ed, ui.ctx());
     }
 }
 
-/// Asks where to save, then writes the file.
-fn run_export(ed: &mut Editor) {
+/// Opens a non-blocking save-file dialog; [`finish_export`] writes the file once chosen.
+fn start_export(ed: &mut Editor, ctx: &egui::Context) {
+    let (Some(project), Some(draft)) = (ed.project.as_ref(), ed.ws_export.as_mut()) else { return };
+    if draft.pick.is_some() {
+        return;
+    }
+    let keys: Vec<String> = draft.chosen.iter().filter(|(k, on)| **on && project.workspaces.contains_key(*k)).map(|(k, _)| k.clone()).collect();
+    if keys.is_empty() {
+        ed.log(Level::Warn, t!("None of the selected workspaces are in the project any more."));
+        return;
+    }
+    let base = if keys.len() == 1 { project.workspaces.get(&keys[0]).map_or(project.meta.name.clone(), |w| w.name.clone()) } else { project.meta.name.clone() };
+    let name: String = base.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' }).collect();
+    draft.pick = Some(crate::ui::file_dialog::save_file(
+        ctx,
+        Some(t!("Export workspaces")),
+        &format!("{}.{EXTENSION}", name.trim()),
+        &[(t!("XC Circuit workspaces"), &["json", "xcws"])],
+        None,
+    ));
+}
+
+/// Writes the chosen workspaces file once the save-file picker closes.
+fn finish_export(ed: &mut Editor, mut path: PathBuf) {
     let (Some(project), Some(draft)) = (ed.project.as_ref(), ed.ws_export.as_ref()) else { return };
     let keys: Vec<String> = draft.chosen.iter().filter(|(k, on)| **on && project.workspaces.contains_key(*k)).map(|(k, _)| k.clone()).collect();
     if keys.is_empty() {
@@ -277,16 +307,6 @@ fn run_export(ed: &mut Editor) {
         return;
     }
     let commands: HashSet<String> = used_commands(project, draft).into_iter().map(|(r, _)| r).filter(|r| !draft.skipped_commands.contains(r)).collect();
-    let base = if keys.len() == 1 { project.workspaces.get(&keys[0]).map_or(project.meta.name.clone(), |w| w.name.clone()) } else { project.meta.name.clone() };
-    let name: String = base.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' }).collect();
-    let Some(mut path) = rfd::FileDialog::new()
-        .set_title(t!("Export workspaces"))
-        .set_file_name(format!("{}.{EXTENSION}", name.trim()))
-        .add_filter(t!("XC Circuit workspaces"), &["json", "xcws"])
-        .save_file()
-    else {
-        return;
-    };
     if !path.to_string_lossy().ends_with(".json") && !path.to_string_lossy().ends_with(".xcws") {
         path.set_extension(EXTENSION);
     }
@@ -394,9 +414,23 @@ pub struct ImportCommand {
     pub chosen: bool,
 }
 
-/// Lets the user pick files, reads them and opens the Import Workspaces tab.
-pub fn pick_import(ed: &mut Editor) {
-    let Some(paths) = rfd::FileDialog::new().set_title(t!("Import workspaces")).add_filter(t!("XC Circuit workspaces"), &["json", "xcws"]).pick_files() else { return };
+/// Opens a non-blocking multi-file picker; [`poll_import`] reads the chosen
+/// files and opens the Import Workspaces tab once it closes.
+pub fn pick_import(ed: &mut Editor, ctx: &egui::Context) {
+    if ed.ws_import_pick.is_none() {
+        ed.ws_import_pick = Some(crate::ui::file_dialog::pick_files(
+            ctx,
+            Some(t!("Import workspaces")),
+            &[(t!("XC Circuit workspaces"), &["json", "xcws"])],
+            None,
+        ));
+    }
+}
+
+/// Polls an in-flight Import Workspaces file picker. Returns `true` when files
+/// were read and the Import Workspaces tab was opened.
+pub fn poll_import(ed: &mut Editor) -> bool {
+    let Some(Some(paths)) = crate::ui::file_dialog::poll(&mut ed.ws_import_pick) else { return false };
     let mut files = Vec::new();
     for path in paths {
         match std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| read_file(&t)) {
@@ -406,7 +440,9 @@ pub fn pick_import(ed: &mut Editor) {
     }
     if !files.is_empty() {
         open_import(ed, files);
+        return true;
     }
+    false
 }
 
 /// Opens the Import Workspaces tab for files already read.
@@ -690,7 +726,7 @@ mod tests {
         node.values.insert("command".into(), "ticket open".into());
         ws.nodes.insert("1".into(), node);
         project.workspaces.insert("tickets".into(), ws);
-        let draft = ExportDraft { chosen: [("tickets".to_string(), true)].into_iter().collect(), skipped_commands: HashSet::new() };
+        let draft = ExportDraft { chosen: [("tickets".to_string(), true)].into_iter().collect(), skipped_commands: HashSet::new(), pick: None };
         let used = used_commands(project, &draft);
         assert_eq!(used.len(), 1);
         assert_eq!(command_label(&used[0].0, &used[0].1), ("/ticket".to_string(), Some("open, close".to_string())));

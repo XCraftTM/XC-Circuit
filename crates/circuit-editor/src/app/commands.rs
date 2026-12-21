@@ -181,8 +181,7 @@ impl CircuitApp {
             Cmd::Upload => self.bot.hosting.upload(&mut self.ed),
             Cmd::ServerConsole => self.show_remote_console(),
             Cmd::ImportWorkspaces => {
-                crate::editor::exchange::pick_import(&mut self.ed);
-                self.dock.focus(&Tab::WorkspaceImport);
+                crate::editor::exchange::pick_import(&mut self.ed, ctx);
             }
             Cmd::ExportWorkspaces => {
                 crate::editor::exchange::open_export(&mut self.ed, crate::editor::exchange::Preselect::All);

@@ -34,6 +34,8 @@ pub struct NewProject {
     /// The last look at the folder the project goes in: for which name and
     /// location, when, and what it found.
     checked: Option<(String, String, std::time::Instant, Result<PathBuf, String>)>,
+    /// In-flight non-blocking folder picker for Location.
+    pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
 }
 
 /// What the window asked for when it closed.
@@ -166,6 +168,11 @@ pub const WINDOW: egui::Vec2 = egui::vec2(880.0, 760.0);
 /// What is in the New Project window, under its title bar: the kinds of
 /// project, the form, and Create and Cancel at the bottom.
 pub fn content(ui: &mut Ui, theme: &Theme, state: &mut NewProject, reg: &Registry, templates: &[Template]) -> Option<Outcome> {
+    if let Some(Some(dir)) = crate::ui::file_dialog::poll(&mut state.pick) {
+        state.location = dir.display().to_string();
+        state.browsed = Some(state.location.clone());
+        state.checked = None;
+    }
     let mut outcome = None;
     let target = state.target_now();
     dialog::tab(
@@ -270,18 +277,21 @@ fn form(ui: &mut Ui, theme: &Theme, state: &mut NewProject, reg: &Registry, temp
     if !state.in_git {
     kit::field(ui, theme, t!("Location"), None, |ui| {
         let mut browse = false;
+        let picking = state.pick.is_some();
         crate::ui::kit::field_with_button(ui, |ui| {
             kit::text_input(ui, &mut state.location, "", false);
-        }, |ui| browse = kit::secondary_button(ui, theme, t!("Browse…")).clicked());
-        if browse {
-            let mut picker = rfd::FileDialog::new().set_title(t!("Where the project goes"));
-            if Path::new(&state.location).is_dir() {
-                picker = picker.set_directory(&state.location);
-            }
-            if let Some(dir) = picker.pick_folder() {
-                state.location = dir.display().to_string();
-                state.browsed = Some(state.location.clone());
-            }
+        }, |ui| {
+            ui.add_enabled_ui(!picking, |ui| {
+                browse = kit::secondary_button(ui, theme, t!("Browse…")).clicked();
+            });
+        });
+        if browse && !picking {
+            let dir = Path::new(&state.location);
+            state.pick = Some(crate::ui::file_dialog::pick_folder(
+                ui.ctx(),
+                Some(t!("Where the project goes")),
+                dir.is_dir().then_some(dir),
+            ));
         }
     });
     }

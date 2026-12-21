@@ -95,7 +95,7 @@ impl CircuitApp {
                     self.bot.restart_if_running(&mut self.ed, ui.ctx());
                 }
                 if kit::menu_item(ui, t!("Import workspaces…"), None, self.ed.project.is_some()).clicked() {
-                    crate::editor::exchange::pick_import(&mut self.ed);
+                    crate::editor::exchange::pick_import(&mut self.ed, ui.ctx());
                 }
                 if kit::menu_item(ui, t!("Export workspaces…"), None, self.ed.project.as_ref().is_some_and(|p| !p.workspaces.is_empty())).clicked() {
                     crate::editor::exchange::open_export(&mut self.ed, crate::editor::exchange::Preselect::All);

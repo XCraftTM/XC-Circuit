@@ -77,6 +77,33 @@ impl CircuitApp {
 
     /// After a crash: offers the unsaved changes that were left behind.
     /// Asks before the open project's own plugins load (see `editor::trust`).
+    /// Asks before replacing an already installed plugin from a .zip file.
+    pub(super) fn plugin_replace_dialog(&mut self, ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
+        let Some((path, name)) = self.plugin_replace_ask.clone() else { return };
+        let icon = self.ed.reg.icons.get("alert").cloned();
+        let (mut replace, mut cancel) = (false, false);
+        let close = dialog::show(
+            ctx,
+            theme,
+            dialog::Spec { id: "plugin-replace", title: t!("Install a plugin"), subtitle: None, icon: icon.as_deref(), width: 460.0 },
+            |ui, part| match part {
+                dialog::Part::Body => {
+                    ui.label(RichText::new(tf!("{name} is installed already. Replace it with the version in this file?", name = name)).size(13.5).color(theme.text));
+                }
+                dialog::Part::Footer => {
+                    replace = kit::primary_button(ui, theme, t!("Replace")).clicked();
+                    cancel = kit::secondary_button(ui, theme, t!("Cancel")).clicked();
+                }
+            },
+        );
+        if replace {
+            self.plugin_replace_ask = None;
+            self.install_plugin_zip_force(&path, ctx);
+        } else if cancel || close {
+            self.plugin_replace_ask = None;
+        }
+    }
+
     pub(super) fn own_plugins_dialog(&mut self, ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
         if !self.ed.plugin_ask || self.ed.plugins_waiting.is_empty() {
             return;
@@ -493,6 +520,7 @@ impl CircuitApp {
             || self.crash_offer.is_some()
             || self.ed.ask_delete_workspaces.is_some()
             || self.ed.plugin_ask
+            || self.plugin_replace_ask.is_some()
             || self.ed.recovery_offer.is_some();
         if modal_open || ctx.text_edit_focused() || self.ed.picker.is_some() || self.ed.recording_shortcut(ctx) {
             return;
@@ -585,6 +613,7 @@ impl CircuitApp {
         crate::pages::sidebar::delete_dialog(ctx, &mut self.ed);
         self.crash_dialog(ctx);
         let theme = self.ed.theme.clone();
+        self.plugin_replace_dialog(ctx, &theme);
         if self.setup.is_none() && self.tour.is_none() {
             self.recovery_dialog(ctx, &theme);
             self.own_plugins_dialog(ctx, &theme);

@@ -91,6 +91,7 @@ pub struct ExportDraft {
     install: bool,
     token_saved: bool,
     name: String,
+    pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
 }
 
 pub struct BotUi {
@@ -311,7 +312,7 @@ impl BotUi {
         let folder = circuit_runner::export::folder_name(&project.meta.name);
         let base = dirs::document_dir().unwrap_or_else(|| project.root.clone()).join("XC Circuit Exports");
         let token_saved = secrets::get(&project.root, "token").is_some();
-        self.export = Some(ExportDraft { dir: base.join(folder), include_token: token_saved, install: true, token_saved, name: project.meta.name.clone() });
+        self.export = Some(ExportDraft { dir: base.join(folder), include_token: token_saved, install: true, token_saved, name: project.meta.name.clone(), pick: None });
     }
 
     pub fn windows(&mut self, ctx: &egui::Context, ed: &mut Editor) {
@@ -366,6 +367,9 @@ impl BotUi {
     /// The Export bot tab.
     pub fn export_tab(&mut self, ui: &mut egui::Ui, ed: &mut Editor) {
         let Some(draft) = &mut self.export else { return };
+        if let Some(Some(parent)) = crate::ui::file_dialog::poll(&mut draft.pick) {
+            draft.dir = parent.join(circuit_runner::export::folder_name(&draft.name));
+        }
         let theme = ed.theme.clone();
         let icon = ed.reg.icons.get("package").cloned();
         let (mut go, mut cancel) = (false, false);
@@ -385,10 +389,12 @@ impl BotUi {
                     kit::field(ui, &theme, t!("Folder"), Some(t!("Created if it doesn't exist. It must be empty, or a folder you exported a bot to before.")), |ui| {
                         ui.horizontal(|ui| {
                             ui.allocate_ui(egui::vec2(ui.available_width() - 104.0, 34.0), |ui| kit::readout(ui, &theme, &draft.dir.display().to_string()));
-                            if kit::secondary_button(ui, &theme, t!("Change…")).clicked()
-                                && let Some(parent) = rfd::FileDialog::new().set_title(t!("Choose where to export the bot")).pick_folder()
-                            {
-                                draft.dir = parent.join(circuit_runner::export::folder_name(&draft.name));
+                            if ui.add_enabled_ui(draft.pick.is_none(), |ui| kit::secondary_button(ui, &theme, t!("Change…"))).inner.clicked() {
+                                draft.pick = Some(crate::ui::file_dialog::pick_folder(
+                                    ui.ctx(),
+                                    Some(t!("Choose where to export the bot")),
+                                    draft.dir.parent(),
+                                ));
                             }
                         });
                     });

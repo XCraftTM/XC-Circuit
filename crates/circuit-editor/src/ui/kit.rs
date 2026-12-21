@@ -968,19 +968,44 @@ pub fn color(ui: &mut Ui, theme: &Theme, id: impl std::hash::Hash + std::fmt::De
     false
 }
 
-/// A file (or folder) path to type, with Browse…. True when it changed.
+/// A file (or folder) path to type, with a non-blocking Browse… picker. True when it changed.
 pub fn path(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, folder: bool, width: f32) -> bool {
-    let mut browse = false;
+    type PathPick = crate::ui::file_dialog::FilePick<Option<std::path::PathBuf>>;
+    let pick_id = ui.next_auto_id().with("kit-path-pick");
     let mut changed = false;
-    ui.allocate_ui(vec2(width, control_height(ui)), |ui| {
-        field_with_button(ui, |ui| changed = text_input(ui, value, hint, false).changed(), |ui| browse = secondary_button(ui, theme, t!("Browse…")).clicked());
-    });
-    if browse {
-        let picker = rfd::FileDialog::new();
-        if let Some(p) = if folder { picker.pick_folder() } else { picker.pick_file() } {
-            *value = p.display().to_string();
-            changed = true;
+    let mut picking = false;
+    if let Some(pick) = ui.ctx().data(|d| d.get_temp::<PathPick>(pick_id)) {
+        if let Some(chosen) = pick.poll() {
+            ui.ctx().data_mut(|d| d.remove::<PathPick>(pick_id));
+            if let Some(p) = chosen {
+                *value = p.display().to_string();
+                changed = true;
+            }
+        } else {
+            picking = true;
         }
+    }
+    let mut browse = false;
+    ui.allocate_ui(vec2(width, control_height(ui)), |ui| {
+        field_with_button(
+            ui,
+            |ui| changed |= text_input(ui, value, hint, false).changed(),
+            |ui| {
+                ui.add_enabled_ui(!picking, |ui| {
+                    browse = secondary_button(ui, theme, t!("Browse…")).clicked();
+                });
+            },
+        );
+    });
+    if browse && !picking {
+        let current = (!value.trim().is_empty()).then(|| std::path::Path::new(value.trim()));
+        let dir = current.filter(|d| d.is_dir()).or_else(|| current.and_then(|d| d.parent()).filter(|d| d.is_dir()));
+        let pick = if folder {
+            crate::ui::file_dialog::pick_folder(ui.ctx(), None, dir)
+        } else {
+            crate::ui::file_dialog::pick_file(ui.ctx(), None, &[], dir)
+        };
+        ui.ctx().data_mut(|d| d.insert_temp(pick_id, pick));
     }
     changed
 }

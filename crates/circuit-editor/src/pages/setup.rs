@@ -67,11 +67,13 @@ pub struct Setup {
     job: Option<Job>,
     /// The last install's outcome.
     outcome: Option<Result<PathBuf, String>>,
+    /// In-flight non-blocking file picker for a Node.js executable.
+    pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
 }
 
 impl Setup {
     pub fn new() -> Setup {
-        Setup { step: Step::Welcome, node_only: false, installs: None, scan: None, winget: None, winget_scan: None, job: None, outcome: None }
+        Setup { step: Step::Welcome, node_only: false, installs: None, scan: None, winget: None, winget_scan: None, job: None, outcome: None, pick: None }
     }
 
     /// Just the Node.js step, from Settings.
@@ -103,6 +105,16 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, setup: &mut Setup) -> Option<Done> {
     let mut done = None;
 
     // Background work.
+    if let Some(Some(path)) = crate::ui::file_dialog::poll(&mut setup.pick) {
+        match circuit_runner::node::version_of(&path) {
+            Ok(_) => {
+                ed.prefs.node_path = Some(path.display().to_string());
+                ed.prefs.apply_node();
+                setup.rescan();
+            }
+            Err(e) => setup.outcome = Some(Err(format!("{e:#}"))),
+        }
+    }
     if setup.step == Step::Node && setup.installs.is_none() && setup.scan.is_none() {
         setup.rescan();
     }
@@ -376,21 +388,9 @@ fn node_step(ui: &mut Ui, ed: &mut Editor, theme: &Theme, setup: &mut Setup) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(t!("On this computer")).font(fonts::semibold(ui.ctx(), 12.0)).color(theme.text_muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled_ui(setup.job.is_none(), |ui| kit::button(ui, theme, t!("Browse…"))).inner.clicked()
-                && let Some(path) = {
-                    let dialog = rfd::FileDialog::new().set_title(t!("Choose the node executable"));
-                    if cfg!(windows) { dialog.add_filter("Node.js", &["exe"]) } else { dialog }
-                }
-                .pick_file()
-            {
-                match circuit_runner::node::version_of(&path) {
-                    Ok(_) => {
-                        ed.prefs.node_path = Some(path.display().to_string());
-                        ed.prefs.apply_node();
-                        setup.rescan();
-                    }
-                    Err(e) => setup.outcome = Some(Err(format!("{e:#}"))),
-                }
+            if ui.add_enabled_ui(setup.job.is_none() && setup.pick.is_none(), |ui| kit::button(ui, theme, t!("Browse…"))).inner.clicked() {
+                let filters: &[(&str, &[&str])] = if cfg!(windows) { &[("Node.js", &["exe"])] } else { &[] };
+                setup.pick = Some(crate::ui::file_dialog::pick_file(ui.ctx(), Some(t!("Choose the node executable")), filters, None));
             }
             if ui.add_enabled_ui(setup.scan.is_none() && setup.job.is_none(), |ui| kit::button(ui, theme, t!("Search again"))).inner.clicked() {
                 setup.rescan();

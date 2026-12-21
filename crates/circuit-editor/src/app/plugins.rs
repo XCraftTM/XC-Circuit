@@ -44,36 +44,34 @@ impl CircuitApp {
         }
     }
 
-    /// Plugins › Install from Zip…: asks for the file.
+    /// Plugins › Install from Zip…: asks for the file without blocking the window.
     pub(super) fn pick_plugin_zip(&mut self, ctx: &egui::Context) {
-        if let Some(path) = rfd::FileDialog::new().set_title(t!("Install a plugin")).add_filter(t!("Plugin (.zip)"), &["zip"]).pick_file() {
-            self.install_plugin_zip(&path, ctx);
+        if self.plugin_zip_pick.is_none() {
+            self.plugin_zip_pick = Some(crate::ui::file_dialog::pick_file(ctx, Some(t!("Install a plugin")), &[(t!("Plugin (.zip)"), &["zip"])], None));
         }
     }
 
     /// Installs the plugin in a .zip into the user's plugins folder (asking
-    /// before replacing one) and loads it.
+    /// in-app before replacing an existing one) and loads it.
     pub(super) fn install_plugin_zip(&mut self, path: &Path, ctx: &egui::Context) {
+        self.install_plugin_zip_with(path, false, ctx);
+    }
+
+    /// Installs a plugin .zip, replacing an already installed copy without asking again.
+    pub(super) fn install_plugin_zip_force(&mut self, path: &Path, ctx: &egui::Context) {
+        self.install_plugin_zip_with(path, true, ctx);
+    }
+
+    fn install_plugin_zip_with(&mut self, path: &Path, force: bool, ctx: &egui::Context) {
         use crate::plugins::install::{InstallError, install_zip};
         let dir = crate::bot::app_data_dir().join("plugins");
-        let result = match install_zip(path, &dir, false) {
-            Err(InstallError::Exists { name, .. }) => {
-                let replace = rfd::MessageDialog::new()
-                    .set_title(t!("Install a plugin"))
-                    .set_description(tf!("{name} is installed already. Replace it with the version in this file?", name = name))
-                    .set_buttons(rfd::MessageButtons::YesNo)
-                    .show();
-                if replace != rfd::MessageDialogResult::Yes {
-                    return;
-                }
-                install_zip(path, &dir, true)
-            }
-            other => other,
-        };
-        match result {
+        match install_zip(path, &dir, force) {
             Ok(done) => {
                 self.ed.log(Level::Success, tf!("Installed {name} into {folder}", name = done.name, folder = done.dir.display()));
                 self.reload_plugins(ctx);
+            }
+            Err(InstallError::Exists { name, .. }) if !force => {
+                self.plugin_replace_ask = Some((path.to_path_buf(), name));
             }
             Err(e) => self.ed.log(Level::Error, tf!("Couldn't install {file}: {error}", file = path.display(), error = e)),
         }

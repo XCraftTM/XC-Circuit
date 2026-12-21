@@ -242,6 +242,8 @@ pub struct Editor {
     /// The Export Workspaces and Import Workspaces tabs.
     pub ws_export: Option<crate::editor::exchange::ExportDraft>,
     pub ws_import: Option<crate::editor::exchange::ImportDraft>,
+    /// In-flight non-blocking file picker for Import Workspaces.
+    pub ws_import_pick: Option<crate::ui::file_dialog::FilePick<Option<Vec<PathBuf>>>>,
 }
 
 impl Editor {
@@ -311,6 +313,7 @@ impl Editor {
             slash_edit: None,
             ws_export: None,
             ws_import: None,
+            ws_import_pick: None,
         };
         ed.set_theme(theme_id.unwrap_or("graphite"));
         ed.log_plugin_summary();
@@ -443,6 +446,7 @@ impl Editor {
         self.ask_delete_workspaces = None;
         self.ws_export = None;
         self.ws_import = None;
+        self.ws_import_pick = None;
     }
 
     pub fn open_project(&mut self, root: &Path) {

@@ -1500,7 +1500,7 @@ fn apply(ed: &mut Editor, ctx: &egui::Context, todo: Vec<Do>, renaming: &mut Opt
                 }
             }
             Do::Export(preselect) => crate::editor::exchange::open_export(ed, preselect),
-            Do::Import => crate::editor::exchange::pick_import(ed),
+            Do::Import => crate::editor::exchange::pick_import(ed, ctx),
         }
     }
 }

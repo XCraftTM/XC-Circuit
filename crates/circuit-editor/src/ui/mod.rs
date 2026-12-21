@@ -3,6 +3,7 @@
 pub mod chips;
 pub mod dialog;
 pub mod dock;
+pub mod file_dialog;
 pub mod fonts;
 pub mod inputs;
 pub mod kit;

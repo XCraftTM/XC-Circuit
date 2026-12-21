@@ -206,6 +206,8 @@ pub struct GitUi {
     pub removed: Option<PathBuf>,
     /// Disconnect… was pressed: asked about first.
     disconnecting: bool,
+    /// In-flight folder picker for "Disconnect and keep as a folder…".
+    move_pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
     /// A project moved out of the app's own folder: where to, and from
     /// where, for the app to open it there.
     pub moved: Option<(PathBuf, PathBuf)>,
@@ -239,6 +241,7 @@ impl GitUi {
         self.step = 0;
         self.removing = false;
         self.disconnecting = false;
+        self.move_pick = None;
         self.history.clear();
         self.show_history = false;
         self.checked = false;
@@ -465,12 +468,25 @@ impl GitUi {
         });
     }
 
-    /// Forgets where the project is stored. With `move_out`, a project kept
-    /// in the app's own folder also moves into a folder the user picks.
-    fn disconnect(&mut self, ed: &mut Editor, move_out: bool) {
+    /// Forgets where the project is stored. With `move_out`, opens a
+    /// non-blocking folder picker first so a project kept in the app's own
+    /// folder moves into the chosen destination when the picker closes.
+    fn disconnect(&mut self, ed: &mut Editor, ctx: &egui::Context, move_out: bool) {
+        if self.root.is_none() {
+            return;
+        }
+        if move_out {
+            if self.move_pick.is_none() {
+                self.move_pick = Some(crate::ui::file_dialog::pick_folder(ctx, Some(t!("Where the project goes")), None));
+            }
+            return;
+        }
+        self.finish_disconnect(ed, None);
+    }
+
+    fn finish_disconnect(&mut self, ed: &mut Editor, place: Option<PathBuf>) {
         let Some(root) = self.root.clone() else { return };
-        let to = if move_out {
-            let Some(place) = rfd::FileDialog::new().set_title(t!("Where the project goes")).pick_folder() else { return };
+        let to = if let Some(place) = place {
             let to = place.join(root.file_name().unwrap_or_default());
             if to.exists() {
                 self.said = Some((false, tf!("There is already a folder called {name} there.", name = to.file_name().unwrap_or_default().to_string_lossy())));
@@ -715,6 +731,9 @@ impl GitUi {
         }
         if !self.jobs.is_empty() || self.waiting.is_some() {
             ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        if let Some(Some(place)) = crate::ui::file_dialog::poll(&mut self.move_pick) {
+            self.finish_disconnect(ed, Some(place));
         }
     }
 
@@ -1390,7 +1409,13 @@ impl GitUi {
                             ui.horizontal(|ui| {
                                 disconnect = kit::secondary_button(ui, &theme, t!("Disconnect")).clicked();
                                 if kept {
-                                    move_out = kit::secondary_button(ui, &theme, t!("Disconnect and keep as a folder…")).on_hover_text(t!("Moves the project out of XC Circuit's own folder into one you choose")).clicked();
+                                    move_out = ui
+                                        .add_enabled_ui(self.move_pick.is_none(), |ui| {
+                                            kit::secondary_button(ui, &theme, t!("Disconnect and keep as a folder…"))
+                                                .on_hover_text(t!("Moves the project out of XC Circuit's own folder into one you choose"))
+                                        })
+                                        .inner
+                                        .clicked();
                                 }
                                 if kept && kit::secondary_button(ui, &theme, t!("Remove from this computer…")).clicked() {
                                     self.removing = true;
@@ -1467,7 +1492,7 @@ impl GitUi {
             self.store(ed);
         }
         if disconnect || move_out {
-            self.disconnect(ed, move_out);
+            self.disconnect(ed, ui.ctx(), move_out);
         }
         if remove {
             self.save(ed);
@@ -1671,7 +1696,7 @@ mod tests {
         assert!(!ui.by_itself());
 
         // Disconnecting: the address is forgotten, the project and its history stay.
-        ui.disconnect(&mut ed, false);
+        ui.disconnect(&mut ed, &egui::Context::default(), false);
         wait(&mut ui, &mut ed);
         assert!(ui.state.as_ref().is_some_and(|s| s.remote.is_none()) && ui.address.is_empty() && !ui.history.is_empty(), "{:?}", ui.said);
         assert!(ui.status().is_none(), "nothing in the status bar for a project stored nowhere");
