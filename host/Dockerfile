@@ -7,6 +7,7 @@ RUN apk add --no-cache git git-daemon tini
 
 WORKDIR /app
 COPY host/server.js ./server.js
+COPY host/src ./src
 
 # Not root; the data folder is the volume's, owned by this user.
 RUN mkdir /data && chown node:node /data
