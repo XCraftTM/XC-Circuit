@@ -187,8 +187,10 @@ fn every_tab_has_an_icon() {
         Tab::Export,
         Tab::Hosting,
         Tab::Git,
+        Tab::GitSettings,
         Tab::Host,
         Tab::Live,
+        Tab::NewProject,
         Tab::ServerConsole,
         Tab::Plugins,
         Tab::WorkspaceExport,
@@ -251,7 +253,14 @@ fn builders_open_in_the_middle_and_the_remote_console_at_the_bottom() {
     assert!(middle.contains(&embed) && middle.contains(&Tab::BotSettings), "{middle:?}");
     let bottom = all.iter().find(|l| l.contains(&Tab::Console)).unwrap();
     assert!(bottom.contains(&Tab::Problems), "{bottom:?}");
-    assert_eq!(super::chrome::window_key(&Tab::Export), "Export");
+    for dialog in [Tab::Hosting, Tab::Export, Tab::GitSettings, Tab::NewProject, Tab::Host, Tab::Live] {
+        place_panel(&mut dock, dialog.clone());
+    }
+    assert!(dock.windows.is_empty(), "dialogs open as in-app tabs, not floating windows");
+    let middle = leaves(&dock).into_iter().find(|l| l.contains(&Tab::Canvas("main".into()))).unwrap();
+    for dialog in [Tab::Hosting, Tab::Export, Tab::GitSettings, Tab::NewProject, Tab::Host, Tab::Live] {
+        assert!(middle.contains(&dialog), "missing {dialog:?} in {middle:?}");
+    }
 }
 
 /// Ctrl+W closes a tab of the middle, never a panel: the one the user is

@@ -15,6 +15,9 @@ pub(super) struct Viewer<'a> {
     pub(super) asks: Vec<crate::pages::settings::Ask>,
     /// The Stored Data tab's state.
     pub(super) stored: &'a mut crate::pages::stored::StoredView,
+    /// File › New Project… state while open as a center tab.
+    pub(super) new_project: &'a mut Option<crate::pages::new_project::NewProject>,
+    pub(super) new_project_outcome: Option<crate::pages::new_project::Outcome>,
     /// What the Plugins tab's buttons asked for (handled by the app).
     pub(super) side_ask: Option<crate::plugins::manager::SideAsk>,
     /// A tab dropped on the activity bar or the side bar (and where), or
@@ -26,11 +29,6 @@ pub(super) struct Viewer<'a> {
     pub(super) canvases: usize,
     /// What the placeholder for a workspace asked for.
     pub(super) no_workspace: Option<NoWorkspace>,
-    /// Drawing a window of its own: Git shows its whole window there, and
-    /// the short view as a tab or in the side bar.
-    pub(super) in_window: bool,
-    /// The bottom panels' buttons: make them fill the window (or give the
-    /// room back), or hide them.
     /// Where every tab is, and the tabs closed this frame (see `closed`).
     pub(super) places: super::closed::Places,
     pub(super) closed: Vec<super::closed::Closed>,
@@ -72,9 +70,10 @@ impl Tab {
             Tab::BotSettings => "bolt",
             Tab::Export | Tab::WorkspaceExport => "package",
             Tab::Hosting => "server",
-            Tab::Git => "git",
+            Tab::Git | Tab::GitSettings => "git",
             Tab::Host => "server",
             Tab::Live => "user-plus",
+            Tab::NewProject => "folder-plus",
             Tab::ServerConsole => "terminal",
             Tab::WorkspaceImport => "folder-plus",
             Tab::Start => "block",
@@ -138,9 +137,10 @@ impl DockViewer<Tab> for Viewer<'_> {
             Tab::BotSettings => t!("Bot settings").into(),
             Tab::Export => t!("Export bot").into(),
             Tab::Hosting => t!("Remote").into(),
-            Tab::Git => "Git".into(),
+            Tab::Git | Tab::GitSettings => "Git".into(),
             Tab::Host => "Host".into(),
             Tab::Live => t!("Live session").into(),
+            Tab::NewProject => t!("New project").into(),
             Tab::ServerConsole => match &self.bot.hosting.console {
                 Some(c) => tf!("Console of {server}", server = c.name),
                 None => t!("Remote console").into(),
@@ -203,17 +203,18 @@ impl DockViewer<Tab> for Viewer<'_> {
             Tab::BotSettings => draft = self.bot.settings.take().map_or(Draft::None, Draft::BotSettings),
             Tab::Export => self.bot.export = None,
             Tab::Hosting => self.bot.hosting.draft = None,
-            Tab::Git if self.in_window => self.bot.git.open = false,
+            Tab::GitSettings => self.bot.git.open = false,
             Tab::Git => {}
             Tab::Host => self.bot.host.open = false,
             Tab::Live => self.bot.live.open = false,
+            Tab::NewProject => *self.new_project = None,
             Tab::Console | Tab::ServerConsole => self.bot.hosting.console = None,
             Tab::WorkspaceExport => self.ed.ws_export = None,
             Tab::WorkspaceImport => self.ed.ws_import = None,
             Tab::Side(view) => self.closed_side.push(*view),
             _ => {}
         }
-        if !self.in_window && remembered(tab, !matches!(draft, Draft::None)) {
+        if remembered(tab, !matches!(draft, Draft::None)) {
             let place = self.places.get(tab).and_then(|(anchor, index)| anchor.clone().map(|a| (a, *index)));
             self.closed.push(Closed { tab: tab.clone(), draft, place });
         }
@@ -276,10 +277,24 @@ impl DockViewer<Tab> for Viewer<'_> {
             Tab::BotSettings => self.bot.settings_tab(ui, self.ed),
             Tab::Export => self.bot.export_tab(ui, self.ed),
             Tab::Hosting => self.bot.hosting.tab(ui, self.ed),
-            Tab::Git if self.in_window => self.bot.git.tab(ui, self.ed),
+            Tab::GitSettings => self.bot.git.tab(ui, self.ed),
             Tab::Git => self.bot.git.side(ui, self.ed),
             Tab::Host => self.bot.host.tab(ui, self.ed),
             Tab::Live => self.bot.live.tab(ui, self.ed),
+            Tab::NewProject => {
+                if let Some(state) = self.new_project.as_mut() {
+                    let theme = self.ed.theme.clone();
+                    let templates = state.starters.take().unwrap_or_else(|| crate::pages::new_project::templates(self.ed.examples_dir.as_deref(), &self.ed.reg));
+                    let outcome = at_least(ui, tab.min_width(), |ui| crate::pages::new_project::content(ui, &theme, state, &self.ed.reg, &templates));
+                    state.starters = Some(templates);
+                    if let Some(dir) = state.browsed.take() {
+                        self.ed.prefs.new_project_location = Some(dir);
+                    }
+                    if outcome.is_some() {
+                        self.new_project_outcome = outcome;
+                    }
+                }
+            }
             // Legacy separate tab from earlier layouts: removed on sync.
             Tab::ServerConsole => {}
             Tab::WorkspaceExport => crate::editor::exchange::export_tab(ui, self.ed),
@@ -306,6 +321,7 @@ impl Tab {
             Tab::Builder(Kind::Layout, _) => 640.0,
             Tab::Builder(Kind::Modal | Kind::Canvas, _) => 620.0,
             Tab::SlashCommands => 600.0,
+            Tab::NewProject => 640.0,
             _ => 0.0,
         }
     }
@@ -315,7 +331,7 @@ impl Tab {
 /// instead of squeezing it. The height is the tab's, so what's in it keeps
 /// its own scrolling (up and down, with the wheel) and its buttons at the
 /// bottom in view.
-fn at_least(ui: &mut egui::Ui, min_width: f32, add: impl FnOnce(&mut egui::Ui)) {
+fn at_least<R>(ui: &mut egui::Ui, min_width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     // A few points short (a window's frame, at its smallest) doesn't scroll.
     if ui.available_width() + 16.0 >= min_width {
         return add(ui);
@@ -323,13 +339,17 @@ fn at_least(ui: &mut egui::Ui, min_width: f32, add: impl FnOnce(&mut egui::Ui)) 
     // A solid bar, so it's plain that there's more (floating ones only show near the pointer).
     let scroll = ui.spacing().scroll;
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-    egui::ScrollArea::horizontal().id_salt("at-least").auto_shrink([false, false]).show(ui, |ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(min_width, ui.available_height()), egui::Sense::hover());
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-        inner.set_clip_rect(rect.intersect(ui.clip_rect()));
-        inner.spacing_mut().scroll = scroll;
-        add(&mut inner);
-    });
+    egui::ScrollArea::horizontal()
+        .id_salt("at-least")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(min_width, ui.available_height()), egui::Sense::hover());
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+            inner.set_clip_rect(rect.intersect(ui.clip_rect()));
+            inner.spacing_mut().scroll = scroll;
+            add(&mut inner)
+        })
+        .inner
 }
 
 /// Workspaces, Stored Data or Plugins, as a tab or in the side bar. Returns

@@ -34,8 +34,6 @@ pub struct NewProject {
     /// The last look at the folder the project goes in: for which name and
     /// location, when, and what it found.
     checked: Option<(String, String, std::time::Instant, Result<PathBuf, String>)>,
-    /// Where its window first went on the screen, and how big.
-    place: Option<(egui::Pos2, egui::Vec2)>,
 }
 
 /// What the window asked for when it closed.
@@ -161,21 +159,8 @@ pub fn default_location(open_project: Option<&Path>) -> PathBuf {
 const SIDEBAR_W: f32 = 200.0;
 const HEIGHT: f32 = 600.0;
 
-/// The New Project window: a window of its own beside the app's (or the
-/// start window), with the kinds of project on the left and the form on
-/// the right. `system_frame`: with the system's title bar.
-pub fn show(ctx: &egui::Context, theme: &Theme, state: &mut NewProject, reg: &Registry, templates: &[Template], system_frame: bool) -> Option<Outcome> {
-    let mut outcome = None;
-    let place = *state.place.get_or_insert_with(|| dialog::centered_now(ctx, WINDOW));
-    let icon = reg.icons.get("folder-plus").cloned();
-    let close = dialog::own_window(ctx, theme, dialog::Own { key: "new-project", title: t!("New project"), icon: icon.as_deref(), place, system_frame }, |ui| outcome = content(ui, theme, state, reg, templates));
-    if close && outcome.is_none() {
-        outcome = Some(Outcome::Cancel);
-    }
-    outcome
-}
-
-/// How big the New Project window starts.
+/// How big the New Project preview frame is (used by doc screenshot tests).
+#[cfg(test)]
 pub const WINDOW: egui::Vec2 = egui::vec2(880.0, 760.0);
 
 /// What is in the New Project window, under its title bar: the kinds of

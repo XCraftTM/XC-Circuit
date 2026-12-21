@@ -25,6 +25,7 @@ impl CircuitApp {
                 crate::pages::new_project::default_location(open)
             });
         self.new_project = Some(crate::pages::new_project::NewProject::new(&self.ed.reg, location));
+        self.dock.focus(&Tab::NewProject);
     }
 
     /// Start page and File › Get from Git…
@@ -76,6 +77,7 @@ impl CircuitApp {
                     | Tab::BotSettings
                     | Tab::Export
                     | Tab::Hosting
+                    | Tab::GitSettings
                     | Tab::ServerConsole
                     | Tab::WorkspaceExport
                     | Tab::WorkspaceImport

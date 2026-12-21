@@ -75,12 +75,16 @@ pub enum Tab {
     Export,
     /// Bot › Remote…: where the bot is uploaded to.
     Hosting,
-    /// Share › Git…: the project in a Git repository.
+    /// Share › Git…: compact Git panel in the side bar or dock.
     Git,
+    /// Share › Git…: full Git repository setup and settings tab.
+    GitSettings,
     /// Share › Host…: pairing with an XC Circuit Host.
     Host,
     /// Share › Live session…
     Live,
+    /// File › New Project…
+    NewProject,
     /// Legacy separate server console tab (now merged into `Tab::Console`;
     /// kept so saved layouts still deserialize cleanly and migrate on load).
     ServerConsole,
@@ -232,8 +236,6 @@ pub struct CircuitApp {
     /// The panels and tabs while no project is open (only the start page
     /// shows then); back when a project opens.
     dock_before_start: Option<Dock<Tab>>,
-    /// Where each window of its own first went on the screen, while it is open.
-    own_places: std::collections::HashMap<String, (egui::Pos2, egui::Vec2)>,
     /// The start window's page in view.
     start_page: start::Page,
     /// The panels hidden with their part of the window (the title bar's
@@ -466,7 +468,6 @@ impl CircuitApp {
             tour: None,
             dock_before_tour: None,
             dock_before_start: None,
-            own_places: Default::default(),
             start_page: Default::default(),
             hidden_panels: Vec::new(),
             notices: Default::default(),
@@ -595,6 +596,7 @@ impl eframe::App for CircuitApp {
             }
             if hit(Hotkey::ExportBot) && has_project {
                 self.bot.open_export(&self.ed);
+                self.dock.focus(&Tab::Export);
             }
             if hit(Hotkey::Upload) && has_project {
                 self.bot.hosting.upload(&mut self.ed);
@@ -604,9 +606,11 @@ impl eframe::App for CircuitApp {
             }
             if hit(Hotkey::ServerSettings) && has_project {
                 self.bot.hosting.open(&self.ed);
+                self.dock.focus(&Tab::Hosting);
             }
             if hit(Hotkey::Git) && has_project {
                 self.bot.git.open(&self.ed);
+                self.dock.focus(&Tab::GitSettings);
             }
             if hit(Hotkey::GitStore) && has_project {
                 self.bot.git.store_now(&mut self.ed);
@@ -853,7 +857,7 @@ impl eframe::App for CircuitApp {
         } else {
         egui::CentralPanel::default().frame(Frame::new().fill(theme.frame)).show(ui, |ui| {
             let running = self.bot.state != BotState::Stopped;
-            let own = self.sync_dialog_tabs();
+            self.sync_dialog_tabs();
             let places_fp = closed::fingerprint(&self.dock);
             let places = match &self.closed_places {
                 Some((fp, map)) if *fp == places_fp => map.clone(),
@@ -874,12 +878,13 @@ impl eframe::App for CircuitApp {
                 restore: &mut self.restore,
                 asks: Vec::new(),
                 stored: &mut self.stored,
+                new_project: &mut self.new_project,
+                new_project_outcome: None,
                 side_ask: None,
                 to_side: None,
                 closed_side: Vec::new(),
                 canvases: self.dock.tabs().filter(|t| matches!(t, Tab::Canvas(_))).count(),
                 no_workspace: None,
-                in_window: false,
                 places,
                 closed: Vec::new(),
                 bottom_ask: None,
@@ -913,20 +918,18 @@ impl eframe::App for CircuitApp {
             let dock_style = crate::ui::dock::style(&theme);
             let dock_strings = crate::ui::dock::strings();
             self.dock.show(ui, &dock_style, &dock_strings, &mut viewer);
-            watchdog::mark("in the windows of their own");
-            for tab in windows::show(ui.ctx(), &theme, &mut viewer, &own, &mut self.own_places) {
-                viewer.in_window = true;
-                viewer.on_close(&tab);
-                viewer.in_window = false;
-            }
             let asks = std::mem::take(&mut viewer.asks);
             let side_ask = viewer.side_ask.take().or(viewer.page_ask.take());
             let bottom_ask = viewer.bottom_ask.take();
             let closed = std::mem::take(&mut viewer.closed);
             let to_side = viewer.to_side.take();
             let closed_side = std::mem::take(&mut viewer.closed_side);
+            let new_project_outcome = viewer.new_project_outcome.take();
             if let Some(ask) = viewer.no_workspace.take() {
                 self.no_workspace_ask(ask);
+            }
+            if let Some(outcome) = new_project_outcome {
+                self.finish_new_project(outcome);
             }
             for view in closed_side {
                 self.back_to_bar(view);

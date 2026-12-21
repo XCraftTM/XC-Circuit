@@ -211,6 +211,7 @@ impl CircuitApp {
             };
             if status_item(&mut right, &t, dot, &text).on_hover_text(tip).clicked() {
                 self.bot.hosting.open(&self.ed);
+                self.dock.focus(&Tab::Hosting);
             }
         }
         let saved = if self.ed.unsaved() {
@@ -256,6 +257,7 @@ impl CircuitApp {
             self.dock.focus(&Tab::Git);
         } else {
             self.bot.git.open(&self.ed);
+            self.dock.focus(&Tab::GitSettings);
         }
     }
 
@@ -460,19 +462,19 @@ impl CircuitApp {
         }
     }
 
-    /// What is open besides the workspaces and panels, each where it
-    /// belongs: the builders and the bot's settings are tabs in the middle,
-    /// the remote's console a panel at the bottom, and what is set up once
-    /// and closed again a window of its own. Returns those windows.
-    pub(super) fn sync_dialog_tabs(&mut self) -> Vec<Tab> {
+    /// What is open besides the workspaces and panels, each placed as an
+    /// in-app tab where it belongs (users can still drag any tab out into
+    /// its own window if they prefer).
+    pub(super) fn sync_dialog_tabs(&mut self) {
         let wanted = [
             (Tab::SlashCommands, self.ed.slash_edit.is_some()),
             (Tab::BotSettings, self.bot.settings.is_some()),
             (Tab::Export, self.bot.export.is_some()),
             (Tab::Hosting, self.bot.hosting.draft.is_some()),
-            (Tab::Git, self.bot.git.open),
+            (Tab::GitSettings, self.bot.git.open),
             (Tab::Host, self.bot.host.open),
             (Tab::Live, self.bot.live.open),
+            (Tab::NewProject, self.new_project.is_some()),
             (Tab::WorkspaceExport, self.ed.ws_export.is_some()),
             (Tab::WorkspaceImport, self.ed.ws_import.is_some()),
         ];
@@ -491,20 +493,11 @@ impl CircuitApp {
                 place_panel(&mut self.dock, tab);
             }
         }
-        let mut own = Vec::new();
         for (tab, open) in wanted {
-            // Git's window is apart from its short view (a tab or in the side bar).
-            if tab == Tab::Git {
-                if open {
-                    own.push(tab);
-                }
-                continue;
-            }
             // One that is an icon in the activity bar shows in the side bar.
             let in_bar = tab.side_key().is_some_and(|k| self.ed.prefs.activity.contains(&k));
             match (open, self.dock.contains(&tab)) {
                 (true, false) if in_bar || self.hidden_panels.contains(&tab) => {}
-                (true, false) if tab.own_window().is_some() => own.push(tab),
                 (true, false) => place_panel(&mut self.dock, tab),
                 (false, true) => {
                     self.dock.remove(&tab);
@@ -512,7 +505,6 @@ impl CircuitApp {
                 _ => {}
             }
         }
-        own
     }
 
     pub(super) fn apply_actions(&mut self) {
@@ -540,11 +532,6 @@ impl CircuitApp {
         }
         self.drop_placeholder();
     }
-}
-
-/// The name a window of its own is known by: its tab's kind.
-pub(super) fn window_key(tab: &Tab) -> String {
-    format!("{tab:?}")
 }
 
 /// The parts of the window that the title bar's buttons hide and show.

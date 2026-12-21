@@ -149,18 +149,45 @@ impl CircuitApp {
             Cmd::ResetLayout => self.reset_layout(),
             Cmd::Run => self.bot.run_pressed(&mut self.ed, ctx),
             Cmd::Stop => self.bot.stop_pressed(&mut self.ed),
-            Cmd::SlashCommands => crate::builders::slash::open(&mut self.ed),
-            Cmd::Settings => self.bot.open_settings(&mut self.ed),
-            Cmd::Export => self.bot.open_export(&self.ed),
-            Cmd::Hosting => self.bot.hosting.open(&self.ed),
-            Cmd::Git => self.bot.git.open(&self.ed),
+            Cmd::SlashCommands => {
+                crate::builders::slash::open(&mut self.ed);
+                self.dock.focus(&Tab::SlashCommands);
+            }
+            Cmd::Settings => {
+                self.bot.open_settings(&mut self.ed);
+                self.dock.focus(&Tab::BotSettings);
+            }
+            Cmd::Export => {
+                self.bot.open_export(&self.ed);
+                self.dock.focus(&Tab::Export);
+            }
+            Cmd::Hosting => {
+                self.bot.hosting.open(&self.ed);
+                self.dock.focus(&Tab::Hosting);
+            }
+            Cmd::Git => {
+                self.bot.git.open(&self.ed);
+                self.dock.focus(&Tab::GitSettings);
+            }
             Cmd::GetFromGit => self.get_from_git(),
-            Cmd::Host => self.bot.host.open(),
-            Cmd::Live => self.bot.live.open(),
+            Cmd::Host => {
+                self.bot.host.open();
+                self.show_shared(Tab::Host);
+            }
+            Cmd::Live => {
+                self.bot.live.open();
+                self.show_shared(Tab::Live);
+            }
             Cmd::Upload => self.bot.hosting.upload(&mut self.ed),
             Cmd::ServerConsole => self.show_remote_console(),
-            Cmd::ImportWorkspaces => crate::editor::exchange::pick_import(&mut self.ed),
-            Cmd::ExportWorkspaces => crate::editor::exchange::open_export(&mut self.ed, crate::editor::exchange::Preselect::All),
+            Cmd::ImportWorkspaces => {
+                crate::editor::exchange::pick_import(&mut self.ed);
+                self.dock.focus(&Tab::WorkspaceImport);
+            }
+            Cmd::ExportWorkspaces => {
+                crate::editor::exchange::open_export(&mut self.ed, crate::editor::exchange::Preselect::All);
+                self.dock.focus(&Tab::WorkspaceExport);
+            }
             Cmd::About => self.show_about = true,
             Cmd::OpenSettings => self.open_settings(),
             Cmd::Tour => self.start_tour(),

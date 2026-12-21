@@ -42,6 +42,7 @@ pub fn show(ctx: &egui::Context, theme: &Theme, spec: Spec, mut content: impl Fn
 
 /// Where a window of `size` goes to sit over the middle of the app's window
 /// (`over`, on the screen), kept on the `monitor` when that is known.
+#[cfg(test)]
 pub fn centered(over: Option<egui::Rect>, monitor: Option<egui::Vec2>, size: egui::Vec2) -> (egui::Pos2, egui::Vec2) {
     let size = match monitor {
         Some(m) => size.min(m - vec2(80.0, 120.0)).max(vec2(420.0, 320.0)),
@@ -54,27 +55,10 @@ pub fn centered(over: Option<egui::Rect>, monitor: Option<egui::Vec2>, size: egu
     (pos, size)
 }
 
-/// [`centered`] over the window `ctx` is drawing now.
-pub fn centered_now(ctx: &egui::Context, size: egui::Vec2) -> (egui::Pos2, egui::Vec2) {
-    let (over, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
-    centered(over, monitor, size)
-}
-
-/// What a window of its own is: the name it is known by, its title and
-/// icon, where it first goes on the screen and how big (the system keeps
-/// it after), and whether it has the system's frame instead of the app's
-/// title bar.
-pub struct Own<'a> {
-    pub key: &'a str,
-    pub title: &'a str,
-    pub icon: Option<&'a Path>,
-    pub place: (egui::Pos2, egui::Vec2),
-    pub system_frame: bool,
-}
-
 /// What fills a window of its own: the app's title bar with `title` and the
 /// window's buttons (not with the system's frame, `framed`), and under it
 /// what `add` draws.
+#[cfg(test)]
 pub fn own_window_contents(ui: &mut Ui, theme: &Theme, title: &str, icon: Option<&Path>, framed: bool, add: impl FnOnce(&mut Ui)) {
     let all = ui.max_rect();
     ui.painter().rect_filled(all, 0.0, theme.panel);
@@ -99,31 +83,6 @@ pub fn own_window_contents(ui: &mut Ui, theme: &Theme, title: &str, icon: Option
     let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("own-window-body").max_rect(body).layout(Layout::top_down(Align::Min)));
     inner.set_clip_rect(body);
     add(&mut inner);
-}
-
-/// A window of its own, beside the app's: for what is set up once and
-/// closed again. `add` draws what is under its title bar. Returns true
-/// when it was asked to close.
-pub fn own_window(ctx: &egui::Context, theme: &Theme, own: Own, add: impl FnOnce(&mut Ui)) -> bool {
-    let Own { key, title, icon, place, system_frame } = own;
-    // Inside the app's window (where the system has no windows to give), it gets egui's frame.
-    let framed = system_frame || ctx.embed_viewports();
-    let builder = egui::ViewportBuilder::default()
-        .with_title(format!("{title} · XC Circuit"))
-        .with_position(place.0)
-        .with_inner_size(place.1)
-        .with_min_inner_size(vec2(420.0, 320.0))
-        .with_decorations(framed);
-    let mut add = Some(add);
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("own-window", key)), builder, |ui, _| {
-        if let Some(add) = add.take() {
-            own_window_contents(ui, theme, title, icon, framed, add);
-        }
-        if !framed {
-            crate::app::titlebar::frame_edges(ui.ctx(), theme);
-        }
-        ui.ctx().input(|i| i.viewport().close_requested())
-    })
 }
 
 /// Shows a dialog inside a dock tab: it can be docked on any side, stacked with

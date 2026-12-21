@@ -221,10 +221,12 @@ impl CircuitApp {
                 }
                 if kit::menu_item(ui, t!("Export…"), self.shortcut_shown(Hotkey::ExportBot), has_project).clicked() {
                     self.bot.open_export(&self.ed);
+                    self.dock.focus(&Tab::Export);
                 }
                 ui.separator();
                 if kit::menu_item(ui, t!("Remote…"), self.shortcut_shown(Hotkey::ServerSettings), has_project).clicked() {
                     self.bot.hosting.open(&self.ed);
+                    self.dock.focus(&Tab::Hosting);
                 }
                 let configured = has_project && crate::bot::hosting::HostingUi::configured(&self.ed);
                 if kit::menu_item(ui, t!("Upload to the remote"), self.shortcut_shown(Hotkey::Upload), configured && self.bot.hosting.busy().is_none()).clicked() {
@@ -238,6 +240,7 @@ impl CircuitApp {
             tops.push(ui.menu_button(t!("Share"), |ui| {
                 if kit::menu_item(ui, "Git…", self.shortcut_shown(Hotkey::Git), has_project).on_hover_text(t!("Keep the project in a Git repository: on GitHub, GitLab, or your host")).clicked() {
                     self.bot.git.open(&self.ed);
+                    self.dock.focus(&Tab::GitSettings);
                 }
                 let stored = has_project && self.bot.git.status().is_some();
                 if kit::menu_item(ui, t!("Store now"), self.shortcut_shown(Hotkey::GitStore), stored).clicked() {

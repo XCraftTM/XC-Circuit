@@ -177,6 +177,22 @@ impl CircuitApp {
             self.pick_start_page(Page::Settings);
         }
 
+        if self.new_project.is_some() {
+            let mut whole = ui.new_child(egui::UiBuilder::new().id_salt("start-new-project").max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
+            whole.set_clip_rect(page);
+            let mut outcome = None;
+            if let Some(state) = self.new_project.as_mut() {
+                let templates = state.starters.take().unwrap_or_else(|| crate::pages::new_project::templates(self.ed.examples_dir.as_deref(), &self.ed.reg));
+                outcome = crate::pages::new_project::content(&mut whole, &theme, state, &self.ed.reg, &templates);
+                state.starters = Some(templates);
+                if let Some(dir) = state.browsed.take() {
+                    self.ed.prefs.new_project_location = Some(dir);
+                }
+            }
+            if let Some(outcome) = outcome {
+                self.finish_new_project(outcome);
+            }
+        } else {
         let body = page.shrink2(egui::vec2(20.0, 16.0));
         let mut pane = ui.new_child(egui::UiBuilder::new().id_salt(("start-page", self.start_page)).max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
         pane.set_clip_rect(page);
@@ -212,6 +228,7 @@ impl CircuitApp {
             }
             Page::Learn => self.start_learn(&mut pane, &theme),
         }
+        }
         if !self.ed.prefs.system_titlebar {
             crate::app::titlebar::frame_edges(ui.ctx(), &theme);
         }
@@ -220,6 +237,7 @@ impl CircuitApp {
     /// Shows one of the start window's pages; Live session and Host get
     /// ready as they do when opened from the menu.
     pub(super) fn pick_start_page(&mut self, page: Page) {
+        self.new_project = None;
         self.start_page = page;
         match page {
             Page::Live => self.bot.live.ready_to_join(),

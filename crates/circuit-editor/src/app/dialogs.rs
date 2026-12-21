@@ -484,8 +484,7 @@ impl CircuitApp {
         let focused = self.dock.focused().cloned();
         // The settings and data tabs undo changes to them; others a workspace.
         self.ed.undo_project = matches!(focused, Some(Tab::SlashCommands | Tab::BotSettings));
-        let modal_open = self.new_project.is_some()
-            || self.setup.is_some()
+        let modal_open = self.setup.is_some()
             || self.palette.is_some()
             || self.updater.show
             || self.updates_open
@@ -548,22 +547,13 @@ impl CircuitApp {
         }
     }
 
-    pub(super) fn new_project_chooser(&mut self, ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
+    pub(super) fn finish_new_project(&mut self, outcome: crate::pages::new_project::Outcome) {
         use crate::pages::new_project::Outcome;
-        let Some(mut state) = self.new_project.take() else { return };
-        // Read once, when the window opens.
-        let templates = state.starters.take().unwrap_or_else(|| crate::pages::new_project::templates(self.ed.examples_dir.as_deref(), &self.ed.reg));
-        let outcome = crate::pages::new_project::show(ctx, theme, &mut state, &self.ed.reg, &templates, self.ed.prefs.system_titlebar);
-        state.starters = Some(templates);
-        // A folder chosen with Browse… is where the next project goes too.
-        if let Some(dir) = state.browsed.take() {
-            self.ed.prefs.new_project_location = Some(dir);
-        }
+        let Some(state) = self.new_project.take() else { return };
         match outcome {
-            None => self.new_project = Some(state),
-            Some(Outcome::Cancel) => {}
-            Some(Outcome::MorePlugins) => self.open_plugins(),
-            Some(Outcome::Create { dir, name, mode, template }) => {
+            Outcome::Cancel => {}
+            Outcome::MorePlugins => self.open_plugins(),
+            Outcome::Create { dir, name, mode, template } => {
                 self.ed.prefs.new_project_location = Some(state.location.trim().to_string());
                 let made = match template {
                     Some(from) => create_from_template(&from, &dir, &name),
@@ -597,7 +587,6 @@ impl CircuitApp {
             self.recovery_dialog(ctx, &theme);
             self.own_plugins_dialog(ctx, &theme);
         }
-        self.new_project_chooser(ctx, &theme);
         if let Some(root) = self.bot.git.get_dialog(ctx, &mut self.ed) {
             self.switch_project(&root);
         }
