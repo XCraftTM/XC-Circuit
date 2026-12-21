@@ -78,6 +78,18 @@ impl From<&PinEnd> for PendingWire {
     }
 }
 
+struct PickerCache {
+    query: String,
+    kind: Option<BlockKind>,
+    mode_id: Option<String>,
+    block_count: usize,
+    reloads: u64,
+    favorites: Vec<String>,
+    recent: Vec<String>,
+    lang: String,
+    entries: Vec<(String, Option<String>, Option<&'static str>)>,
+}
+
 pub struct Picker {
     pub ws: String,
     pub screen_pos: Pos2,
@@ -86,11 +98,12 @@ pub struct Picker {
     pub pending: Option<PendingWire>,
     pub highlighted: usize,
     opened_frames: u32,
+    cache: Option<PickerCache>,
 }
 
 impl Picker {
     pub fn new(ws: &str, screen_pos: Pos2, scene_pos: Pos2, pending: Option<PendingWire>) -> Picker {
-        Picker { ws: ws.into(), screen_pos, scene_pos, query: String::new(), pending, highlighted: 0, opened_frames: 0 }
+        Picker { ws: ws.into(), screen_pos, scene_pos, query: String::new(), pending, highlighted: 0, opened_frames: 0, cache: None }
     }
 }
 
@@ -225,53 +238,92 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
         3 => Some(BlockKind::Value),
         _ => None,
     });
-    let mut list: Vec<(&BlockDef, Option<String>, Match)> = ed
-        .reg
-        .blocks
-        .values()
-        .filter(|d| {
-            mode.as_ref().is_none_or(|m: &BuildMode| ed.reg.offers(m, d))
-                || project_root.as_ref().is_some_and(|r| d.source.starts_with(r))
-        })
-        .filter(|d| d.deprecated.is_none())
-        .filter(|d| kind_filter.is_none_or(|k| d.kind == k))
-        .filter_map(|d| search(d, &picker.query).map(|found| (d, found)))
-        .filter_map(|(d, found)| match &picker.pending {
-            Some(p) => matching_pin(d, p, &ed.reg).map(|pin| (d, Some(pin), found)),
-            None => Some((d, None, found)),
-        })
+    let mode_id = mode.as_ref().map(|m| m.id.clone());
+    let lang = ed.prefs.language.clone();
+    let cache_hit = picker.cache.as_ref().is_some_and(|c| {
+        c.query == picker.query
+            && c.kind == kind_filter
+            && c.mode_id == mode_id
+            && c.block_count == ed.reg.blocks.len()
+            && c.reloads == ed.reloads
+            && c.favorites == ed.prefs.favorite_blocks
+            && c.recent == ed.prefs.recent_blocks
+            && c.lang == lang
+    });
+    if !cache_hit {
+        let mut built: Vec<(&BlockDef, Option<String>, Match)> = ed
+            .reg
+            .blocks
+            .values()
+            .filter(|d| {
+                mode.as_ref().is_none_or(|m: &BuildMode| ed.reg.offers(m, d))
+                    || project_root.as_ref().is_some_and(|r| d.source.starts_with(r))
+            })
+            .filter(|d| d.deprecated.is_none())
+            .filter(|d| kind_filter.is_none_or(|k| d.kind == k))
+            .filter_map(|d| search(d, &picker.query).map(|found| (d, found)))
+            .filter_map(|(d, found)| match &picker.pending {
+                Some(p) => matching_pin(d, p, &ed.reg).map(|pin| (d, Some(pin), found)),
+                None => Some((d, None, found)),
+            })
+            .collect();
+        if searching {
+            // Best matches first (see Match::score), events first among equally good ones.
+            built.sort_by(|a, b| a.2.score().cmp(&b.2.score()).then_with(|| kind_order(a.0.kind).cmp(&kind_order(b.0.kind))).then_with(|| a.0.name.cmp(&b.0.name)));
+        } else {
+            // Categories A to Z; in each, events first, then by name.
+            built.sort_by_cached_key(|e| (category_key(mode.as_ref(), e.0), kind_order(e.0.kind), e.0.name.clone()));
+        }
+        let mut entries: Vec<(String, Option<String>, Option<&'static str>)> = Vec::with_capacity(built.len() + RECENT_SHOWN);
+        // Favourites, then recently placed blocks, above the categories (not while searching).
+        if !searching {
+            let pick = |ids: &[String], limit: usize, sec: &'static str, out: &mut Vec<(String, Option<String>, Option<&'static str>)>| {
+                for id in ids.iter().filter_map(|id| built.iter().find(|e| e.0.id == *id)).take(limit) {
+                    out.push((id.0.id.clone(), id.1.clone(), Some(sec)));
+                }
+            };
+            pick(&ed.prefs.favorite_blocks, usize::MAX, FAVORITES, &mut entries);
+            pick(&ed.prefs.recent_blocks, RECENT_SHOWN, RECENT, &mut entries);
+        }
+        for (d, pin, _) in built {
+            entries.push((d.id.clone(), pin, None));
+        }
+        picker.cache = Some(PickerCache {
+            query: picker.query.clone(),
+            kind: kind_filter,
+            mode_id,
+            block_count: ed.reg.blocks.len(),
+            reloads: ed.reloads,
+            favorites: ed.prefs.favorite_blocks.clone(),
+            recent: ed.prefs.recent_blocks.clone(),
+            lang,
+            entries,
+        });
+    }
+    let cached_entries = &picker.cache.as_ref().unwrap().entries;
+    let list: Vec<(&BlockDef, Option<String>, Option<&'static str>)> = cached_entries
+        .iter()
+        .filter_map(|(id, pin, sec)| ed.reg.blocks.get(id).map(|d| (d, pin.clone(), *sec)))
         .collect();
-    if searching {
-        // Best matches first (see Match::score), events first among equally good ones.
-        list.sort_by(|a, b| a.2.score().cmp(&b.2.score()).then_with(|| kind_order(a.0.kind).cmp(&kind_order(b.0.kind))).then_with(|| a.0.name.cmp(&b.0.name)));
-    } else {
-        // Categories A to Z; in each, events first, then by name.
-        list.sort_by_cached_key(|e| (category_key(mode.as_ref(), e.0), kind_order(e.0.kind), e.0.name.clone()));
-    }
-    // Favourites, then recently placed blocks, above the categories (not while searching).
-    let mut sections: Vec<Option<&str>> = vec![None; list.len()];
-    if !searching {
-        let pick = |ids: &[String], limit: usize| ids.iter().filter_map(|id| list.iter().find(|e| e.0.id == *id).cloned()).take(limit).collect::<Vec<_>>();
-        let favorites = pick(&ed.prefs.favorite_blocks, usize::MAX);
-        let recent = pick(&ed.prefs.recent_blocks, RECENT_SHOWN);
-        let mut top: Vec<_> = favorites.iter().cloned().map(|e| (e, Some(FAVORITES))).collect();
-        top.extend(recent.into_iter().map(|e| (e, Some(RECENT))));
-        let mut head_sections: Vec<Option<&str>> = top.iter().map(|(_, s)| *s).collect();
-        head_sections.append(&mut sections);
-        sections = head_sections;
-        let mut head: Vec<_> = top.into_iter().map(|(e, _)| e).collect();
-        head.append(&mut list);
-        list = head;
-    }
     let favorite_ids = ed.prefs.favorite_blocks.clone();
     // Closed categories hide their blocks, except while searching.
     let collapsed: Vec<String> = ctx.data_mut(|d| d.get_persisted::<Vec<String>>(egui::Id::unique(COLLAPSED_KEY)).unwrap_or_default());
-    let category_of = |d: &BlockDef| d.category.clone().unwrap_or_default();
-    let cat_at = |i: usize| sections[i].map(str::to_string).unwrap_or_else(|| category_of(list[i].0));
-    let shown: Vec<usize> = (0..list.len()).filter(|&i| searching || !collapsed.contains(&cat_at(i))).collect();
+    let cat_at = |i: usize| -> &str { list[i].2.unwrap_or_else(|| list[i].0.category.as_deref().unwrap_or("")) };
+    let mut cat_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut is_shown: Vec<bool> = Vec::with_capacity(list.len());
+    let mut shown: Vec<usize> = Vec::with_capacity(list.len());
+    for i in 0..list.len() {
+        let cat = cat_at(i);
+        *cat_counts.entry(cat).or_default() += 1;
+        let vis = searching || !collapsed.iter().any(|c| c == cat);
+        is_shown.push(vis);
+        if vis {
+            shown.push(i);
+        }
+    }
     // A star clicked: the block to add to or take from the favourites.
     let mut star: Option<String> = None;
-    if !shown.contains(&picker.highlighted) {
+    if !is_shown.get(picker.highlighted).copied().unwrap_or(false) {
         picker.highlighted = shown.iter().copied().find(|&i| i >= picker.highlighted).or(shown.last().copied()).unwrap_or(0);
     }
 
@@ -376,18 +428,18 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
                                 RECENT => t!("Recent").to_string(),
                                 _ => mode.as_ref().and_then(|m| m.category(cat)).map(|c| crate::i18n::tr(&c.name).into_owned()).unwrap_or(cat.to_string()),
                             };
-                            let mut last_cat: Option<String> = None;
+                            let mut last_cat: Option<&str> = None;
                             for (i, (def, pin, _)) in list.iter().enumerate() {
                                 let cat = cat_at(i);
-                                if !searching && last_cat.as_deref() != Some(cat.as_str()) {
-                                    let closed = collapsed.contains(&cat);
-                                    let count = (0..list.len()).filter(|&j| cat_at(j) == cat).count();
-                                    if category_header(ui, &theme, &category_name(&cat), count, closed).clicked() {
-                                        fold = Some(Fold::One(cat.clone()));
+                                if !searching && last_cat != Some(cat) {
+                                    let closed = collapsed.iter().any(|c| c == cat);
+                                    let count = cat_counts.get(cat).copied().unwrap_or(0);
+                                    if category_header(ui, &theme, &category_name(cat), count, closed).clicked() {
+                                        fold = Some(Fold::One(cat.to_string()));
                                     }
-                                    last_cat = Some(cat.clone());
+                                    last_cat = Some(cat);
                                 }
-                                if !shown.contains(&i) {
+                                if !is_shown[i] {
                                     continue;
                                 }
                                 let selected = i == picker.highlighted;
@@ -429,7 +481,7 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
                                     chip
                                 };
                                 if searching {
-                                    let note = category_name(&cat);
+                                    let note = category_name(cat);
                                     let font = egui::FontId::proportional(11.5);
                                     let room = chip.left() - 8.0 - (name_rect.right() + 8.0);
                                     let galley = ui.painter().layout(note, font, theme.text_muted, f32::INFINITY);
@@ -518,7 +570,7 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
         }
     }
     if let Some(fold) = fold {
-        let cats: Vec<String> = (0..list.len()).map(cat_at).collect();
+        let cats: Vec<String> = (0..list.len()).map(|i| cat_at(i).to_string()).collect();
         ctx.data_mut(|d| {
             let closed = d.get_persisted_mut_or_default::<Vec<String>>(egui::Id::unique(COLLAPSED_KEY));
             match fold {

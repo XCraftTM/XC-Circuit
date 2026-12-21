@@ -854,11 +854,36 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
         }
 
         // Slash commands, for modes that have them: in folders and the order
-        // they're dragged into, each turned on or off.
-        let commands = crate::builders::slash::commands_of(project);
-        let roots = crate::builders::slash::roots(&commands);
+        // they're dragged into, each turned on or off. Cached until their JSON changes.
+        let slash_fp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = crate::editor::Fingerprint::default();
+            project.root.hash(&mut h);
+            if let Some(v) = project.meta.data.get("slashCommands") {
+                crate::editor::hash_value(v, &mut h);
+            }
+            if let Some(v) = project.meta.data.get("slashFolders") {
+                crate::editor::hash_value(v, &mut h);
+            }
+            h.finish()
+        };
+        type SlashCache = std::sync::Arc<(Vec<crate::builders::slash::SlashCommand>, Vec<String>, Vec<String>)>;
+        let slash_cache_id = Id::unique("sidebar-slash-cache");
+        let cached_slash: SlashCache = if let Some(hit) = ui.ctx().data(|d| {
+            d.get_temp::<(u64, SlashCache)>(slash_cache_id).and_then(|(fp, c)| (fp == slash_fp).then_some(c))
+        }) {
+            hit
+        } else {
+            let cmds = crate::builders::slash::commands_of(project);
+            let r = crate::builders::slash::roots(&cmds);
+            let f = crate::builders::slash::folders_of(project, &cmds);
+            let arc = std::sync::Arc::new((cmds, r, f));
+            ui.ctx().data_mut(|d| d.insert_temp(slash_cache_id, (slash_fp, arc.clone())));
+            arc
+        };
+        let (commands, roots, slash_folders_cached) = (&cached_slash.0, &cached_slash.1, &cached_slash.2);
         if !roots.is_empty() || ed.has_slash_commands() {
-            let slash_folders = crate::builders::slash::folders_of(project, &commands);
+            let slash_folders = slash_folders_cached.clone();
             ui.add_space(10.0);
             let line = ui.available_rect_before_wrap();
             ui.painter().hline(line.x_range(), line.top(), Stroke::new(1.0, theme.line));

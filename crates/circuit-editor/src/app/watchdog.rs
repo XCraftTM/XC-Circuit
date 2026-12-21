@@ -21,9 +21,11 @@
 //! on Windows, a dump of the app (every thread's stack: exactly where it's
 //! stuck) is kept in `freezes/` next to the log, the last three.
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,7 +54,8 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ASKING: AtomicBool = AtomicBool::new(false);
 /// Said after the phase when the app was stuck inside egui.
 const INSIDE_EGUI: &str = "(inside egui, which was busy: laying out a long text, say, or the window's accessibility tree)";
-static PHASE: Mutex<String> = Mutex::new(String::new());
+static PHASE: Mutex<Cow<'static, str>> = Mutex::new(Cow::Borrowed(""));
+static ASKER: OnceLock<SyncSender<()>> = OnceLock::new();
 static FOUND: Mutex<Vec<Freeze>> = Mutex::new(Vec::new());
 /// What this start runs on, said in the log before its first freeze.
 static ABOUT: Mutex<String> = Mutex::new(String::new());
@@ -64,7 +67,7 @@ fn now_ms() -> u64 {
 }
 
 /// The frame is at `what` now (also: the app is alive).
-pub fn mark(what: impl Into<String>) {
+pub fn mark(what: impl Into<Cow<'static, str>>) {
     let what = what.into();
     if let Ok(mut p) = PHASE.lock()
         && *p != what
@@ -87,7 +90,7 @@ pub fn about(graphics: &str, software: bool) {
 /// frame was at. Without waiting: the crash may come while one is held.
 pub fn for_crash_log() -> (String, String) {
     let about = ABOUT.try_lock().map(|a| a.clone()).unwrap_or_default();
-    let phase = PHASE.try_lock().map(|p| p.clone()).unwrap_or_default();
+    let phase = PHASE.try_lock().map(|p| p.to_string()).unwrap_or_default();
     (about, phase)
 }
 
@@ -141,18 +144,25 @@ fn window_answers() -> Option<bool> {
     None
 }
 
-/// Asks the app for a frame without waiting for it: from a helper thread,
-/// one at a time, so the watching goes on if egui is stuck.
+/// Asks the app for a frame without waiting for it: signals a single
+/// persistent helper thread, so idle seconds never spawn new OS threads
+/// while a freeze inside egui still leaves `ASKING` true.
 fn ask_for_frame(ctx: &egui::Context) {
+    let tx = ASKER.get_or_init(|| {
+        let (tx, rx) = sync_channel::<()>(1);
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("freeze-detector-ask".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                ctx.request_repaint();
+                ASKING.store(false, Ordering::Relaxed);
+            }
+        });
+        tx
+    });
     if ASKING.swap(true, Ordering::Relaxed) {
         return;
     }
-    let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new().name("freeze-detector-ask".into()).spawn(move || {
-        ctx.request_repaint();
-        ASKING.store(false, Ordering::Relaxed);
-    });
-    if spawned.is_err() {
+    if tx.try_send(()).is_err() {
         ASKING.store(false, Ordering::Relaxed);
     }
 }
@@ -272,7 +282,7 @@ pub fn start(ctx: egui::Context, log: std::path::PathBuf) {
                     Step::Nothing => {}
                     Step::Ask => ask_for_frame(&ctx),
                     Step::Stuck { since } => {
-                        phase_then = PHASE.lock().map(|p| p.clone()).unwrap_or_default();
+                        phase_then = PHASE.lock().map(|p| p.to_string()).unwrap_or_default();
                         if ASKING.load(Ordering::Relaxed) {
                             phase_then = format!("{phase_then} {INSIDE_EGUI}");
                         }

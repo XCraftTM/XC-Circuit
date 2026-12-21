@@ -98,9 +98,9 @@ impl ShapeCache {
             self.known.insert(ws_key.to_string(), Known::default());
         }
         let k = self.known.get_mut(ws_key).expect("just inserted");
-        if k.pass != pass || k.names.is_empty() {
+        if !k.checked || k.pass != pass {
             let (structure, project) = (structure_hash(reg, ws), text_hash(project));
-            let rewired = structure != k.structure;
+            let rewired = !k.checked || structure != k.structure;
             if rewired || project != k.project {
                 k.names.clear();
                 k.upstream.clear();
@@ -115,6 +115,7 @@ impl ShapeCache {
                 }
             }
             k.pass = pass;
+            k.checked = true;
         }
         k
     }
@@ -124,6 +125,8 @@ impl ShapeCache {
 /// were worked out from.
 #[derive(Default)]
 pub(super) struct Known {
+    /// Whether this entry has been hashed at least once.
+    pub(super) checked: bool,
     /// The pass in which `structure` was last checked.
     pub(super) pass: u64,
     /// A hash of the wires, the blocks, and the settings of event and

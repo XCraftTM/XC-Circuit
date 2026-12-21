@@ -26,6 +26,34 @@ pub fn database_dependencies(settings: &Map<String, Value>) -> IndexMap<String, 
     DATABASE_DRIVERS.iter().filter(|(kind, ..)| kinds.contains(kind)).map(|(_, package, version)| (package.to_string(), version.to_string())).collect()
 }
 
+/// Collects every npm dependency the project needs (build mode, used blocks,
+/// configured databases, and "given" database blocks) without reading any block
+/// files or assets from disk.
+pub fn collect_dependencies(project: &Project, reg: &Registry, mode: Option<&BuildMode>) -> IndexMap<String, String> {
+    let enabled = || project.workspaces.iter().filter(|(_, ws)| !ws.disabled);
+    let used: BTreeSet<String> = enabled().flat_map(|(_, ws)| ws.nodes.values().map(|n| n.block_id().to_string())).collect();
+    let mut dependencies: IndexMap<String, String> = mode.map(|m| m.dependencies.clone()).unwrap_or_default();
+    for id in &used {
+        let Some(def) = reg.block(id) else { continue };
+        for (name, version) in &def.dependencies {
+            dependencies.entry(name.clone()).or_insert_with(|| version.clone());
+        }
+    }
+    for (name, version) in database_dependencies(&project.meta.settings) {
+        dependencies.entry(name).or_insert(version);
+    }
+    for node in enabled().flat_map(|(_, ws)| ws.nodes.values()) {
+        if node.values.get("database").and_then(Value::as_str) != Some("given") {
+            continue;
+        }
+        let kind = node.values.get("dbKind").and_then(Value::as_str).unwrap_or("mariadb");
+        if let Some((_, package, version)) = DATABASE_DRIVERS.iter().find(|(k, ..)| *k == kind) {
+            dependencies.entry(package.to_string()).or_insert_with(|| version.to_string());
+        }
+    }
+    dependencies
+}
+
 /// A plugin file as the bundle names it: the plugin's id and the path inside
 /// the plugin (`xc.core/blocks/debug/log.js`). Never the path on this
 /// computer: the bundle is what an exported bot is made of, and that path has

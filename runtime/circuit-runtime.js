@@ -977,7 +977,7 @@ const NOT_FOUND = Symbol("not found");
 /** The most recently set output with this name from any block earlier in the run. */
 function lastOutput(run, name) {
   let found = NOT_FOUND;
-  for (const outputs of run.outputs.values()) if (outputs && name in outputs) found = outputs[name];
+  for (const outputs of run.outputs.values()) if (outputs && owns(outputs, name)) found = outputs[name];
   return found;
 }
 

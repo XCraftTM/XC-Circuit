@@ -1336,13 +1336,41 @@ fn file_name(url: &str) -> String {
     if name.is_empty() { "file".into() } else { name.into() }
 }
 
+/// Checks whether a local picture path exists, caching results briefly and
+/// skipping network UNC paths (`\\server\...`) so UI frames never stall on I/O.
+fn local_picture_exists(ctx: &egui::Context, url: &str) -> bool {
+    if url.is_empty() || url.contains("://") || url.starts_with("\\\\") || url.starts_with("//") {
+        return false;
+    }
+    const TTL: std::time::Duration = std::time::Duration::from_secs(2);
+    let key = egui::Id::unique("layout-local-file-cache");
+    let now = std::time::Instant::now();
+    if let Some(hit) = ctx.data(|d| {
+        d.get_temp::<std::collections::HashMap<String, (bool, std::time::Instant)>>(key)
+            .and_then(|m| m.get(url).filter(|(_, at)| now.duration_since(*at) < TTL).map(|(ok, _)| *ok))
+    }) {
+        return hit;
+    }
+    let ok = Path::new(url).is_file();
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<std::collections::HashMap<String, (bool, std::time::Instant)>>(key);
+        if cache.len() >= 256 {
+            cache.retain(|_, (_, at)| now.duration_since(*at) < TTL);
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+        }
+        cache.insert(url.to_string(), (ok, now));
+    });
+    ok
+}
+
 /// A picture: shown when it is a file on this computer, else a frame with its name.
 fn picture(ui: &mut Ui, url: &str, size: egui::Vec2, spoiler: bool) {
     let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter().rect_filled(r, 8.0, discord::DARK);
-    let path = Path::new(url);
-    if !url.is_empty() && !url.contains("://") && path.is_file() {
-        egui::Image::from_uri(crate::editor::file_uri(path)).corner_radius(8).paint_at(ui, r);
+    if local_picture_exists(ui.ctx(), url) {
+        egui::Image::from_uri(crate::editor::file_uri(Path::new(url))).corner_radius(8).paint_at(ui, r);
     } else {
         let label = if url.contains("${") { url.to_string() } else { file_name(url) };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(11.5), discord::MUTED);

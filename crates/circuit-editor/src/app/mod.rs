@@ -180,6 +180,8 @@ pub struct CircuitApp {
     problems_found: Option<((u64, u64, String), panels::Problems)>,
     /// The dock's size last frame, so side panels keep theirs when it changes.
     dock_size: Option<egui::Vec2>,
+    /// Cached tab placements for closed-tab reopening, keyed by dock layout fingerprint.
+    closed_places: Option<(u64, closed::Places)>,
     /// Where the activity bar's icons are (by key), for dropping between them.
     activity_slots: Vec<(String, egui::Rect)>,
     /// The start page's list of recent projects, read from their folders.
@@ -439,6 +441,7 @@ impl CircuitApp {
             problem_count: 0,
             problems_found: None,
             dock_size: None,
+            closed_places: None,
             activity_slots: Vec::new(),
             start: Default::default(),
             updater: Default::default(),
@@ -541,7 +544,11 @@ impl eframe::App for CircuitApp {
         self.ed.tour_parts = self.tour.is_some();
         // The icon set, for kit pieces drawn where only a ui is at hand (plugins' notes).
         let icons_id = egui::Id::unique(crate::ui::kit::KIT_ICONS);
-        if ctx.data(|d| d.get_temp::<std::collections::HashMap<String, std::path::PathBuf>>(icons_id).map(|m| m.len())) != Some(self.ed.reg.icons.len()) {
+        let same_icons = ctx.data(|d| {
+            d.get_temp::<std::sync::Arc<std::collections::HashMap<String, std::path::PathBuf>>>(icons_id)
+                .is_some_and(|m| std::sync::Arc::ptr_eq(&m, &self.ed.reg.icons))
+        });
+        if !same_icons {
             ctx.data_mut(|d| d.insert_temp(icons_id, self.ed.reg.icons.clone()));
         }
         // The tour's practice project is never worth a "save changes?" question.
@@ -843,6 +850,15 @@ impl eframe::App for CircuitApp {
         egui::CentralPanel::default().frame(Frame::new().fill(theme.frame)).show(ui, |ui| {
             let running = self.bot.state != BotState::Stopped;
             let own = self.sync_dialog_tabs();
+            let places_fp = closed::fingerprint(&self.dock);
+            let places = match &self.closed_places {
+                Some((fp, map)) if *fp == places_fp => map.clone(),
+                _ => {
+                    let map = closed::places(&self.dock);
+                    self.closed_places = Some((places_fp, map.clone()));
+                    map
+                }
+            };
             let mut viewer = Viewer {
                 bot: &mut self.bot,
                 ed: &mut self.ed,
@@ -860,7 +876,7 @@ impl eframe::App for CircuitApp {
                 canvases: self.dock.tabs().filter(|t| matches!(t, Tab::Canvas(_))).count(),
                 no_workspace: None,
                 in_window: false,
-                places: closed::places(&self.dock),
+                places,
                 closed: Vec::new(),
                 bottom_ask: None,
                 bottom_filled: self.bottom_before.is_some(),

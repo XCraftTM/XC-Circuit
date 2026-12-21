@@ -425,7 +425,7 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor, tour: &mut Tour, bot_running: 
     if let Some((a, b)) = guide.drag {
         paint_drag(&over, a, b, theme.accent, time);
     }
-    if !glows.is_empty() || guide.drag.is_some() {
+    if (!glows.is_empty() || guide.drag.is_some()) && !theme.lighter.glows && ctx.input(|i| i.focused) {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 

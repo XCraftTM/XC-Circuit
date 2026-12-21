@@ -308,26 +308,60 @@ pub fn console(ui: &mut Ui, ed: &mut Editor) {
         let room = if stacked { width - indent } else { width - lead - if has_button { button } else { 0.0 } };
         ((room / char_w).floor() as usize).max(8)
     };
-    let rows: Vec<(usize, usize, &str)> = ed
-        .log
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| level.is_none_or(|want| l.level == want))
-        .filter(|(_, l)| needle.is_empty() || l.text.to_lowercase().contains(&needle))
-        .flat_map(|(i, l)| {
-            let cols = columns(l.target.is_some());
-            // Stacked, row 0 is the time and level alone; the text starts at row 1.
-            let head = stacked.then_some("");
-            head.into_iter().chain(l.text.split('\n').flat_map(move |part| wrap_columns(part.trim_end_matches('\r'), cols))).enumerate().map(move |(n, part)| (i, n, part))
-        })
-        .collect();
+    let cols_plain = columns(false);
+    let cols_btn = columns(true);
+    let level_tag: u8 = match level {
+        None => 0,
+        Some(Level::Info) => 1,
+        Some(Level::Success) => 2,
+        Some(Level::Warn) => 3,
+        Some(Level::Error) => 4,
+        Some(Level::Mcp) => 5,
+    };
+    type ConsoleRows = std::sync::Arc<Vec<(usize, usize, std::ops::Range<usize>)>>;
+    type ConsoleKey = (u64, usize, u8, String, usize, usize, bool);
+    let cache_id = egui::Id::unique("console-wrap-cache");
+    let cache_key: ConsoleKey = (ed.log_count, ed.log.len(), level_tag, needle.clone(), cols_plain, cols_btn, stacked);
+    let rows: ConsoleRows = if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<(ConsoleKey, ConsoleRows)>(cache_id).and_then(|(k, r)| (k == cache_key).then_some(r))
+    }) {
+        hit
+    } else {
+        let mut built: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
+        for (i, l) in ed.log.iter().enumerate() {
+            if !level.is_none_or(|want| l.level == want) {
+                continue;
+            }
+            if !needle.is_empty() && !l.text.to_lowercase().contains(&needle) {
+                continue;
+            }
+            let cols = if l.target.is_some() { cols_btn } else { cols_plain };
+            let base = l.text.as_ptr() as usize;
+            let mut n = 0usize;
+            if stacked {
+                built.push((i, n, 0..0));
+                n += 1;
+            }
+            for part in l.text.split('\n') {
+                for slice in wrap_columns(part.trim_end_matches('\r'), cols) {
+                    let start = slice.as_ptr() as usize - base;
+                    built.push((i, n, start..start + slice.len()));
+                    n += 1;
+                }
+            }
+        }
+        let arc = std::sync::Arc::new(built);
+        ui.ctx().data_mut(|d| d.insert_temp(cache_id, (cache_key, arc.clone())));
+        arc
+    };
     // As tall as the text, and the room between lines set in Settings › Editor › Console.
     let row_h = ui.fonts_mut(|f| f.row_height(&font)) + ed.prefs.console_line_spacing.max(0.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row_h, rows.len(), |ui, range| {
         Frame::new().inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
-            for &(i, n, part) in &rows[range] {
+            for &(i, n, ref span) in &rows[range] {
                 let line = &ed.log[i];
+                let part = line.text.get(span.clone()).unwrap_or("");
                 let (tag, color) = level_look(line.level, &theme);
                 ui.horizontal(|ui| {
                     ui.set_height(row_h);

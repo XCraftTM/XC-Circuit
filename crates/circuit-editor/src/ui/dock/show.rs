@@ -340,9 +340,15 @@ impl<T: Clone + PartialEq + Hash + std::fmt::Debug> Dock<T> {
             self.drag = None;
             return;
         }
-        let Some(pos) = ctx.pointer_latest_pos() else { return };
+        let pointer_up = ctx.input(|i| !i.pointer.any_down());
+        let Some(pos) = ctx.pointer_latest_pos() else {
+            if pointer_up {
+                self.drag = None;
+            }
+            return;
+        };
         let drop = self.target_at(pos, Some(&tab), ctx.layer_id_at(pos));
-        if ctx.input(|i| !i.pointer.any_down()) {
+        if pointer_up {
             self.drag = None;
             match drop {
                 Some(drop) => self.move_tab(&tab, &drop.target),

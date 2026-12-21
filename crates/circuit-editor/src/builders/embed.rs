@@ -255,8 +255,17 @@ pub const MAX_WIDTH: f32 = 516.0;
 pub fn layout(painter: &Painter, e: &EmbedData, width: f32, max_desc_lines: Option<usize>, scale: f32) -> EmbedLayout {
     let max = width.min(MAX_WIDTH * scale);
     // Laid out without wrapping first, to see how wide it wants to be.
-    let natural = layout_at(painter, e, 10_000.0, max_desc_lines, scale).natural;
-    layout_at(painter, e, natural.clamp((120.0 * scale).min(max), max), max_desc_lines, scale).layout
+    let first = layout_at(painter, e, 10_000.0, max_desc_lines, scale);
+    let wanted = first.natural.clamp((120.0 * scale).min(max), max);
+    // When nothing wrapped and no thumbnail/image/inline-field columns depend on
+    // the card width, reuse the first pass directly instead of laying out twice.
+    let width_dependent = !e.thumbnail.trim().is_empty() || !e.image.trim().is_empty() || e.fields.iter().any(|f| f.inline);
+    if !width_dependent && first.natural <= max + 0.5 {
+        let mut out = first.layout;
+        out.width = wanted;
+        return out;
+    }
+    layout_at(painter, e, wanted, max_desc_lines, scale).layout
 }
 
 fn layout_at(painter: &Painter, e: &EmbedData, width: f32, max_desc_lines: Option<usize>, scale: f32) -> Laid {

@@ -297,7 +297,7 @@ fn select_width() -> f32 {
 }
 
 /// The icon set, as the app last published it (for a note's icon).
-fn icon_set(ui: &egui::Ui) -> std::collections::HashMap<String, PathBuf> {
+fn icon_set(ui: &egui::Ui) -> std::sync::Arc<std::collections::HashMap<String, PathBuf>> {
     ui.ctx().data(|d| d.get_temp(egui::Id::unique(crate::ui::kit::KIT_ICONS))).unwrap_or_default()
 }
 

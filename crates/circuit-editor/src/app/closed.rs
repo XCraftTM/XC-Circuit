@@ -26,16 +26,33 @@ pub(super) struct Closed {
 /// How many closed tabs are remembered.
 pub(super) const MOST: usize = 25;
 
+/// Fast zero-allocation fingerprint of the main dock's tab layout so
+/// [`places`] is only rebuilt when tabs move, open, or close.
+pub(super) fn fingerprint(dock: &Dock<Tab>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for leaf in dock.main.iter().flat_map(|m| m.leaves()) {
+        leaf.tabs.len().hash(&mut h);
+        for tab in &leaf.tabs {
+            tab.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Shared map of each tab's placement in the main dock (`(anchor, index)`).
+pub(super) type Places = std::sync::Arc<std::collections::HashMap<Tab, (Option<Tab>, usize)>>;
+
 /// Where every tab of the main area is: another tab of its area (none when
 /// it is alone there) and its place among them.
-pub(super) fn places(dock: &Dock<Tab>) -> std::collections::HashMap<Tab, (Option<Tab>, usize)> {
+pub(super) fn places(dock: &Dock<Tab>) -> Places {
     let mut out = std::collections::HashMap::new();
     for leaf in dock.main.iter().flat_map(|m| m.leaves()) {
         for (i, tab) in leaf.tabs.iter().enumerate() {
             out.insert(tab.clone(), (leaf.tabs.iter().find(|t| *t != tab).cloned(), i));
         }
     }
-    out
+    std::sync::Arc::new(out)
 }
 
 /// Whether a closed tab of this kind is remembered. Builders and the bot's

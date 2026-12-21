@@ -59,6 +59,7 @@ enum Then {
 }
 
 struct Job {
+    req_id: u64,
     rx: Receiver<Result<Value, String>>,
     then: Then,
 }
@@ -90,6 +91,8 @@ pub struct StoredView {
     tables_for: Option<String>,
     page: Option<Page>,
     job: Option<Job>,
+    /// Generation counter so late answers from a previous view or request are ignored.
+    req_id: u64,
     error: Option<String>,
     form: Option<Form>,
     /// A cell being changed in the grid: its row, column, text and value before.
@@ -178,6 +181,12 @@ fn buckets(values: &Value) -> Map<String, Value> {
 }
 
 impl StoredView {
+    /// Cancels any in-flight database request so its late response is discarded.
+    fn cancel_job(&mut self) {
+        self.req_id = self.req_id.wrapping_add(1);
+        self.job = None;
+    }
+
     fn read_json(&mut self, ed: &Editor) {
         match file(ed).map(|f| read_store(&f)) {
             Some(Ok(data)) => (self.data, self.unreadable) = (data, None),
@@ -212,11 +221,8 @@ impl StoredView {
                 secrets.push((format!("XC_SECRET_{}", key.to_uppercase()), v));
             }
         }
-        // Every package the bot needs: installing only the driver would remove the others.
-        let deps = match circuit_runner::build_bundle(project, &ed.reg, ed.mode()) {
-            Ok(b) => b.dependencies,
-            Err(_) => circuit_runner::bundle::database_dependencies(&project.meta.settings),
-        };
+        // Every package the bot needs (metadata only — no disk I/O on the UI thread).
+        let deps = circuit_runner::bundle::collect_dependencies(project, &ed.reg, ed.mode());
         let packages = crate::bot::app_data_dir().join("packages");
         let run = project.root.join(".circuit").join("run");
         let data = project.root.join(".circuit").join("data");
@@ -255,7 +261,9 @@ impl StoredView {
             let _ = tx.send(answer);
             ctx.request_repaint();
         });
-        self.job = Some(Job { rx, then });
+        self.req_id = self.req_id.wrapping_add(1);
+        let req_id = self.req_id;
+        self.job = Some(Job { req_id, rx, then });
         self.error = None;
     }
 
@@ -268,6 +276,9 @@ impl StoredView {
             Err(TryRecvError::Disconnected) => Err(t!("The database gave no answer.").to_string()),
         };
         let Some(job) = self.job.take() else { return };
+        if job.req_id != self.req_id {
+            return;
+        }
         let a = match answer {
             Ok(a) => a,
             Err(e) => {
@@ -371,12 +382,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
     if let Show::Tables(id) = &view.show
         && !dbs.iter().any(|(i, _)| i == id)
     {
+        view.cancel_job();
         view.show = Show::Values;
         view.page = None;
     }
     let store = store_db(ed);
     // The stored values moved (to a database, or back to store.json): read them there.
     if view.show == Show::Values && view.data_from.as_ref() != Some(&store) {
+        view.cancel_job();
         view.data.clear();
         view.loaded = None;
         view.data_from = Some(store.clone());
@@ -429,6 +442,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
             if let Some(p) = pick
                 && p != view.show
             {
+                view.cancel_job();
                 view.show = p;
                 view.form = None;
                 view.error = None;

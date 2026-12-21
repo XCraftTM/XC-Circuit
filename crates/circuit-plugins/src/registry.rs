@@ -47,8 +47,8 @@ pub struct Registry {
     pub bot_settings: Vec<crate::bot_settings::SettingsFile>,
     /// Translations, one per language code (files for the same language are merged).
     pub locales: Vec<crate::LocaleDef>,
-    /// Named icons: file stem → file path.
-    pub icons: HashMap<String, PathBuf>,
+    /// Named icons: file stem → file path, shared cheaply across frames.
+    pub icons: std::sync::Arc<HashMap<String, PathBuf>>,
     /// Blocks whose icon is a file next to them: block id → that file, when
     /// it exists (checked once, when loading).
     block_icons: HashMap<String, PathBuf>,
@@ -179,7 +179,7 @@ impl Registry {
 
         for path in expand(&plugin.dir, &c.icons) {
             if let Some(stem) = path.file_stem() {
-                self.icons.insert(stem.to_string_lossy().into_owned(), path);
+                std::sync::Arc::make_mut(&mut self.icons).insert(stem.to_string_lossy().into_owned(), path);
             }
         }
 

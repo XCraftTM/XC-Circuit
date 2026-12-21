@@ -106,12 +106,17 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, setup: &mut Setup) -> Option<Done> {
         setup.rescan();
     }
     if let Some(rx) = &setup.scan {
-        if let Ok(found) = rx.try_recv() {
-            choose_default(ed, &found);
-            setup.installs = Some(found);
-            setup.scan = None;
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        match rx.try_recv() {
+            Ok(found) => {
+                choose_default(ed, &found);
+                setup.installs = Some(found);
+                setup.scan = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                setup.installs = Some(Vec::new());
+                setup.scan = None;
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         }
     }
     if setup.winget.is_none() && setup.winget_scan.is_none() && setup.step == Step::Node {
@@ -136,10 +141,18 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, setup: &mut Setup) -> Option<Done> {
     }
     let mut finished_job = None;
     if let Some(job) = &mut setup.job {
-        while let Ok(msg) = job.rx.try_recv() {
-            match msg {
-                JobMsg::Log(l) => job.log.push(l),
-                JobMsg::Done(r) => finished_job = Some(r),
+        loop {
+            match job.rx.try_recv() {
+                Ok(JobMsg::Log(l)) => job.log.push(l),
+                Ok(JobMsg::Done(r)) => {
+                    finished_job = Some(r);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    finished_job = Some(Err("Install stopped unexpectedly".into()));
+                    break;
+                }
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(100));

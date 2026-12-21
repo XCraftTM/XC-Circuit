@@ -341,20 +341,33 @@ fn text_job(painter: &Painter, text: &str, font: FontId, color: Color32, wrap: f
 pub fn paint(painter: &Painter, rect: Rect, d: &CanvasData) -> Vec<Rect> {
     let scale = rect.width() / d.width.max(1.0);
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    // A see-through background shows as squares.
+    // A see-through background shows as a tiled 2×2 checkerboard texture (1 quad).
     match hex_color(&shown(&d.background, &d.samples)) {
         Some(bg) if !d.background.trim().is_empty() => {
             painter.rect_filled(rect, 0.0, bg);
         }
         _ => {
             let cell = 12.0;
-            painter.rect_filled(rect, 0.0, Color32::from_gray(58));
-            let (cols, rows) = ((rect.width() / cell).ceil() as i32, (rect.height() / cell).ceil() as i32);
-            for y in 0..rows {
-                for x in (y % 2..cols).step_by(2) {
-                    painter.rect_filled(Rect::from_min_size(rect.min + vec2(x as f32 * cell, y as f32 * cell), vec2(cell, cell)), 0.0, Color32::from_gray(74));
+            let tex_id = egui::Id::unique("canvas-checker-tex");
+            let tex: egui::TextureHandle = match painter.ctx().data(|d| d.get_temp::<egui::TextureHandle>(tex_id)) {
+                Some(h) => h,
+                None => {
+                    let a = Color32::from_gray(58);
+                    let b = Color32::from_gray(74);
+                    let img = egui::ColorImage::new([2, 2], vec![b, a, a, b]);
+                    let opts = egui::TextureOptions {
+                        magnification: egui::TextureFilter::Nearest,
+                        minification: egui::TextureFilter::Nearest,
+                        wrap_mode: egui::TextureWrapMode::Repeat,
+                        ..Default::default()
+                    };
+                    let h = painter.ctx().load_texture("canvas-checker", img, opts);
+                    painter.ctx().data_mut(|d| d.insert_temp(tex_id, h.clone()));
+                    h
                 }
-            }
+            };
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(rect.width() / (cell * 2.0), rect.height() / (cell * 2.0)));
+            painter.image(tex.id(), rect, uv, Color32::WHITE);
         }
     }
     let s = &d.samples;
@@ -417,10 +430,20 @@ pub fn paint(painter: &Painter, rect: Rect, d: &CanvasData) -> Vec<Rect> {
                     "right" => Align::Max,
                     _ => Align::Min,
                 };
-                // Shrink to fit, as the bot does: one line, smaller until it fits.
-                if l.shrink && width > 0.0 && !text.contains('\n') {
-                    while size > 8.0 && text_job(&painter, &text, font_for(&l.font, size * scale), main, 0.0, Align::Min).size().x > width * scale {
-                        size -= 1.0;
+                // Shrink to fit, as the bot does: binary search for the largest size that fits.
+                if l.shrink && width > 0.0 && !text.contains('\n') && size > 8.0 {
+                    let target_w = width * scale;
+                    if text_job(&painter, &text, font_for(&l.font, size * scale), main, 0.0, Align::Min).size().x > target_w {
+                        let (mut lo, mut hi) = (8i32, size.floor() as i32);
+                        while lo < hi {
+                            let mid = (lo + hi + 1) / 2;
+                            if text_job(&painter, &text, font_for(&l.font, mid as f32 * scale), main, 0.0, Align::Min).size().x <= target_w {
+                                lo = mid;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                        size = lo as f32;
                     }
                 }
                 let wrap = if l.shrink { 0.0 } else { width * scale };

@@ -206,27 +206,39 @@ impl Histories {
 
     pub fn undo(&mut self, key: &str, ws: &mut Workspace) -> bool {
         let Some(h) = self.workspaces.get_mut(key) else { return false };
-        self.revision += 1;
-        h.undo(ws, &mut self.next, self.limit)
+        let changed = h.undo(ws, &mut self.next, self.limit);
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     pub fn redo(&mut self, key: &str, ws: &mut Workspace) -> bool {
         let Some(h) = self.workspaces.get_mut(key) else { return false };
-        self.revision += 1;
-        h.redo(ws)
+        let changed = h.redo(ws);
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     /// Undo for the project's settings and data.
     pub fn undo_project(&mut self, meta: &mut ProjectMeta) -> bool {
         let Some(h) = self.project.as_mut() else { return false };
-        self.revision += 1;
-        h.undo(meta, &mut self.next, self.limit)
+        let changed = h.undo(meta, &mut self.next, self.limit);
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     pub fn redo_project(&mut self, meta: &mut ProjectMeta) -> bool {
         let Some(h) = self.project.as_mut() else { return false };
-        self.revision += 1;
-        h.redo(meta)
+        let changed = h.redo(meta);
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     pub fn can_undo(&self, key: &str) -> bool {
@@ -348,7 +360,13 @@ mod tests {
         assert!(h.undo("main", ws));
         assert!(ws.nodes.is_empty());
         assert!(!h.unsaved(), "undone back to the saved state");
+        let rev_empty_undo = h.revision();
+        assert!(!h.undo("main", ws), "nothing more to undo");
+        assert_eq!(h.revision(), rev_empty_undo, "no-op undo does not bump revision");
         assert!(h.redo("main", ws));
+        let rev_empty_redo = h.revision();
+        assert!(!h.redo("main", ws), "nothing more to redo");
+        assert_eq!(h.revision(), rev_empty_redo, "no-op redo does not bump revision");
         assert_eq!(ws.nodes.len(), 1);
         assert!(h.unsaved());
         h.mark_saved();

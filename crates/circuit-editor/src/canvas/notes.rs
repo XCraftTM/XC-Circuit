@@ -41,10 +41,15 @@ pub(super) fn draw_notes(cui: &Ui, painter: &egui::Painter, ws: &mut Workspace, 
     let zoom = view.zoom;
     let button = edit_button_size(if theme.touch { ZONE_BUTTON_TOUCH } else { ZONE_BUTTON }, zoom);
     let mut delete: Option<String> = None;
+    let visible = painter.clip_rect().expand(80.0);
+    let dragging = ctx.egui_is_using_pointer();
     let ids: Vec<String> = ws.notes.keys().cloned().collect();
     for nid in ids {
         let Some(note) = ws.notes.get(&nid).cloned() else { continue };
         let r = note_rect(&note);
+        if !r.intersects(visible) && !dragging {
+            continue;
+        }
         let color = note.color.as_deref().and_then(|c| Color32::from_hex(c).ok()).unwrap_or(theme.accent);
         // The title and description are a part of the note like its blocks:
         // they get smaller and bigger with the zoom, and the note looks the

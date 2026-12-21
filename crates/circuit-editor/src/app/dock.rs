@@ -32,7 +32,7 @@ pub(super) struct Viewer<'a> {
     /// The bottom panels' buttons: make them fill the window (or give the
     /// room back), or hide them.
     /// Where every tab is, and the tabs closed this frame (see `closed`).
-    pub(super) places: std::collections::HashMap<Tab, (Option<Tab>, usize)>,
+    pub(super) places: super::closed::Places,
     pub(super) closed: Vec<super::closed::Closed>,
     pub(super) bottom_ask: Option<BottomAsk>,
     pub(super) bottom_filled: bool,

@@ -1000,7 +1000,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                     let missing = f.required && empty && !connected && !from_event;
                     if missing {
                         missing_glow(&painter, theme, *r, ctx.input(|i| i.time));
-                        if !theme.lighter.glows {
+                        if !theme.lighter.glows && ctx.input(|i| i.focused) {
                             ctx.request_repaint_after(std::time::Duration::from_millis(33));
                         }
                     }
@@ -1629,31 +1629,41 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
             }
         }
     }
-    if let Some(n) = dropped
-        && let Some(layout) = layouts[..node_count].iter().find(|l| l.id == n)
-    {
-        let at = ws.nodes[&n].at;
-        let center = pos2(at[0], at[1]) + layout.rect.size() / 2.0;
+    if let Some(n) = dropped {
         let zones = match std::mem::take(&mut view.drag_zones) {
             z if z.is_empty() => fitted.clone(),
             z => z,
         };
-        let own = ws.nodes[&n].zone.clone();
-        let alone = own.as_ref().is_some_and(|z| ws.nodes.values().filter(|m| m.zone.as_ref() == Some(z)).count() == 1);
-        let inside = |z: &str| zones.iter().any(|(id, r)| id == z && r.contains(center));
-        let target = if own.as_deref().is_some_and(inside) {
-            own.clone()
-        } else if let Some((other, _)) = zones.iter().find(|(id, r)| Some(id) != own.as_ref() && r.contains(center)) {
-            Some(other.clone())
-        } else if alone {
-            own.clone()
+        let moved_ids: Vec<String> = if multi.contains(&n) && multi.len() > 1 {
+            multi.iter().cloned().collect()
         } else {
-            None
+            vec![n]
         };
-        let node = ws.nodes.get_mut(&n).unwrap();
-        if node.zone != target && (target.is_some() || node.zone.is_some()) {
-            node.zone = target;
-            *edited = true;
+        for moved in moved_ids {
+            let Some(layout) = layouts[..node_count].iter().find(|l| l.id == moved) else { continue };
+            let Some(at) = ws.nodes.get(&moved).map(|m| m.at) else { continue };
+            let center = pos2(at[0], at[1]) + layout.rect.size() / 2.0;
+            let own = ws.nodes[&moved].zone.clone();
+            let alone = own.as_ref().is_some_and(|z| {
+                ws.nodes.iter().filter(|(_, m)| m.zone.as_ref() == Some(z)).all(|(id, _)| id == &moved || (multi.len() > 1 && multi.contains(id)))
+            });
+            let inside = |z: &str| zones.iter().any(|(id, r)| id == z && r.contains(center));
+            let target = if own.as_deref().is_some_and(inside) {
+                own.clone()
+            } else if let Some((other, _)) = zones.iter().find(|(id, r)| Some(id) != own.as_ref() && r.contains(center)) {
+                Some(other.clone())
+            } else if alone {
+                own.clone()
+            } else {
+                None
+            };
+            if let Some(node) = ws.nodes.get_mut(&moved)
+                && node.zone != target
+                && (target.is_some() || node.zone.is_some())
+            {
+                node.zone = target;
+                *edited = true;
+            }
         }
     }
     // Zones without blocks disappear, with the wires from their outputs.
