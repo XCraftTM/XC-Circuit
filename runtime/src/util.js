@@ -1,5 +1,178 @@
+/** setTimeout overflows past 2^31 - 1 ms (~24.8 days); longer waits are split. */
+const MAX_SLEEP_MS = 2 ** 31 - 1;
+
+/** Waits `ms` ms, splitting >24.8-day waits and stopping cleanly when `signal` aborts. */
+function sleep(ms, signal) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return Promise.reject(new Error("Wait time must be a finite number"));
+  const abortErr = () => {
+    if (signal && signal.reason !== undefined) return signal.reason;
+    const e = new Error("Aborted");
+    e.name = "AbortError";
+    return e;
+  };
+  if (signal && signal.aborted) return Promise.reject(abortErr());
+  let remaining = Math.max(0, n);
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const onAbort = () => {
+      clearTimeout(timer);
+      timer = null;
+      reject(abortErr());
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    const step = () => {
+      if (signal && signal.aborted) return;
+      const chunk = Math.min(remaining, MAX_SLEEP_MS);
+      remaining -= chunk;
+      timer = setTimeout(() => {
+        timer = null;
+        if (remaining > 0) return step();
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, chunk);
+    };
+    step();
+  });
+}
+
+/** Runs `fn` every `ms` ms via chunked recursive setTimeout (safe past 24.8 days); returns a stop function. */
+function safeInterval(fn, ms, signal) {
+  const interval = Number(ms);
+  if (!Number.isFinite(interval) || interval <= 0) {
+    throw new Error("Interval must be a positive finite number");
+  }
+  let stopped = Boolean(signal && signal.aborted);
+  let timer = null;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    timer = null;
+    if (signal) signal.removeEventListener("abort", stop);
+  };
+  if (stopped) return stop;
+  if (signal) signal.addEventListener("abort", stop, { once: true });
+  const schedule = (remaining) => {
+    if (stopped) return;
+    const chunk = Math.min(remaining, MAX_SLEEP_MS);
+    const left = remaining - chunk;
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) return;
+      if (left > 0) return schedule(left);
+      schedule(interval);
+      fn();
+    }, chunk);
+  };
+  schedule(interval);
+  return stop;
+}
+
+/** Normalizes Arrays, Maps/Collections (values), Sets and non-string iterables into an Array. */
+function asList(v) {
+  if (v == null) return [];
+  if (Array.isArray(v)) return v;
+  if (v instanceof Map) return [...v.values()];
+  if (v instanceof Set) return [...v];
+  if (typeof v === "object" && !(v instanceof String) && typeof v[Symbol.iterator] === "function") return [...v];
+  return [v];
+}
+
+/** JSON.stringify that handles circular references, BigInt, Symbols and Invalid Dates without crashing. */
+function safeJson(v, space) {
+  const ancestors = [];
+  try {
+    const out = JSON.stringify(
+      v,
+      function (_key, val) {
+        if (typeof val === "bigint") return val.toString();
+        if (val instanceof Date && Number.isNaN(val.getTime())) return null;
+        if (typeof val === "symbol") return val.toString();
+        if (val && typeof val === "object") {
+          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) ancestors.pop();
+          if (ancestors.includes(val)) return "[Circular]";
+          ancestors.push(val);
+        }
+        return val;
+      },
+      space,
+    );
+    return out === undefined ? "null" : out;
+  } catch {
+    try {
+      return String(v);
+    } catch {
+      return "[Object]";
+    }
+  }
+}
+
+/** Resolves `p` inside `<dataDir>/files`, blocking path traversal and symlink escapes. */
+function safeFilePath(dataDir, p) {
+  const root = path.resolve(dataDir || process.cwd(), "files");
+  const raw = String(p ?? "").trim();
+  if (raw.includes("\0")) throw new Error(`"${p}" isn't a valid file path`);
+  if (path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw)) {
+    throw new Error(`"${p}" is a path on the computer: use one inside the bot's files folder, such as notes/today.txt`);
+  }
+  const within = (candidate, base) => {
+    const rel = path.relative(base, candidate);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  };
+  const full = path.resolve(root, raw);
+  if (!within(full, root)) {
+    throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+  }
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    try {
+      realRoot = path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+    } catch {}
+  }
+  // Walk up to the deepest existing ancestor to catch symlinks (including dangling ones) escaping realRoot.
+  let probe = full;
+  const tail = [];
+  for (;;) {
+    try {
+      const realProbe = fs.realpathSync(probe);
+      const resolved = tail.length ? path.join(realProbe, ...tail.reverse()) : realProbe;
+      if (!within(resolved, realRoot)) {
+        throw new Error(`"${p}" points outside the bot's files folder`);
+      }
+      break;
+    } catch (e) {
+      if (e && e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+      // A dangling symlink causes realpathSync to throw ENOENT; check its target explicitly.
+      try {
+        const st = fs.lstatSync(probe);
+        if (st.isSymbolicLink()) {
+          const linkTarget = path.resolve(path.dirname(probe), fs.readlinkSync(probe));
+          if (!within(linkTarget, root) && !within(linkTarget, realRoot)) {
+            throw new Error(`"${p}" points outside the bot's files folder`);
+          }
+        }
+      } catch (le) {
+        if (le && le.code !== "ENOENT" && le.code !== "ENOTDIR") throw le;
+      }
+      if (probe === root) break;
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      tail.push(path.basename(probe));
+      probe = parent;
+    }
+  }
+  return full;
+}
+
 const UTIL = {
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep,
+  safeInterval,
+  asList,
+  safeJson,
+  safeFilePath,
   /** fetch() with a size limit and, with publicOnly, only public addresses (redirects too): { res, body }. */
   fetch: guardedFetch,
   /** Throws unless a web address is public (not this computer or a private network). */
@@ -41,7 +214,12 @@ function comparable(v) {
 }
 
 function textOf(v, ignoreCase) {
-  const s = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  let s;
+  if (v == null) s = "";
+  else if (v instanceof Date) s = Number.isNaN(v.getTime()) ? "" : v.toISOString();
+  else if (typeof v === "object") s = safeJson(v);
+  else if (typeof v === "symbol") s = v.toString();
+  else s = String(v);
   return ignoreCase ? s.toLowerCase() : s;
 }
 
@@ -66,6 +244,7 @@ function bigPair(a, b) {
 function same(a, b, ignoreCase) {
   a = comparable(a);
   b = comparable(b);
+  if ((typeof a === "number" && Number.isNaN(a)) || (typeof b === "number" && Number.isNaN(b))) return false;
   if (a == null || b == null) return (a ?? "") === (b ?? "");
   const big = bigPair(a, b);
   if (big) return big[0] === big[1];
@@ -78,6 +257,7 @@ function same(a, b, ignoreCase) {
 function order(a, b, ignoreCase) {
   a = comparable(a);
   b = comparable(b);
+  if ((typeof a === "number" && Number.isNaN(a)) || (typeof b === "number" && Number.isNaN(b))) return NaN;
   const big = bigPair(a, b);
   if (big) return big[0] === big[1] ? 0 : big[0] > big[1] ? 1 : -1;
   const [x, y] = [asNumber(a), asNumber(b)];
@@ -87,18 +267,24 @@ function order(a, b, ignoreCase) {
 
 function isEmpty(v) {
   if (v == null) return true;
+  if (v instanceof Date) return Number.isNaN(v.getTime());
   if (typeof v === "string") return v.trim() === "";
   if (Array.isArray(v)) return v.length === 0;
   if (typeof v.size === "number") return v.size === 0;
-  if (typeof v === "object" && !(v instanceof Date)) return Object.keys(v).length === 0;
+  if (typeof v === "object") return Object.keys(v).length === 0;
   return false;
 }
 
 /** `/pattern/flags` or a plain pattern. */
 function pattern(p, ignoreCase) {
-  const m = /^\/(.*)\/([a-z]*)$/s.exec(String(p ?? ""));
-  const [source, flags] = m ? [m[1], m[2]] : [String(p ?? ""), ""];
-  return new RegExp(source, ignoreCase && !flags.includes("i") ? flags + "i" : flags);
+  const raw = textOf(p, false);
+  const m = /^\/(.*)\/([a-z]*)$/s.exec(raw);
+  const [source, flags] = m ? [m[1], m[2]] : [raw, ""];
+  try {
+    return new RegExp(source, ignoreCase && !flags.includes("i") ? flags + "i" : flags);
+  } catch (e) {
+    throw new Error(`Invalid pattern "${raw}": ${e.message}`);
+  }
 }
 
 function contains(a, b, ignoreCase) {
@@ -106,7 +292,7 @@ function contains(a, b, ignoreCase) {
   if (a instanceof Map || (a && typeof a.has === "function" && typeof a.values === "function")) {
     return a.has(comparable(b)) || [...a.values()].some((x) => same(x, b, ignoreCase));
   }
-  if (a && typeof a === "object") return Object.prototype.hasOwnProperty.call(a, String(b));
+  if (a && typeof a === "object") return Object.prototype.hasOwnProperty.call(a, textOf(b, false));
   return textOf(a, ignoreCase).includes(textOf(b, ignoreCase));
 }
 
@@ -142,7 +328,7 @@ function compare(a, check, b, { c, ignoreCase = false } = {}) {
     case "matches":
       return pattern(b, ignoreCase).test(textOf(a, false));
     case "one_of": {
-      const options = Array.isArray(b) ? b : String(b ?? "").split(",").map((s) => s.trim());
+      const options = Array.isArray(b) ? b : textOf(b, false).split(",").map((s) => s.trim());
       return options.some((o) => same(a, o, ignoreCase));
     }
     case "empty":

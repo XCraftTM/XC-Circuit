@@ -10,9 +10,11 @@
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
+const { AsyncLocalStorage } = require("async_hooks");
 
 const ACTION_IN = "in";
 const PROTOCOL = "@@xc ";
+const MAX_CALL_DEPTH = 64;
 
 /** How the bot ends when it wants to be started again (the Restart block). */
 const EXIT_RESTART = 75;
@@ -42,6 +44,7 @@ class Runtime {
     this.conversions = new Map(); // pin type -> ways to turn other types into it
     this.fromIds = new Map(); // pin type -> (id, ctx) => its value with that id
     this.fromIdChecks = new Map(); // such a pin type -> its check: is this a real one?
+    this.typeChecks = new Map(); // pin type -> its check function (for all types, incl. subtypes)
     this.typeParents = new Map(); // pin type -> the type it extends
     this.libs = new Map(); // lib id -> api
     this.workspaces = new Map(); // key -> graph
@@ -53,6 +56,7 @@ class Runtime {
     this.signalHandlers = new Map();
     /** Call Workspace: name -> handlers that start a run and resolve to its return value. */
     this.callHandlers = new Map();
+    this.callScope = new AsyncLocalStorage();
     this.startHandlers = [];
     // Opened in start(), after the saved data was checked and backed up.
     this.store = null;
@@ -67,12 +71,12 @@ class Runtime {
 
   emit(type, data) {
     if (this.debug) {
-      process.stdout.write(PROTOCOL + JSON.stringify({ t: type, ...data }) + "\n");
+      process.stdout.write(PROTOCOL + hideSecrets(safeJson({ t: type, ...data })) + "\n");
     } else if ((type === "node" || type === "zone") && Date.now() < this.watch.until) {
       // Watched from afar: which blocks ran and what failed. The log is
       // printed anyway. Secrets are hidden here, before anything leaves
       // the machine the bot runs on.
-      process.stdout.write(PROTOCOL + hideSecrets(JSON.stringify({ t: type, ...data })) + "\n");
+      process.stdout.write(PROTOCOL + hideSecrets(safeJson({ t: type, ...data })) + "\n");
     }
   }
 
@@ -153,11 +157,12 @@ class Runtime {
     return null;
   }
 
-  /** The check of the type that `fromIdFor` finds values of (is it a real one?), or null. */
+  /** The check of `type` itself (or the nearest parent type that defines one), or null. */
   fromIdCheckFor(type) {
     let t = String(type || "").replace(/\?$/, "");
     for (let i = 0; i < 16 && t; i++) {
-      if (this.fromIds.has(t)) return this.fromIdChecks.get(t) ?? null;
+      if (this.typeChecks.has(t)) return this.typeChecks.get(t);
+      if (this.fromIdChecks.has(t)) return this.fromIdChecks.get(t);
       t = this.typeParents.get(t);
     }
     return null;
@@ -212,13 +217,20 @@ class Runtime {
     this.conversions = compileConversions(this.bundle.types, this.log);
     for (const [id, t] of Object.entries(this.bundle.types || {})) {
       if (t.extends) this.typeParents.set(id, t.extends);
+      if (t.check) {
+        try {
+          const check = (0, eval)(`(${t.check})`);
+          if (typeof check === "function") this.typeChecks.set(id, check);
+        } catch (e) {
+          this.log.warn(`Pin type ${id} check: ${e.message}`);
+        }
+      }
       if (!t.fromId) continue;
       try {
         const fn = (0, eval)(`(${t.fromId})`);
         if (typeof fn === "function") this.fromIds.set(id, fn);
         else this.log.warn(`Pin type ${id} fromId isn't a function`);
-        const check = t.check ? (0, eval)(`(${t.check})`) : null;
-        if (typeof check === "function") this.fromIdChecks.set(id, check);
+        if (this.typeChecks.has(id)) this.fromIdChecks.set(id, this.typeChecks.get(id));
       } catch (e) {
         this.log.warn(`Pin type ${id} fromId: ${e.message}`);
       }
@@ -271,7 +283,16 @@ class Runtime {
       }
     }
     if (!libFailed) {
-      for (const h of this.startHandlers) h({});
+      for (const h of this.startHandlers) {
+        try {
+          const res = h({});
+          if (res && typeof res.catch === "function") {
+            res.catch((e) => this.log.error(`A start handler failed: ${e && e.message ? e.message : e}${errorDetails(e)}`));
+          }
+        } catch (e) {
+          this.log.error(`A start handler failed: ${e && e.message ? e.message : e}${errorDetails(e)}`);
+        }
+      }
       await this.timers.start();
     }
     this.emit("ready", {});
@@ -282,7 +303,7 @@ class Runtime {
    * in and their abort signal. Each path carries its own, so blocks running
    * side by side never see each other's zones.
    */
-  ctxFor(run, node, path = NO_ZONES) {
+  ctxFor(run, node, path = NO_ZONES, resolved = null) {
     const rt = this;
     const graph = node.graph;
     const ctx = {
@@ -345,7 +366,20 @@ class Runtime {
         call: async (name, data) => {
           const handlers = rt.callHandlers.get(name) || [];
           if (!handlers.length) throw new Error(`Nothing is listening for the call "${name}" (add a When Called block)`);
-          const results = await Promise.all(handlers.map((h) => h(data || {})));
+          const parent = rt.callScope.getStore();
+          const depth = (parent ? parent.depth : 0) + 1;
+          if (depth > MAX_CALL_DEPTH) {
+            throw new Error(`Too many nested calls (${MAX_CALL_DEPTH} deep, calling "${name}") — check for a Call loop`);
+          }
+          let signal = path.signal;
+          if (parent && parent.signal) {
+            signal = signal ? AbortSignal.any([parent.signal, signal]) : parent.signal;
+          }
+          if (signal && signal.aborted) throw new Error("timed out");
+          const payload = data === undefined ? {} : data;
+          const results = await rt.callScope.run({ depth, signal, propagateError: true }, () =>
+            Promise.all(handlers.map((h) => h(payload))),
+          );
           return results[0];
         },
         onStart: (h) => rt.startHandlers.push(h),
@@ -369,15 +403,25 @@ class Runtime {
       require: (name) => rt.require(name),
       /** Project info: name, settings and project-editor data such as slashCommands. */
       project: rt.bundle.project,
-      /** Fills {placeholders} in text from the event, run variables and `vars`. */
-      fill: (text, vars) => fillTemplate(String(text ?? ""), run, vars || {}),
+      /** Fills ${…} in text from wired pins, explicit `vars`, the event, run variables and earlier outputs. */
+      fill: (text, vars) => {
+        const placed = resolved ? resolved.placed : {};
+        const ownFields = resolved ? resolved.fields : {};
+        if (!vars || (resolved && vars === resolved.fields)) {
+          return fillTemplate(String(text ?? ""), run, ownFields, placed);
+        }
+        return fillTemplate(String(text ?? ""), run, ownFields, { ...placed, ...vars });
+      },
     };
     for (const [id, api] of rt.libs) ctx[id] = api;
     return ctx;
   }
 
   fireSignal(name, data) {
-    for (const h of this.signalHandlers.get(name) || []) h(data || {});
+    const payload = data === undefined ? {} : data;
+    this.callScope.run(undefined, () => {
+      for (const h of this.signalHandlers.get(name) || []) h(payload);
+    });
   }
 
   /** An error nobody caught: On Error blocks, otherwise the log. */

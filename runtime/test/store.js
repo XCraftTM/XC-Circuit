@@ -60,8 +60,70 @@ assert.strictEqual(fs.readdirSync(dir).filter((f) => f.startsWith("store.damaged
   await g.delete("__proto__");
   assert.strictEqual(await g.has("__proto__"), false);
 
-  for (const s of [store, again]) s.flush = () => {};
+  // Sanitization in set() and push(): Discord-like objects, circular refs, BigInt, Invalid Date, Set.
+  class FakeDiscordUser {
+    constructor() {
+      this.id = "999";
+      this.username = "ada";
+      this._internal = "skip";
+      this.client = { token: "secret" };
+    }
+  }
+  const circ = { a: 1 };
+  circ.self = circ;
+  const s = store.scope("ns", "safe");
+  await s.set("user", new FakeDiscordUser());
+  await s.set("circ", circ);
+  await s.set("big", 12345678901234567890n);
+  await s.set("badDate", new Date("invalid"));
+  await s.set("tags", new Set(["x", "y"]));
+  await s.push("items", { big: 9n, user: new FakeDiscordUser() });
+  store.flush();
+  const reloaded = JSON.parse(fs.readFileSync(file, "utf8"))["ns:safe"];
+  assert.deepStrictEqual(reloaded.user, { id: "999", username: "ada" });
+  assert.deepStrictEqual(reloaded.circ, { a: 1, self: null });
+  assert.strictEqual(reloaded.big, "12345678901234567890");
+  assert.strictEqual(reloaded.badDate, null);
+  assert.deepStrictEqual(reloaded.tags, ["x", "y"]);
+  assert.deepStrictEqual(reloaded.items, [{ big: "9", user: { id: "999", username: "ada" } }]);
+
+  // inc() rejects non-finite deltas and preserves the existing value.
+  await s.set("xp", 10);
+  await assert.rejects(() => s.inc("xp", NaN), /valid number/);
+  await assert.rejects(() => s.inc("xp", Infinity), /valid number/);
+  await assert.rejects(() => s.inc("xp", "abc"), /valid number/);
+  assert.strictEqual(await s.get("xp"), 10);
+
+  // Flush retry backoff + circuit breaker: stops retrying after maxFlushRetries, resets on new change.
+  const errs = [];
+  const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), "xc-store-fail-"));
+  const broken = new Store(brokenDir, { log: { error: (m) => errs.push(m) } });
+  // Point store.file at an existing directory so renameSync fails reliably.
+  fs.mkdirSync(broken.file, { recursive: true });
+  broken.maxFlushRetries = 2;
+  broken.flush();
+  assert.strictEqual(broken.failures, 1);
+  assert.ok(broken.timer !== null, "schedules retry 1");
+  broken.flush();
+  assert.strictEqual(broken.failures, 2);
+  assert.ok(broken.timer !== null, "schedules retry 2");
+  broken.flush();
+  assert.strictEqual(broken.failures, 3);
+  assert.strictEqual(broken.timer, null, "circuit breaker stops automatic retries past maxFlushRetries");
+  assert.ok(errs.some((m) => m.includes("pausing automatic retries")), errs.join("\n"));
+  // A new change resets failure counter so recovery works once disk is healthy again.
+  fs.rmSync(broken.file, { recursive: true, force: true });
+  await broken.scope("global").set("ok", true);
+  assert.strictEqual(broken.failures, 0);
+  broken.flush();
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(broken.file, "utf8")), { global: { ok: true } });
+
+  for (const x of [store, again, broken]) {
+    if (x.timer) clearTimeout(x.timer);
+    x.flush = () => {};
+  }
   fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(brokenDir, { recursive: true, force: true });
   console.log("store test passed");
 })().catch((e) => {
   console.error(e);

@@ -118,7 +118,13 @@ export interface Ctx {
   fields: Record<string, any>;
   project: { name: string; mode: string; settings: Record<string, unknown>; data: Record<string, any> };
   util: {
-    sleep(ms: number): Promise<void>;
+    sleep(ms: number, signal?: AbortSignal): Promise<void>;
+    safeInterval(fn: () => void | Promise<void>, ms: number, signal?: AbortSignal): () => void;
+    asList<T = any>(value: unknown): T[];
+    safeJson(value: unknown, space?: number | string): string;
+    safeFilePath(dataDir: string, filePath: string): string;
+    fetch(url: string, init?: RequestInit, options?: { publicOnly?: boolean; maxBytes?: number; redirects?: number }): Promise<{ res: Response; body: Buffer }>;
+    checkPublic(url: string): Promise<{ address: string; family: number }[]>;
     isURL(s: string): boolean;
     id(n?: number): string;
     shuffle<T>(list: T[]): T[];

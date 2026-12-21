@@ -210,12 +210,16 @@ The path on disk of a file the block lists in [`requires.assets`](./blocks#requi
 
 | Member | Description |
 | --- | --- |
-| `sleep(ms)` | A promise that resolves after `ms` milliseconds. |
+| `sleep(ms, signal?)` | A promise that resolves after `ms` milliseconds (safe past 24.8 days, and stops early when `signal` aborts). |
+| `safeInterval(fn, ms, signal?)` | Calls `fn` every `ms` milliseconds without 32-bit timer overflow, and stops when `signal` aborts or the returned cancel function is called. |
+| `asList(value)` | Turns an Array, Collection, Map, or Set into a plain Array. |
+| `safeJson(value, space?)` | `JSON.stringify` that handles `BigInt`, circular references, and `Invalid Date` without throwing. |
+| `safeFilePath(dataDir, relPath)` | Resolves a relative path inside `<dataDir>/files` and checks symlinks so paths can't escape that folder. |
 | `isURL(text)` | Whether the text is a web address. |
 | `id(length = 10)` | A random id of letters and digits. |
 | `shuffle(list)` | A shuffled copy. |
 | `typeOf(value)` | `"null"`, `"list"`, or JavaScript's `typeof`. |
-| `fetch(url, init?, { publicOnly, maxBytes, redirects }?)` | `fetch`, guarded: resolves to `{ res, body }` with the body as a Buffer, read up to `maxBytes` (10 MB; more fails). With `publicOnly`, the address and each redirect must be on the public web, not this computer, a private network or a cloud's metadata service. |
+| `fetch(url, init?, { publicOnly, maxBytes, redirects }?)` | `fetch`, guarded: resolves to `{ res, body }` with the body as a Buffer, read up to `maxBytes` (10 MB; more fails) and transparently decompressed (`gzip`/`deflate`/`br`). With `publicOnly`, the address and each redirect must be on the public web, not this computer, a private network or a cloud's metadata service. |
 | `checkPublic(url)` | Throws unless a web address is public, as above. |
 
 ## bot

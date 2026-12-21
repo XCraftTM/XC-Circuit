@@ -9,9 +9,10 @@ const fs = require("fs");
 const os = require("os");
 const http = require("http");
 const path = require("path");
+const zlib = require("zlib");
 const assert = require("assert");
 const { spawn } = require("child_process");
-const { isPrivateAddress } = require("../circuit-runtime.js");
+const { isPrivateAddress, pinnedPublicRequest, stripBodyHeaders } = require("../circuit-runtime.js");
 
 const root = path.join(__dirname, "..", "..");
 const blocks = {};
@@ -84,6 +85,28 @@ const n = (block, values = {}) => ({ block: block + "@1", at: [0, 0], values });
       return more();
     }
     if (req.url === "/away") return res.writeHead(302, { Location: "http://127.0.0.1:1/secret" }).end();
+    if (req.url === "/gzip") {
+      res.writeHead(200, { "Content-Encoding": "gzip", "Content-Type": "text/plain" });
+      return res.end(zlib.gzipSync(Buffer.from("hello-gzip")));
+    }
+    if (req.url === "/deflate") {
+      res.writeHead(200, { "Content-Encoding": "deflate", "Content-Type": "text/plain" });
+      return res.end(zlib.deflateSync(Buffer.from("hello-deflate")));
+    }
+    if (req.url === "/br") {
+      res.writeHead(200, { "Content-Encoding": "br", "Content-Type": "text/plain" });
+      return res.end(zlib.brotliCompressSync(Buffer.from("hello-br")));
+    }
+    if (req.url === "/zipbomb") {
+      res.writeHead(200, { "Content-Encoding": "gzip", "Content-Type": "text/plain" });
+      return res.end(zlib.gzipSync(Buffer.alloc(256 * 1024, "A")));
+    }
+    if (req.url === "/echo") {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => res.end(JSON.stringify({ method: req.method, ct: req.headers["content-type"], body: Buffer.concat(chunks).toString("utf8") })));
+      return;
+    }
     res.writeHead(404).end();
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -103,6 +126,20 @@ const n = (block, values = {}) => ({ block: block + "@1", at: [0, 0], values });
   await assert.rejects(get("file:///etc/passwd", {}, { publicOnly: true }), /Only web addresses/);
   r = await get(`${base}/stream`, {}, { maxBytes: 4 * mb });
   assert.strictEqual(r.body.length, 3 * mb);
+
+  // pinnedPublicRequest: gzip/deflate/br decompression, anti-zip-bomb post-decompression cap, URLSearchParams body, stripBodyHeaders.
+  const localRecords = [{ address: "127.0.0.1", family: 4 }];
+  assert.strictEqual((await pinnedPublicRequest(`${base}/gzip`, {}, localRecords, 1024)).body.toString(), "hello-gzip");
+  assert.strictEqual((await pinnedPublicRequest(`${base}/deflate`, {}, localRecords, 1024)).body.toString(), "hello-deflate");
+  assert.strictEqual((await pinnedPublicRequest(`${base}/br`, {}, localRecords, 1024)).body.toString(), "hello-br");
+  await assert.rejects(pinnedPublicRequest(`${base}/zipbomb`, {}, localRecords, 64 * 1024), /sent more than/, "post-decompression maxBytes stops zip bombs");
+  const formRes = await pinnedPublicRequest(`${base}/echo`, { method: "POST", body: new URLSearchParams({ a: "1", b: "two" }) }, localRecords, 4096);
+  const echoed = JSON.parse(formRes.body.toString());
+  assert.strictEqual(echoed.method, "POST");
+  assert.match(echoed.ct, /application\/x-www-form-urlencoded/);
+  assert.strictEqual(echoed.body, "a=1&b=two");
+  const stripped = stripBodyHeaders({ "Content-Type": "application/json", "Content-Length": "12", Accept: "*/*", "X-Test": "1" });
+  assert.deepStrictEqual(stripped, { Accept: "*/*", "X-Test": "1" });
 
   // HTTP Request in a bot: typed, filled in from ${…}, and filled in but allowed.
   const nodes = {

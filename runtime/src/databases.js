@@ -71,10 +71,18 @@ class Databases {
     const kind = String(spec.kind || "mariadb");
     if (!DB_KINDS[kind] || kind === "sqlite") throw new Error(`A database given on a block is MariaDB / MySQL, PostgreSQL or MongoDB, not "${kind}".`);
     const text = (v) => (v === undefined || v === null ? "" : String(v).trim());
+    let port;
+    if (spec.port !== undefined && spec.port !== null && String(spec.port).trim() !== "" && Number(spec.port) !== 0) {
+      const p = Number(spec.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        throw new Error(`Port "${spec.port}" isn't valid: use a whole number from 1 to 65535 (or 0 for the default port).`);
+      }
+      port = p;
+    }
     const s = {
       kind,
       host: text(spec.host),
-      port: Number(spec.port) || undefined,
+      port,
       user: text(spec.user),
       database: text(spec.database),
       ssl: spec.ssl === true || spec.ssl === "true",
@@ -248,13 +256,17 @@ class Database {
   /** A value as the driver takes it. */
   value(v) {
     if (v === undefined || v === null) return null;
-    if (typeof v === "number" || typeof v === "string" || typeof v === "bigint") return v;
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    if (typeof v === "string" || typeof v === "bigint") return v;
     if (typeof v === "boolean") return this.kind === "sqlite" ? (v ? 1 : 0) : v;
-    if (v instanceof Date) return this.kind === "sqlite" ? v.toISOString() : v;
+    if (v instanceof Date) {
+      if (Number.isNaN(v.getTime())) return null;
+      return this.kind === "sqlite" ? v.toISOString() : v;
+    }
     if (Buffer.isBuffer(v)) return v;
     if (isEntity(v)) return v.id;
     if (!this.sql) return v;
-    return JSON.stringify(v);
+    return safeJson(v);
   }
 
   /** Runs SQL with its parameters: { rows, affected, id }. */
@@ -274,11 +286,13 @@ class Database {
         }
         case "sqlite": {
           const st = this.client.prepare(sql);
-          // Strip SQL comments and quoted literals before deciding whether the query returns rows.
+          // Strip SQL comments, quoted literals, and quoted identifiers before deciding whether the query returns rows.
           const stripped = String(sql)
             .replace(/\/\*[\s\S]*?\*\//g, " ")
             .replace(/--[^\r\n]*/g, " ")
-            .replace(/'(?:''|[^'])*'/g, "''");
+            .replace(/'(?:''|[^'])*'/g, "''")
+            .replace(/"(?:""|[^"])*"/g, '""')
+            .replace(/`(?:``|[^`])*`/g, "``");
           if (/^\s*(select|with|pragma|explain|values)\b/i.test(stripped) || /\breturning\b/i.test(stripped)) return { rows: st.all(...params).map(plain), affected: 0 };
           const r = st.run(...params);
           return { rows: [], affected: Number(r.changes) || 0, id: r.lastInsertRowid ? Number(r.lastInsertRowid) : undefined };
@@ -327,8 +341,10 @@ class Database {
   }
 
   limit(limit, offset) {
-    const n = Math.floor(Number(limit) || 0);
-    const skip = Math.floor(Number(offset) || 0);
+    const rawN = Number(limit);
+    const rawSkip = Number(offset);
+    const n = Number.isFinite(rawN) && rawN > 0 ? Math.floor(rawN) : 0;
+    const skip = Number.isFinite(rawSkip) && rawSkip > 0 ? Math.floor(rawSkip) : 0;
     if (n > 0) return ` LIMIT ${n}${skip > 0 ? ` OFFSET ${skip}` : ""}`;
     if (skip <= 0) return "";
     if (this.kind === "postgres") return ` OFFSET ${skip}`;
@@ -341,8 +357,10 @@ class Database {
       await this.connect();
       const opts = {};
       if (order) opts.sort = { [mongoName(order)]: desc ? -1 : 1 };
-      if (Number(offset) > 0) opts.skip = Math.floor(Number(offset));
-      if (Number(limit) > 0) opts.limit = Math.floor(Number(limit));
+      const rawSkip = Number(offset);
+      const rawLimit = Number(limit);
+      if (Number.isFinite(rawSkip) && rawSkip > 0) opts.skip = Math.floor(rawSkip);
+      if (Number.isFinite(rawLimit) && rawLimit > 0) opts.limit = Math.floor(rawLimit);
       return this.mongo(async () => (await this.db.collection(mongoName(table)).find(this.filter(where, any), opts).toArray()).map(mongoPlain));
     }
     const params = [];
@@ -506,9 +524,13 @@ function plain(row) {
   return { ...row };
 }
 
+const FORBIDDEN_MONGO_PARTS = new Set(["__proto__", "constructor", "prototype"]);
+
 function mongoName(name) {
   const n = String(name ?? "").trim();
-  if (!n || n.startsWith("$") || n.includes("\0")) throw new Error(`"${name}" can't be a collection or field name.`);
+  if (!n || n.startsWith("$") || n.includes("\0") || n.split(".").some((p) => FORBIDDEN_MONGO_PARTS.has(p))) {
+    throw new Error(`"${name}" can't be a collection or field name.`);
+  }
   return n;
 }
 
@@ -524,7 +546,7 @@ class DbStore extends Store {
   /** Opens the store in database `which`. The first time, store.json's values are copied in. */
   static async open(rt, which) {
     const store = Object.create(DbStore.prototype);
-    Object.assign(store, { rt, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false });
+    Object.assign(store, { rt, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false, failures: 0, maxFlushRetries: 6 });
     store.db = rt.databases.get(which);
     await store.db.prepareStore();
     const rows = await store.db.loadStore();
@@ -563,18 +585,19 @@ class DbStore extends Store {
 
   changed(bucket, name) {
     this.dirty.set(`${bucket}\u0000${name}`, [bucket, name]);
-    this.save();
+    this.failures = 0;
+    this.save(250);
   }
 
-  save() {
+  save(delayMs = 250) {
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.flushAll().catch(() => {});
-    }, 250);
+    }, delayMs);
   }
 
-  /** Writes the changed values; ones that fail stay waiting and are tried again. */
+  /** Writes the changed values; ones that fail stay waiting and are tried again with backoff. */
   async flushAll() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -584,23 +607,33 @@ class DbStore extends Store {
     const batch = [...this.dirty.values()];
     this.dirty.clear();
     this.writing = (async () => {
+      let failed = false;
       for (let i = 0; i < batch.length; i++) {
         const [bucket, name] = batch[i];
         const values = this.data[bucket];
         try {
           await this.db.writeStore(bucket, name, values && owns(values, name) ? readOwn(values, name) : undefined);
         } catch (e) {
+          failed = true;
           // Put this item AND all remaining unflushed items back so nothing is lost.
           for (let j = i; j < batch.length; j++) {
             const [b, n] = batch[j];
             const k = `${b}\u0000${n}`;
             if (!this.dirty.has(k)) this.dirty.set(k, [b, n]);
           }
-          this.rt.log.error(`Could not save stored data: ${e.message}`);
-          this.save();
+          this.failures = (this.failures || 0) + 1;
+          const maxRetries = this.maxFlushRetries ?? 6;
+          if (this.failures <= maxRetries) {
+            const delay = Math.min(60_000, 250 * 2 ** this.failures);
+            this.rt.log.error(`Could not save stored data (retry ${this.failures}/${maxRetries} in ${delay} ms): ${e.message}`);
+            this.save(delay);
+          } else {
+            this.rt.log.error(`Could not save stored data after ${this.failures} attempts (${e.message}); pausing automatic retries until the next change.`);
+          }
           break;
         }
       }
+      if (!failed) this.failures = 0;
     })();
     try {
       await this.writing;

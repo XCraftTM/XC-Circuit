@@ -21,33 +21,64 @@ function isAnyType(f) {
 }
 
 /**
+ * Turns a template expression's result into text without throwing on Symbols,
+ * Object.create(null), Invalid Dates, BigInts or circular objects, and shows
+ * plain objects as JSON instead of "[object Object]".
+ */
+function stringifyValue(v, seen = new WeakSet()) {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "symbol") return v.toString();
+  if (typeof v !== "object") return String(v);
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? "" : v.toISOString();
+  if (Array.isArray(v)) {
+    if (seen.has(v)) return "[Circular]";
+    seen.add(v);
+    try {
+      return v.map((x) => stringifyValue(x, seen)).join(",");
+    } finally {
+      seen.delete(v);
+    }
+  }
+  if (typeof v.toString === "function" && v.toString !== Object.prototype.toString) {
+    try {
+      return String(v);
+    } catch {
+      return safeJson(v);
+    }
+  }
+  return safeJson(v);
+}
+
+/**
  * Like fillTemplate, but a text that is just one ${…} (spaces around it
  * allowed) gives the expression's value as it is: an object, a number, a
  * list. Anything else is filled in as text.
  */
-function fillValue(text, run, fields, placed = {}) {
+function fillValue(text, run, fields, placed = {}, excludeField) {
   const t = text.trim();
   if (t.startsWith("${") && expressionEnd(t, 2) === t.length - 1) {
     const expr = t.slice(2, -1);
     try {
-      return evaluate(expr, run, fields, placed);
+      return evaluate(expr, run, fields, placed, excludeField);
     } catch (e) {
       throw new Error(`\${${expr}}: ${e.message}`);
     }
   }
-  return fillTemplate(text, run, fields, placed);
+  return fillTemplate(text, run, fields, placed, excludeField);
 }
 
 /**
  * Fills each ${…} in a text with the value of the JavaScript expression in it.
  * Names in the expression are looked up in `placed` (values wired into the
- * text's inputs), the event, run variables, the block's fields and the latest
- * output of that name earlier in the run; other names are JavaScript's own
- * (Math, Date, JSON …). #4 is block #4's outputs in this run: ${#4.message.url}.
- * Empty values (null, undefined) give "". A mistake in an expression throws,
- * naming the expression.
+ * text's inputs), the event, run variables, the latest output of that name
+ * earlier in the run, and the block's fields (excluding the field currently
+ * being expanded); other names are JavaScript's own (Math, Date, JSON …).
+ * #4 is block #4's outputs in this run: ${#4.message.url}. Empty values
+ * (null, undefined) give "". A mistake in an expression throws, naming the
+ * expression.
  */
-function fillTemplate(text, run, fields, placed = {}) {
+function fillTemplate(text, run, fields, placed = {}, excludeField) {
   if (!text.includes("${")) return text;
   let out = "";
   let from = 0;
@@ -59,11 +90,11 @@ function fillTemplate(text, run, fields, placed = {}) {
     out += text.slice(from, open);
     let value;
     try {
-      value = evaluate(expr, run, fields, placed);
+      value = evaluate(expr, run, fields, placed, excludeField);
     } catch (e) {
       throw new Error(`\${${expr}}: ${e.message}`);
     }
-    out += value == null ? "" : String(value);
+    out += stringifyValue(value);
     from = close + 1;
   }
 }
@@ -73,7 +104,7 @@ function fillTemplate(text, run, fields, placed = {}) {
  * { strings, values }, with one more string than values (as a tagged
  * template gets them). SQL Query sends the values as parameters.
  */
-function templateParts(text, run, fields, placed = {}) {
+function templateParts(text, run, fields, placed = {}, excludeField) {
   const strings = [];
   const values = [];
   let from = 0;
@@ -87,7 +118,7 @@ function templateParts(text, run, fields, placed = {}) {
     const expr = text.slice(open + 2, close);
     strings.push(text.slice(from, open));
     try {
-      values.push(evaluate(expr, run, fields, placed));
+      values.push(evaluate(expr, run, fields, placed, excludeField));
     } catch (e) {
       throw new Error(`\${${expr}}: ${e.message}`);
     }
@@ -150,7 +181,7 @@ function blockReferences(expr) {
 // Each expression is compiled once (bounded so dynamic templates can't leak memory).
 const compiled = new Map();
 
-function evaluate(expr, run, fields, placed) {
+function evaluate(expr, run, fields, placed, excludeField) {
   const code = blockReferences(expr);
   let fn = compiled.get(code);
   if (!fn) {
@@ -160,11 +191,15 @@ function evaluate(expr, run, fields, placed) {
     compiled.set(code, fn);
   }
   const lookup = (name) => {
-    if (owns(placed, name)) return placed[name];
+    if (placed && owns(placed, name)) return placed[name];
     if (run && run.event && owns(run.event, name)) return run.event[name];
-    if (run && run.vars.has(name)) return run.vars.get(name);
-    if (owns(fields, name)) return fields[name];
-    return run ? lastOutput(run, name) : NOT_FOUND;
+    if (run && run.vars && run.vars.has(name)) return run.vars.get(name);
+    if (run) {
+      const out = lastOutput(run, name);
+      if (out !== NOT_FOUND) return out;
+    }
+    if (fields && name !== excludeField && owns(fields, name)) return fields[name];
+    return NOT_FOUND;
   };
   const scope = new Proxy(Object.create(null), {
     has: (_, name) => typeof name === "string" && !name.startsWith("__") && lookup(name) !== NOT_FOUND,
@@ -216,16 +251,17 @@ function compileConversions(types, log) {
 function coerce(value, type) {
   if (value == null) return value;
   const t = String(type || "any").replace(/\?$/, "");
-  // A Collection where a list goes (from ${…}) is the list of its items.
+  // A Collection or Set where a list goes (from ${…} or a wire) is the list of its items.
   if (t.startsWith("list<") && isCollection(value)) return [...value.values()];
+  if (t.startsWith("list<") && value instanceof Set) return [...value];
   // One value where a list goes is a list of one (an embed into Embeds).
-  // Maps and Sets stay as they are: blocks walk those themselves.
+  // Plain Maps stay as they are: blocks walk those themselves.
   if (t.startsWith("list<") && !Array.isArray(value) && (typeof value !== "object" || typeof value[Symbol.iterator] !== "function")) return [value];
-  if ((t === "text" || t === "textarea") && typeof value !== "string" && typeof value !== "object") return String(value);
-  if ((t === "text" || t === "textarea") && typeof value === "object" && !Array.isArray(value) && value.toString !== Object.prototype.toString) {
+  if ((t === "text" || t === "textarea" || t === "string") && typeof value !== "string" && typeof value !== "object") return String(value);
+  if ((t === "text" || t === "textarea" || t === "string") && typeof value === "object" && !Array.isArray(value) && typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
     return String(value);
   }
-  if (t === "number" && typeof value === "string" && value.trim() !== "" && !isNaN(Number(value))) return Number(value);
+  if (t === "number" && typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);
   if (t === "boolean" && typeof value === "string") return !["", "false", "0", "no", "off"].includes(value.trim().toLowerCase());
   return value;
 }

@@ -12,27 +12,50 @@ const MAX_WAIT_MS = 2 ** 31 - 1;
  * message) as their own data (toJSON, or their plain fields), dates as ISO
  * text, and nothing circular or deeper than a few levels.
  */
-function snapshot(value, depth = 0, seen = new WeakSet()) {
+function snapshot(value, depth = 0, seen = new WeakSet(), maxItems = 1000) {
   if (value === null || value === undefined) return value ?? null;
   if (typeof value === "bigint") return value.toString();
-  if (typeof value !== "object") return typeof value === "function" ? undefined : value;
-  if (value instanceof Date) return value.toISOString();
-  if (seen.has(value) || depth > 5) return typeof value.id === "string" ? { id: value.id } : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "object") return typeof value === "function" || typeof value === "symbol" ? undefined : value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (seen.has(value) || depth > 8) return typeof value.id === "string" ? { id: value.id } : null;
   seen.add(value);
-  if (typeof value.toJSON === "function" && !(value instanceof Map)) {
-    try {
-      return snapshot(value.toJSON(), depth + 1, seen);
-    } catch {}
+  try {
+    if (typeof value.toJSON === "function" && !(value instanceof Map) && !(value instanceof Set)) {
+      try {
+        return snapshot(value.toJSON(), depth + 1, seen, maxItems);
+      } catch {}
+    }
+    if (Array.isArray(value)) {
+      const items = Number.isFinite(maxItems) ? value.slice(0, maxItems) : value;
+      return items.map((v) => snapshot(v, depth + 1, seen, maxItems) ?? null);
+    }
+    if (value instanceof Set) {
+      const items = Number.isFinite(maxItems) ? [...value].slice(0, maxItems) : [...value];
+      return items.map((v) => snapshot(v, depth + 1, seen, maxItems) ?? null);
+    }
+    if (value instanceof Map) {
+      const entries = Number.isFinite(maxItems) ? [...value].slice(0, maxItems) : [...value];
+      return Object.fromEntries(entries.map(([k, v]) => [String(k), snapshot(v, depth + 1, seen, maxItems) ?? null]));
+    }
+    const proto = Object.getPrototypeOf(value);
+    const plain = proto === Object.prototype || proto === null;
+    const out = {};
+    for (const k of Object.keys(value)) {
+      if (!plain && (k.startsWith("_") || k === "client")) continue;
+      let raw;
+      try {
+        raw = readOwn(value, k);
+      } catch {
+        continue;
+      }
+      const s = snapshot(raw, depth + 1, seen, maxItems);
+      if (s !== undefined) putOwn(out, k, s);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  if (Array.isArray(value)) return value.slice(0, 1000).map((v) => snapshot(v, depth + 1, seen) ?? null);
-  if (value instanceof Map) return Object.fromEntries([...value].slice(0, 1000).map(([k, v]) => [String(k), snapshot(v, depth + 1, seen)]));
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (k.startsWith("_") || k === "client") continue;
-    const s = snapshot(v, depth + 1, seen);
-    if (s !== undefined) out[k] = s;
-  }
-  return out;
 }
 
 class Timers {
@@ -65,11 +88,12 @@ class Timers {
     name = String(name ?? "").trim();
     if (!name) throw new Error("A timer needs a name, which On Scheduled listens for");
     const at = due instanceof Date ? due.getTime() : Number(due);
-    if (!Number.isFinite(at)) throw new Error("A timer needs a time to run at");
+    if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) throw new Error("A timer needs a valid date/time to run at");
+    const cleanKey = key != null ? String(key).trim() : "";
     let replaced = 0;
-    if (key) replaced = await this.cancel({ key: String(key) });
+    if (cleanKey) replaced = await this.cancel({ key: cleanKey });
     const t = { id: UTIL.id(12), name, due: Math.round(at), data: snapshot(data), created: Date.now() };
-    if (key) t.key = String(key);
+    if (cleanKey) t.key = cleanKey;
     await this.scope.set(t.id, t);
     if (this.started) this.arm(t);
     return { ...t, replaced: replaced > 0 };
@@ -99,10 +123,13 @@ class Timers {
 
   /** Removes timers by id, key or name (all of these that are given must match); gives how many. */
   async cancel({ id, key, name } = {}) {
-    if (id == null && key == null && name == null) throw new Error("Say which timers: an id, a key or a name");
+    const cleanId = id != null ? String(id).trim() : null;
+    const cleanKey = key != null ? String(key).trim() : null;
+    const cleanName = name != null ? String(name).trim() : null;
+    if (!cleanId && !cleanKey && !cleanName) throw new Error("Say which timers: an id, a key or a name");
     let count = 0;
     for (const t of await this.list()) {
-      if ((id != null && t.id !== String(id)) || (key != null && t.key !== String(key)) || (name != null && t.name !== String(name))) continue;
+      if ((cleanId && t.id !== cleanId) || (cleanKey && t.key !== cleanKey) || (cleanName && t.name !== cleanName)) continue;
       clearTimeout(this.armed.get(t.id));
       this.armed.delete(t.id);
       await this.scope.delete(t.id);
@@ -113,11 +140,12 @@ class Timers {
 
   /** The waiting timers (of one name, if given), soonest first. */
   async list(name) {
+    const filter = name == null ? "" : String(name).trim();
     const s = this.scope;
     const out = [];
     for (const k of await s.keys()) {
       const t = await s.get(k);
-      if (t && typeof t === "object" && t.id && (name == null || name === "" || t.name === name)) out.push(t);
+      if (t && typeof t === "object" && t.id && (!filter || t.name === filter)) out.push(t);
     }
     return out.sort((a, b) => a.due - b.due);
   }

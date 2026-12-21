@@ -126,13 +126,16 @@ async function prepareStoreFile(dataDir, rt) {
   const answer = await askUser(rt, "store-empty", question, choices);
   if (answer.startsWith("backup:")) {
     const chosen = valid.find((b) => `backup:${b.name}` === answer);
-    fs.copyFileSync(chosen.file, file);
-    rt.log.success(`Saved data restored from ${chosen.name}.`);
-  } else {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "{}\n");
-    rt.log.info("Saved data starts empty.");
+    if (chosen && fs.existsSync(chosen.file)) {
+      fs.copyFileSync(chosen.file, file);
+      rt.log.success(`Saved data restored from ${chosen.name}.`);
+      return;
+    }
+    rt.log.warn("The chosen backup is no longer available; starting with empty saved data.");
   }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{}\n");
+  rt.log.info("Saved data starts empty.");
 }
 
 /** Questions waiting for XC Circuit's answer (bots started from the editor). */
@@ -226,12 +229,14 @@ class Store {
       }
     }
     this.timer = null;
+    this.failures = 0;
+    this.maxFlushRetries = 6;
     openStores.add(this);
   }
 
-  save() {
+  save(delayMs = 250) {
     if (this.timer || this.readOnly) return;
-    this.timer = setTimeout(() => this.flush(), 250);
+    this.timer = setTimeout(() => this.flush(), delayMs);
   }
 
   /** Writes pending changes now. */
@@ -266,13 +271,21 @@ class Store {
         }
       }
       if (lastErr) throw lastErr;
+      this.failures = 0;
     } catch (e) {
       try {
         fs.rmSync(tmp, { force: true });
       } catch {}
-      this.save();
-      if (this.rt.log) this.rt.log.error(`Could not save stored data: ${e.message}`);
-      else console.error(`Could not save stored data: ${e.message}`);
+      this.failures = (this.failures || 0) + 1;
+      const maxRetries = this.maxFlushRetries ?? 6;
+      const logErr = (msg) => (this.rt && this.rt.log ? this.rt.log.error(msg) : console.error(msg));
+      if (this.failures <= maxRetries) {
+        const delay = Math.min(60_000, 250 * 2 ** this.failures);
+        this.save(delay);
+        logErr(`Could not save stored data (retry ${this.failures}/${maxRetries} in ${delay} ms): ${e.message}`);
+      } else {
+        logErr(`Could not save stored data after ${this.failures} attempts (${e.message}); pausing automatic retries until the next change.`);
+      }
     }
   }
 
@@ -283,7 +296,8 @@ class Store {
 
   /** Value `name` of bucket `bucket` changed (or was deleted). */
   changed(bucket, name) {
-    this.save();
+    this.failures = 0;
+    this.save(250);
   }
 
   /** Writes what's waiting, for a bot that is about to end. */
@@ -300,7 +314,8 @@ class Store {
       get: async (k, fallback) => (owns(bucket(), k) ? readOwn(bucket(), k) : fallback),
       has: async (k) => owns(bucket(), k),
       set: async (k, v) => {
-        putOwn(bucket(), k, v);
+        const clean = snapshot(v, 0, new WeakSet(), Infinity);
+        putOwn(bucket(), k, clean === undefined ? null : clean);
         this.changed(key, k);
       },
       delete: async (k) => {
@@ -308,8 +323,12 @@ class Store {
         this.changed(key, k);
       },
       inc: async (k, by = 1) => {
+        const delta = Number(by);
+        if (!Number.isFinite(delta)) throw new Error("Amount to add must be a valid number");
         const b = bucket();
-        const now = (Number(readOwn(b, k)) || 0) + Number(by);
+        const prev = Number(readOwn(b, k));
+        const now = (Number.isFinite(prev) ? prev : 0) + delta;
+        if (!Number.isFinite(now)) throw new Error("Stored number grew too large");
         putOwn(b, k, now);
         this.changed(key, k);
         return now;
@@ -317,7 +336,9 @@ class Store {
       push: async (k, v) => {
         const b = bucket();
         const was = readOwn(b, k);
-        const now = Array.isArray(was) ? [...was, v] : [v];
+        const clean = snapshot(v, 0, new WeakSet(), Infinity);
+        const item = clean === undefined ? null : clean;
+        const now = Array.isArray(was) ? [...was, item] : [item];
         putOwn(b, k, now);
         this.changed(key, k);
         return now;

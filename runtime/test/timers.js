@@ -9,7 +9,7 @@ const os = require("os");
 const path = require("path");
 const assert = require("assert");
 const { spawn } = require("child_process");
-const { Store, Timers } = require("../circuit-runtime.js");
+const { Store, Timers, snapshot } = require("../circuit-runtime.js");
 
 const root = path.join(__dirname, "..", "..");
 const blocks = {};
@@ -111,7 +111,31 @@ const has = (seen, text) => seen.some((s) => s.endsWith(text));
   assert.ok(warned.some((w) => w.includes('"nobody"')), warned.join("\n"));
   assert.deepStrictEqual(await timers.list(), []);
   await assert.rejects(timers.schedule({ name: "", due: Date.now() }), /needs a name/);
+  await assert.rejects(timers.schedule({ name: "bad-due", due: 1e20 }), /valid date/);
+  await assert.rejects(timers.schedule({ name: "bad-due", due: -1e20 }), /valid date/);
+  await assert.rejects(timers.schedule({ name: "bad-due", due: NaN }), /valid date/);
   await assert.rejects(timers.cancel({}), /Say which/);
+  await assert.rejects(timers.cancel({ id: "   ", key: "", name: "  " }), /Say which/);
+
+  // Trimming of name/key/id in schedule, list, cancel.
+  const added = await timers.schedule({ name: "  trimmed  ", due: Date.now() + 60000, key: "  k1  ", data: { s: new Set([1, 2n]), bad: new Date("bad") } });
+  assert.strictEqual(added.name, "trimmed");
+  assert.strictEqual(added.key, "k1");
+  assert.deepStrictEqual(added.data, { s: [1, "2"], bad: null });
+  assert.strictEqual((await timers.list("  trimmed  ")).length, 1);
+  assert.strictEqual(await timers.cancel({ id: ` ${added.id} `, key: " k1 ", name: " trimmed " }), 1);
+  assert.deepStrictEqual(await timers.list(), []);
+
+  // snapshot() guards Invalid Date, Set, BigInt, circular refs, while preserving shared sibling refs.
+  const shared = { x: 1 };
+  const loop = { id: "5" };
+  loop.self = loop;
+  assert.deepStrictEqual(snapshot({ d: new Date("nope"), set: new Set(["a", 3n]), pair: [shared, shared], loop }), {
+    d: null,
+    set: ["a", "3"],
+    pair: [{ x: 1 }, { x: 1 }],
+    loop: { id: "5", self: { id: "5" } },
+  });
   store.flush = () => {};
 
   console.log("timers test passed");

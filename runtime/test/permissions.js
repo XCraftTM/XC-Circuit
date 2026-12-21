@@ -9,6 +9,19 @@ const assert = require("assert");
 const { ungroupBlock } = require("../circuit-runtime.js");
 const discord = require("../../plugins/xc.discord/runtime/discord.js");
 
+/** Flattens a field's `choices` (including `{ Group: { value: "Label" } }` optgroups) to its valid choice keys. */
+function choiceKeys(choices) {
+  const keys = new Set();
+  for (const [k, v] of Object.entries(choices || {})) {
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      for (const sub of Object.keys(v)) keys.add(sub);
+    } else {
+      keys.add(k);
+    }
+  }
+  return keys;
+}
+
 // Every annotation names permissions the way Discord's flags do, and a list
 // per value points at a real field and real choices.
 let annotated = 0;
@@ -26,8 +39,9 @@ for (const plugin of ["xc.discord", "xc.fluxer"]) {
         for (const [field, byValue] of Object.entries(p)) {
           const choices = block.fields?.[field]?.choices;
           assert.ok(choices, `${block.id}: permissions by ${field}, which is no field with choices`);
+          const valid = choiceKeys(choices);
           for (const [value, list] of Object.entries(byValue)) {
-            assert.ok(value in choices, `${block.id}: ${field} has no choice ${value}`);
+            assert.ok(valid.has(value), `${block.id}: ${field} has no choice ${value}`);
             lists.push(list);
           }
         }
@@ -52,7 +66,8 @@ assert.match(discord.explainError({ code: 50013 }, webhooks, {}), /Manage Webhoo
 const lock = ungroupBlock(require("../../plugins/xc.discord/blocks/channels/lock_channel.js"));
 assert.match(discord.explainError({ code: 50013 }, lock, {}), /needs these: Manage Channels, Manage Roles\. Give its role them/);
 assert.match(discord.explainError({ code: 50001 }, lock, {}), /can't see this channel/);
-assert.strictEqual(discord.explainError({ code: 10008, message: "Unknown Message" }, lock, {}), null, "other errors stay as they are");
+assert.strictEqual(discord.explainError({ code: 999999, message: "Some Unknown Error" }, lock, {}), null, "unknown errors stay as they are");
+assert.deepStrictEqual([...choiceKeys({ GroupA: { a: "A", b: "B" }, c: "C" })].sort(), ["a", "b", "c"], "choiceKeys flattens optgroups");
 
 console.log(`${annotated} blocks with permissions checked`);
 console.log("permissions test passed");

@@ -10,9 +10,11 @@
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
+const { AsyncLocalStorage } = require("async_hooks");
 
 const ACTION_IN = "in";
 const PROTOCOL = "@@xc ";
+const MAX_CALL_DEPTH = 64;
 
 /** How the bot ends when it wants to be started again (the Restart block). */
 const EXIT_RESTART = 75;
@@ -42,6 +44,7 @@ class Runtime {
     this.conversions = new Map(); // pin type -> ways to turn other types into it
     this.fromIds = new Map(); // pin type -> (id, ctx) => its value with that id
     this.fromIdChecks = new Map(); // such a pin type -> its check: is this a real one?
+    this.typeChecks = new Map(); // pin type -> its check function (for all types, incl. subtypes)
     this.typeParents = new Map(); // pin type -> the type it extends
     this.libs = new Map(); // lib id -> api
     this.workspaces = new Map(); // key -> graph
@@ -53,6 +56,7 @@ class Runtime {
     this.signalHandlers = new Map();
     /** Call Workspace: name -> handlers that start a run and resolve to its return value. */
     this.callHandlers = new Map();
+    this.callScope = new AsyncLocalStorage();
     this.startHandlers = [];
     // Opened in start(), after the saved data was checked and backed up.
     this.store = null;
@@ -67,12 +71,12 @@ class Runtime {
 
   emit(type, data) {
     if (this.debug) {
-      process.stdout.write(PROTOCOL + JSON.stringify({ t: type, ...data }) + "\n");
+      process.stdout.write(PROTOCOL + hideSecrets(safeJson({ t: type, ...data })) + "\n");
     } else if ((type === "node" || type === "zone") && Date.now() < this.watch.until) {
       // Watched from afar: which blocks ran and what failed. The log is
       // printed anyway. Secrets are hidden here, before anything leaves
       // the machine the bot runs on.
-      process.stdout.write(PROTOCOL + hideSecrets(JSON.stringify({ t: type, ...data })) + "\n");
+      process.stdout.write(PROTOCOL + hideSecrets(safeJson({ t: type, ...data })) + "\n");
     }
   }
 
@@ -153,11 +157,12 @@ class Runtime {
     return null;
   }
 
-  /** The check of the type that `fromIdFor` finds values of (is it a real one?), or null. */
+  /** The check of `type` itself (or the nearest parent type that defines one), or null. */
   fromIdCheckFor(type) {
     let t = String(type || "").replace(/\?$/, "");
     for (let i = 0; i < 16 && t; i++) {
-      if (this.fromIds.has(t)) return this.fromIdChecks.get(t) ?? null;
+      if (this.typeChecks.has(t)) return this.typeChecks.get(t);
+      if (this.fromIdChecks.has(t)) return this.fromIdChecks.get(t);
       t = this.typeParents.get(t);
     }
     return null;
@@ -212,13 +217,20 @@ class Runtime {
     this.conversions = compileConversions(this.bundle.types, this.log);
     for (const [id, t] of Object.entries(this.bundle.types || {})) {
       if (t.extends) this.typeParents.set(id, t.extends);
+      if (t.check) {
+        try {
+          const check = (0, eval)(`(${t.check})`);
+          if (typeof check === "function") this.typeChecks.set(id, check);
+        } catch (e) {
+          this.log.warn(`Pin type ${id} check: ${e.message}`);
+        }
+      }
       if (!t.fromId) continue;
       try {
         const fn = (0, eval)(`(${t.fromId})`);
         if (typeof fn === "function") this.fromIds.set(id, fn);
         else this.log.warn(`Pin type ${id} fromId isn't a function`);
-        const check = t.check ? (0, eval)(`(${t.check})`) : null;
-        if (typeof check === "function") this.fromIdChecks.set(id, check);
+        if (this.typeChecks.has(id)) this.fromIdChecks.set(id, this.typeChecks.get(id));
       } catch (e) {
         this.log.warn(`Pin type ${id} fromId: ${e.message}`);
       }
@@ -271,7 +283,16 @@ class Runtime {
       }
     }
     if (!libFailed) {
-      for (const h of this.startHandlers) h({});
+      for (const h of this.startHandlers) {
+        try {
+          const res = h({});
+          if (res && typeof res.catch === "function") {
+            res.catch((e) => this.log.error(`A start handler failed: ${e && e.message ? e.message : e}${errorDetails(e)}`));
+          }
+        } catch (e) {
+          this.log.error(`A start handler failed: ${e && e.message ? e.message : e}${errorDetails(e)}`);
+        }
+      }
       await this.timers.start();
     }
     this.emit("ready", {});
@@ -282,7 +303,7 @@ class Runtime {
    * in and their abort signal. Each path carries its own, so blocks running
    * side by side never see each other's zones.
    */
-  ctxFor(run, node, path = NO_ZONES) {
+  ctxFor(run, node, path = NO_ZONES, resolved = null) {
     const rt = this;
     const graph = node.graph;
     const ctx = {
@@ -345,7 +366,20 @@ class Runtime {
         call: async (name, data) => {
           const handlers = rt.callHandlers.get(name) || [];
           if (!handlers.length) throw new Error(`Nothing is listening for the call "${name}" (add a When Called block)`);
-          const results = await Promise.all(handlers.map((h) => h(data || {})));
+          const parent = rt.callScope.getStore();
+          const depth = (parent ? parent.depth : 0) + 1;
+          if (depth > MAX_CALL_DEPTH) {
+            throw new Error(`Too many nested calls (${MAX_CALL_DEPTH} deep, calling "${name}") — check for a Call loop`);
+          }
+          let signal = path.signal;
+          if (parent && parent.signal) {
+            signal = signal ? AbortSignal.any([parent.signal, signal]) : parent.signal;
+          }
+          if (signal && signal.aborted) throw new Error("timed out");
+          const payload = data === undefined ? {} : data;
+          const results = await rt.callScope.run({ depth, signal, propagateError: true }, () =>
+            Promise.all(handlers.map((h) => h(payload))),
+          );
           return results[0];
         },
         onStart: (h) => rt.startHandlers.push(h),
@@ -369,15 +403,25 @@ class Runtime {
       require: (name) => rt.require(name),
       /** Project info: name, settings and project-editor data such as slashCommands. */
       project: rt.bundle.project,
-      /** Fills {placeholders} in text from the event, run variables and `vars`. */
-      fill: (text, vars) => fillTemplate(String(text ?? ""), run, vars || {}),
+      /** Fills ${…} in text from wired pins, explicit `vars`, the event, run variables and earlier outputs. */
+      fill: (text, vars) => {
+        const placed = resolved ? resolved.placed : {};
+        const ownFields = resolved ? resolved.fields : {};
+        if (!vars || (resolved && vars === resolved.fields)) {
+          return fillTemplate(String(text ?? ""), run, ownFields, placed);
+        }
+        return fillTemplate(String(text ?? ""), run, ownFields, { ...placed, ...vars });
+      },
     };
     for (const [id, api] of rt.libs) ctx[id] = api;
     return ctx;
   }
 
   fireSignal(name, data) {
-    for (const h of this.signalHandlers.get(name) || []) h(data || {});
+    const payload = data === undefined ? {} : data;
+    this.callScope.run(undefined, () => {
+      for (const h of this.signalHandlers.get(name) || []) h(payload);
+    });
   }
 
   /** An error nobody caught: On Error blocks, otherwise the log. */
@@ -441,8 +485,55 @@ const BLOCK_GROUPS = {
   info: ["name", "description", "author", "version", "docs", "deprecated"],
   search: ["category", "aliases", "tags"],
   look: ["icon", "width", "preview"],
-  requires: ["intents", "dependencies", "permissions"],
+  requires: ["intents", "dependencies", "permissions", "assets"],
 };
+
+/** Discord / REST error codes that genuinely mean "this id was not found". */
+const NOT_FOUND_CODES = new Set([10003, 10004, 10007, 10008, 10011, 10013]);
+
+function isNotFoundError(e) {
+  if (!e || typeof e !== "object") return false;
+  const status = e.status ?? e.httpStatus ?? e.statusCode;
+  if (status === 404) return true;
+  const code = Number(e.code);
+  return NOT_FOUND_CODES.has(code);
+}
+
+/** Ensures any thrown value (even a string, null or frozen Error) is an extensible Error. */
+function normalizeError(e) {
+  if (e instanceof Error && Object.isExtensible(e)) return e;
+  if (e && typeof e === "object") {
+    const msg = "message" in e && e.message != null ? String(e.message) : safeJson(e);
+    const err = new Error(msg);
+    try {
+      Object.assign(err, e);
+    } catch {}
+    if (typeof e.stack === "string") err.stack = e.stack;
+    return err;
+  }
+  return new Error(typeof e === "symbol" ? e.toString() : String(e ?? "Unknown error"));
+}
+
+/** Evaluates a field's `show: { field: [...] }` condition (matching circuit-core). */
+function showMatches(cond, fields, allDefs) {
+  if (!cond || typeof cond !== "object" || Array.isArray(cond)) return true;
+  for (const [key, expected] of Object.entries(cond)) {
+    const actual = key in fields && fields[key] !== undefined ? fields[key] : allDefs[key]?.default ?? null;
+    if (Array.isArray(expected)) {
+      if (!expected.includes(actual)) return false;
+    } else if (actual !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Human-readable label for a field in validation errors. */
+function fieldLabel(k, f) {
+  if (f && f.label) return f.label;
+  const s = String(k).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ");
+  return s ? s[0].toUpperCase() + s.slice(1) : k;
+}
 
 /** Moves the keys in a block's groups (`info`, `search`, …) to the top. */
 function ungroupBlock(block) {
@@ -500,16 +591,21 @@ class Graph {
   }
 
   trigger(node, outputs) {
+    const callCtx = this.rt.callScope ? this.rt.callScope.getStore() : undefined;
+    const initialPath = callCtx && callCtx.signal ? { zones: [], signal: callCtx.signal } : NO_ZONES;
+    const propagate = Boolean(callCtx && callCtx.propagateError);
     const run = new Run(this, outputs);
     run.setOutputs(node.id, outputs);
     this.rt.emit("node", { ws: this.key, node: node.id, phase: "enter", run: run.id });
     this.rt.emit("node", { ws: this.key, node: node.id, phase: "exit", run: run.id, ms: 0, outputs: this.rt.showsValues() ? previews(run.outputs.get(node.id)) : undefined });
     const ended = this.rt.runStarted(outputs);
-    return this.follow(run, node.id, "next")
+    return this.follow(run, node.id, "next", initialPath)
       .then(
         () => run.returned,
         (e) => {
-          this.rt.uncaught(e, e.__xcNode || node, node);
+          const err = normalizeError(e);
+          if (propagate) throw err;
+          this.rt.uncaught(err, err.__xcNode || node, node);
           return undefined;
         },
       )
@@ -541,57 +637,61 @@ class Graph {
     try {
       // A zone that timed out stops at its next block.
       if (path.signal && path.signal.aborted) throw new Error("timed out");
-      const fields = await node.resolve(run, new Map(), path);
-      const ctx = this.rt.ctxFor(run, node, path);
+      const resolved = await node.resolveWithPlaced(run, new Map(), path);
+      const ctx = this.rt.ctxFor(run, node, path, resolved);
       // Its own time, without the value blocks that worked out its inputs.
       const t0 = performance.now();
-      const result = await node.def.run({ fields, ctx, node: { id: node.id, workspace: this.key } });
+      const result = await node.def.run({ fields: resolved.fields, ctx, node: { id: node.id, workspace: this.key } });
       if (result && typeof result === "object") run.setOutputs(node.id, result);
       this.rt.emit("node", { ws: this.key, node: node.id, phase: "exit", run: run.id, ms: +(performance.now() - t0).toFixed(1), outputs: this.rt.showsValues() ? previews(run.outputs.get(node.id)) : undefined });
       if (!node.def.flows) await this.follow(run, node.id, "next", path);
     } catch (e) {
-      if (!e.__xcReported) {
-        e.__xcReported = true;
-        e.__xcNode = e.__xcNode || node;
-        this.rt.emit("node", { ws: this.key, node: node.id, phase: "error", run: run.id, error: String(e.message || e) });
+      const err = normalizeError(e);
+      if (!err.__xcReported) {
+        err.__xcReported = true;
+        err.__xcNode = err.__xcNode || node;
+        this.rt.emit("node", { ws: this.key, node: node.id, phase: "error", run: run.id, error: describeError(err, err.__xcNode).message });
       }
-      throw e;
+      throw err;
     }
   }
 
   async runZone(run, zoneId, entryId, path) {
     const zone = this.zones.get(zoneId);
     const attempts = 1 + Math.max(0, zone.retry || 0);
+    const timeoutMs = Number(zone.timeoutMs);
+    const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0;
     let lastError;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const controller = new AbortController();
       // An outer zone timing out stops this one too.
       const signal = path.signal ? AbortSignal.any([path.signal, controller.signal]) : controller.signal;
-      let timer;
+      const doneController = hasTimeout ? new AbortController() : null;
       try {
         const work = this.execute(run, entryId, { zones: [...path.zones, zoneId], signal });
-        if (zone.timeoutMs) {
+        if (hasTimeout) {
           // Attach a no-op rejection handler so an abandoned timed-out run never triggers unhandledRejection.
           work.catch(() => {});
-          const timeout = new Promise((_, reject) => {
-            timer = setTimeout(() => {
+          const timeout = UTIL.sleep(timeoutMs, doneController.signal).then(
+            () => {
               controller.abort();
-              reject(Object.assign(new Error(`timed out after ${zone.timeoutMs} ms`), { code: "TIMEOUT" }));
-            }, zone.timeoutMs);
-          });
+              throw Object.assign(new Error(`timed out after ${timeoutMs} ms`), { code: "TIMEOUT" });
+            },
+            () => new Promise(() => {}),
+          );
           await Promise.race([work, timeout]);
         } else {
           await work;
         }
-        clearTimeout(timer);
+        if (doneController) doneController.abort();
         this.rt.emit("zone", { ws: this.key, zone: zoneId, phase: "done", run: run.id });
         return this.follow(run, zoneId, "done", path);
       } catch (e) {
-        clearTimeout(timer);
+        if (doneController) doneController.abort();
         controller.abort();
-        lastError = e;
+        lastError = normalizeError(e);
         if (attempt < attempts) {
-          this.rt.log.warn(`${this.name} › Try ${zone.title || zoneId}: ${e.message} · retry ${attempt}/${attempts - 1}`);
+          this.rt.log.warn(`${this.name} › Try ${zone.title || zoneId}: ${lastError.message} · retry ${attempt}/${attempts - 1}`);
         }
       }
     }
@@ -612,31 +712,40 @@ class Graph {
    * two inputs gives both the same number. The next block reads it afresh,
    * so in a loop it can change on every pass.
    */
-  async read(run, nodeId, pin, memo = new Map(), path = NO_ZONES) {
+  async read(run, nodeId, pin, memo = new Map(), path = NO_ZONES, visiting = new Set()) {
     const done = run.outputs.get(nodeId);
     if (done && pin in done) return done[pin];
     const node = this.nodes.get(nodeId);
     if (!node) return undefined;
     if (node.def.kind !== "value") return done ? done[pin] : undefined;
+    if (visiting.has(nodeId)) {
+      const err = new Error(`Value blocks form a loop (${node.def.name || node.blockId} #${node.id} depends on itself)`);
+      err.__xcNode = node;
+      throw err;
+    }
     if (!memo.has(nodeId)) {
+      const nextVisiting = new Set(visiting);
+      nextVisiting.add(nodeId);
       memo.set(
         nodeId,
         (async () => {
-          const fields = await node.resolve(run, memo, path);
+          const resolved = await node.resolveWithPlaced(run, memo, path, nextVisiting);
           // Value blocks report their runs too, so the editor shows them glow and how long they took.
           this.rt.emit("node", { ws: this.key, node: node.id, phase: "enter", run: run.id });
           const t0 = performance.now();
           try {
-            const out = listsForCollections((await node.def.run({ fields, ctx: this.rt.ctxFor(run, node, path), node: { id: node.id, workspace: this.key } })) || {});
+            const ctx = this.rt.ctxFor(run, node, path, resolved);
+            const out = listsForCollections((await node.def.run({ fields: resolved.fields, ctx, node: { id: node.id, workspace: this.key } })) || {});
             this.rt.emit("node", { ws: this.key, node: node.id, phase: "exit", run: run.id, ms: +(performance.now() - t0).toFixed(1), outputs: this.rt.showsValues() ? previews(out) : undefined });
             return out;
           } catch (e) {
-            if (e && !e.__xcReported) {
-              e.__xcReported = true;
-              e.__xcNode = e.__xcNode || node;
-              this.rt.emit("node", { ws: this.key, node: node.id, phase: "error", run: run.id, error: String(e.message || e) });
+            const err = normalizeError(e);
+            if (!err.__xcReported) {
+              err.__xcReported = true;
+              err.__xcNode = err.__xcNode || node;
+              this.rt.emit("node", { ws: this.key, node: node.id, phase: "error", run: run.id, error: describeError(err, err.__xcNode).message });
             }
-            throw e;
+            throw err;
           }
         })(),
       );
@@ -654,59 +763,135 @@ class GraphNode {
     this.data = data;
   }
 
-  /** Inline values with defaults, as typed in the editor. */
+  /** Evaluates define() once (catching errors) and caches its { add, set, hide }. */
+  defineResult() {
+    if (this._defineResult) return this._defineResult;
+    const out = { add: {}, set: {}, hide: new Set() };
+    if (typeof this.def.define === "function") {
+      try {
+        const connected = {};
+        for (const [key, sources] of this.graph.inputs) {
+          const [nodeId, pin] = splitPin(key);
+          if (nodeId !== this.id) continue;
+          const src = sources[0];
+          const srcNode = src && this.graph.nodes.get(src.node);
+          const srcOut = srcNode?.def?.outputs?.[src.pin];
+          connected[pin] = srcOut?.type || "any";
+        }
+        const values = {};
+        for (const [k, f] of Object.entries(this.def.fields || {})) {
+          if (f && "default" in f) values[k] = f.default;
+        }
+        Object.assign(values, this.data.values || {});
+        const result = this.def.define({ values, connected, project: this.graph.rt.bundle.project || {} });
+        if (result && typeof result === "object") {
+          if (result.add && typeof result.add === "object") out.add = result.add;
+          if (result.set && typeof result.set === "object") out.set = result.set;
+          if (Array.isArray(result.hide)) out.hide = new Set(result.hide);
+        }
+      } catch {
+        // The editor showed the problem already; the block runs with what it has.
+      }
+    }
+    this._defineResult = out;
+    return out;
+  }
+
+  /** Unified field definitions: static fields + define().set + define().add. */
+  allFields() {
+    if (this._allFields) return this._allFields;
+    const { add, set } = this.defineResult();
+    const merged = {};
+    for (const [k, f] of Object.entries(this.def.fields || {})) {
+      if (!f) continue;
+      merged[k] = set[k] && typeof set[k] === "object" ? { ...f, ...set[k] } : f;
+    }
+    for (const [k, f] of Object.entries(add)) {
+      if (!f) continue;
+      if (k in merged) merged[k] = { ...merged[k], ...f };
+      else merged[k] = set[k] && typeof set[k] === "object" ? { ...f, ...set[k] } : f;
+    }
+    this._allFields = merged;
+    return merged;
+  }
+
+  /** Inline values with defaults (including dynamic fields from define()), as typed in the editor. */
   inline() {
     const out = {};
-    for (const [k, f] of Object.entries(this.def.fields || {})) {
+    for (const [k, f] of Object.entries(this.allFields())) {
       if (f && "default" in f) out[k] = f.default;
     }
     return Object.assign(out, this.data.values || {});
   }
 
-  /** Fields for run(): wires first, then inline values, with {placeholders} filled. */
-  async resolve(run, memo = new Map(), path = NO_ZONES) {
+  /** Fields for run(): wires first, then inline values, with ${…} filled. */
+  async resolve(run, memo = new Map(), path = NO_ZONES, visiting = new Set()) {
+    return (await this.resolveWithPlaced(run, memo, path, visiting)).fields;
+  }
+
+  /** Resolves inputs and returns both `fields` and wired non-field `placed` pins. */
+  async resolveWithPlaced(run, memo = new Map(), path = NO_ZONES, visiting = new Set()) {
+    const allDefs = this.allFields();
+    const { hide } = this.defineResult();
     const fields = this.inline();
     const wired = new Set();
     for (const [key, sources] of this.graph.inputs) {
       const [nodeId, pin] = splitPin(key);
       if (nodeId !== this.id) continue;
-      const values = await Promise.all(sources.map((s) => this.graph.read(run, s.node, s.pin, memo, path)));
-      const def = (this.def.fields || {})[pin];
-      fields[pin] = def && def.multi ? values.flat() : values[0];
-      if (def) fields[pin] = this.graph.rt.convert(fields[pin], def.type);
+      const values = await Promise.all(sources.map((s) => this.graph.read(run, s.node, s.pin, memo, path, visiting)));
+      const def = allDefs[pin];
+      fields[pin] = def && def.multi ? values.flatMap((v) => (isCollection(v) ? [...v.values()] : v instanceof Set ? [...v] : v)) : values[0];
       wired.add(pin);
     }
-    // Values wired into a text field's {name} inputs (pins that aren't fields).
+    // Values wired into a text field's ${name} inputs (pins that aren't fields).
     const placed = {};
-    for (const pin of wired) if (!(pin in (this.def.fields || {}))) placed[pin] = fields[pin];
+    for (const pin of wired) if (!(pin in allDefs)) placed[pin] = fields[pin];
     // An interaction or server left unconnected is the event's own, like the
     // editor shows it ("from the event"): no wire across the workspace for it.
     if (run && run.event) {
-      for (const [k, f] of [...Object.entries(this.def.fields || {}), ...Object.entries(this.addedFields())]) {
+      for (const [k, f] of Object.entries(allDefs)) {
         if (f && !wired.has(k) && isContextType(f.type) && (fields[k] == null || fields[k] === "") && run.event[k] != null) fields[k] = run.event[k];
       }
     }
-    for (const [k, f] of Object.entries(this.def.fields || {})) {
+    for (const [k, f] of Object.entries(allDefs)) {
       if (!f) continue;
       if (f.templateParts && !wired.has(k) && typeof fields[k] === "string") {
         // Kept apart, like a tagged template: the database blocks send the values as parameters.
-        fields[k] = templateParts(fields[k], run, fields, placed);
+        fields[k] = templateParts(fields[k], run, fields, placed, k);
         continue;
       }
       if (templated(f) && !wired.has(k) && typeof fields[k] === "string") {
         // A field for any kind of value that is one ${…} gets the value itself
         // (${#1.after} is the channel, not its name); text fields get text.
-        fields[k] = isAnyType(f) ? fillValue(fields[k], run, fields, placed) : fillTemplate(fields[k], run, fields, placed);
+        fields[k] = isAnyType(f) ? fillValue(fields[k], run, fields, placed, k) : fillTemplate(fields[k], run, fields, placed, k);
       }
+      // Coerce before convert so Collections, Sets and single values become Arrays before item conversions run.
       fields[k] = coerce(fields[k], f.type);
+      fields[k] = this.graph.rt.convert(fields[k], f.type);
       await this.findById(fields, k, f, run, path);
     }
-    // Inputs the block adds in define() (Send Message's channel): ids typed
-    // into them are looked up too. Their values are otherwise left as they are.
-    for (const [k, f] of Object.entries(this.addedFields())) {
-      if (f && !(k in (this.def.fields || {}))) await this.findById(fields, k, f, run, path);
+    // Validate visible required fields before calling block.run().
+    for (const [k, f] of Object.entries(allDefs)) {
+      if (!f || !f.required) continue;
+      if (hide.has(k) || !showMatches(f.show, fields, allDefs)) continue;
+      const v = fields[k];
+      const label = fieldLabel(k, f);
+      const baseType = String(f.type || "any").replace(/\?$/, "");
+      if (f.templateParts) {
+        const empty =
+          v == null ||
+          (typeof v === "string" && v.trim() === "") ||
+          (typeof v === "object" && Array.isArray(v.strings) && v.strings.join("").trim() === "" && (!v.values || v.values.length === 0));
+        if (empty) throw new Error(`${label} is missing`);
+      } else if (["text", "textarea", "string"].includes(baseType)) {
+        if (v == null || String(v).trim() === "") {
+          throw new Error(f.pin === "only" || wired.has(k) ? `${label} is missing (nothing was connected, or the connected block gave nothing)` : `${label} is missing`);
+        }
+      } else if (v == null) {
+        throw new Error(f.pin === "only" || f.pin === true || wired.has(k) ? `${label} is missing (nothing was connected, or the connected block gave nothing)` : `${label} is missing`);
+      }
     }
-    return fields;
+    return { fields, placed };
   }
 
   /**
@@ -720,8 +905,8 @@ class GraphNode {
     let value = fields[k];
     const find = this.graph.rt.fromIdFor(f.type);
     if (!find) return;
+    const check = this.graph.rt.fromIdCheckFor(f.type);
     if (value && typeof value === "object" && !Array.isArray(value)) {
-      const check = this.graph.rt.fromIdCheckFor(f.type);
       const id = value.id;
       let real = true;
       try {
@@ -739,8 +924,26 @@ class GraphNode {
     }
     const id = String(value).trim().replace(/^<[#@&!]*|>$/g, "");
     const ctx = this.graph.rt.ctxFor(run, this, path);
-    const found = /^[\w-]+$/.test(id) ? await Promise.resolve().then(() => find(id, ctx)).catch(() => null) : null;
-    if (!found) throw new Error(`${f.label || k}: no ${String(f.type).replace(/\?$/, "").split(".").pop().replace(/_/g, " ")} with the id "${value}"`);
+    let found = null;
+    if (/^[\w-]+$/.test(id)) {
+      try {
+        found = await Promise.resolve().then(() => find(id, ctx));
+      } catch (e) {
+        if (isNotFoundError(e)) found = null;
+        else throw e;
+      }
+    }
+    const typeName = String(f.type).replace(/\?$/, "").split(".").pop().replace(/_/g, " ");
+    if (!found) throw new Error(`${f.label || k}: no ${typeName} with the id "${value}"`);
+    if (check) {
+      let ok = false;
+      try {
+        ok = Boolean(check(found));
+      } catch {
+        ok = false;
+      }
+      if (!ok) throw new Error(`${f.label || k}: "${value}" isn't a ${typeName}`);
+    }
     fields[k] = found;
   }
 
@@ -749,16 +952,7 @@ class GraphNode {
    * editor shows them; worked out once. None when it has no define() or it fails.
    */
   addedFields() {
-    if (this.added) return this.added;
-    this.added = {};
-    if (typeof this.def.define !== "function") return this.added;
-    try {
-      const result = this.def.define({ values: this.inline(), connected: {}, project: this.graph.rt.bundle.project || {} });
-      if (result && typeof result.add === "object") this.added = result.add;
-    } catch {
-      // The editor showed the problem already; the block runs with what it has.
-    }
-    return this.added;
+    return this.defineResult().add;
   }
 }
 
@@ -777,11 +971,13 @@ class Run {
 }
 
 /**
- * A Collection (discord.js's and Fluxer's): a Map of things by their id,
- * which Discord libraries give for members, roles, channels, messages …
+ * A Collection (discord.js's Collection / LimitedCollection and Fluxer's
+ * Collection / _Collection): any Map subclass whose name ends with Collection.
  */
 function isCollection(value) {
-  return value instanceof Map && value.constructor?.name === "Collection";
+  if (!(value instanceof Map)) return false;
+  const name = value.constructor?.name || "";
+  return /Collection$/.test(name);
 }
 
 /**
@@ -823,33 +1019,64 @@ function isAnyType(f) {
 }
 
 /**
+ * Turns a template expression's result into text without throwing on Symbols,
+ * Object.create(null), Invalid Dates, BigInts or circular objects, and shows
+ * plain objects as JSON instead of "[object Object]".
+ */
+function stringifyValue(v, seen = new WeakSet()) {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "symbol") return v.toString();
+  if (typeof v !== "object") return String(v);
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? "" : v.toISOString();
+  if (Array.isArray(v)) {
+    if (seen.has(v)) return "[Circular]";
+    seen.add(v);
+    try {
+      return v.map((x) => stringifyValue(x, seen)).join(",");
+    } finally {
+      seen.delete(v);
+    }
+  }
+  if (typeof v.toString === "function" && v.toString !== Object.prototype.toString) {
+    try {
+      return String(v);
+    } catch {
+      return safeJson(v);
+    }
+  }
+  return safeJson(v);
+}
+
+/**
  * Like fillTemplate, but a text that is just one ${…} (spaces around it
  * allowed) gives the expression's value as it is: an object, a number, a
  * list. Anything else is filled in as text.
  */
-function fillValue(text, run, fields, placed = {}) {
+function fillValue(text, run, fields, placed = {}, excludeField) {
   const t = text.trim();
   if (t.startsWith("${") && expressionEnd(t, 2) === t.length - 1) {
     const expr = t.slice(2, -1);
     try {
-      return evaluate(expr, run, fields, placed);
+      return evaluate(expr, run, fields, placed, excludeField);
     } catch (e) {
       throw new Error(`\${${expr}}: ${e.message}`);
     }
   }
-  return fillTemplate(text, run, fields, placed);
+  return fillTemplate(text, run, fields, placed, excludeField);
 }
 
 /**
  * Fills each ${…} in a text with the value of the JavaScript expression in it.
  * Names in the expression are looked up in `placed` (values wired into the
- * text's inputs), the event, run variables, the block's fields and the latest
- * output of that name earlier in the run; other names are JavaScript's own
- * (Math, Date, JSON …). #4 is block #4's outputs in this run: ${#4.message.url}.
- * Empty values (null, undefined) give "". A mistake in an expression throws,
- * naming the expression.
+ * text's inputs), the event, run variables, the latest output of that name
+ * earlier in the run, and the block's fields (excluding the field currently
+ * being expanded); other names are JavaScript's own (Math, Date, JSON …).
+ * #4 is block #4's outputs in this run: ${#4.message.url}. Empty values
+ * (null, undefined) give "". A mistake in an expression throws, naming the
+ * expression.
  */
-function fillTemplate(text, run, fields, placed = {}) {
+function fillTemplate(text, run, fields, placed = {}, excludeField) {
   if (!text.includes("${")) return text;
   let out = "";
   let from = 0;
@@ -861,11 +1088,11 @@ function fillTemplate(text, run, fields, placed = {}) {
     out += text.slice(from, open);
     let value;
     try {
-      value = evaluate(expr, run, fields, placed);
+      value = evaluate(expr, run, fields, placed, excludeField);
     } catch (e) {
       throw new Error(`\${${expr}}: ${e.message}`);
     }
-    out += value == null ? "" : String(value);
+    out += stringifyValue(value);
     from = close + 1;
   }
 }
@@ -875,7 +1102,7 @@ function fillTemplate(text, run, fields, placed = {}) {
  * { strings, values }, with one more string than values (as a tagged
  * template gets them). SQL Query sends the values as parameters.
  */
-function templateParts(text, run, fields, placed = {}) {
+function templateParts(text, run, fields, placed = {}, excludeField) {
   const strings = [];
   const values = [];
   let from = 0;
@@ -889,7 +1116,7 @@ function templateParts(text, run, fields, placed = {}) {
     const expr = text.slice(open + 2, close);
     strings.push(text.slice(from, open));
     try {
-      values.push(evaluate(expr, run, fields, placed));
+      values.push(evaluate(expr, run, fields, placed, excludeField));
     } catch (e) {
       throw new Error(`\${${expr}}: ${e.message}`);
     }
@@ -952,7 +1179,7 @@ function blockReferences(expr) {
 // Each expression is compiled once (bounded so dynamic templates can't leak memory).
 const compiled = new Map();
 
-function evaluate(expr, run, fields, placed) {
+function evaluate(expr, run, fields, placed, excludeField) {
   const code = blockReferences(expr);
   let fn = compiled.get(code);
   if (!fn) {
@@ -962,11 +1189,15 @@ function evaluate(expr, run, fields, placed) {
     compiled.set(code, fn);
   }
   const lookup = (name) => {
-    if (owns(placed, name)) return placed[name];
+    if (placed && owns(placed, name)) return placed[name];
     if (run && run.event && owns(run.event, name)) return run.event[name];
-    if (run && run.vars.has(name)) return run.vars.get(name);
-    if (owns(fields, name)) return fields[name];
-    return run ? lastOutput(run, name) : NOT_FOUND;
+    if (run && run.vars && run.vars.has(name)) return run.vars.get(name);
+    if (run) {
+      const out = lastOutput(run, name);
+      if (out !== NOT_FOUND) return out;
+    }
+    if (fields && name !== excludeField && owns(fields, name)) return fields[name];
+    return NOT_FOUND;
   };
   const scope = new Proxy(Object.create(null), {
     has: (_, name) => typeof name === "string" && !name.startsWith("__") && lookup(name) !== NOT_FOUND,
@@ -1018,16 +1249,17 @@ function compileConversions(types, log) {
 function coerce(value, type) {
   if (value == null) return value;
   const t = String(type || "any").replace(/\?$/, "");
-  // A Collection where a list goes (from ${…}) is the list of its items.
+  // A Collection or Set where a list goes (from ${…} or a wire) is the list of its items.
   if (t.startsWith("list<") && isCollection(value)) return [...value.values()];
+  if (t.startsWith("list<") && value instanceof Set) return [...value];
   // One value where a list goes is a list of one (an embed into Embeds).
-  // Maps and Sets stay as they are: blocks walk those themselves.
+  // Plain Maps stay as they are: blocks walk those themselves.
   if (t.startsWith("list<") && !Array.isArray(value) && (typeof value !== "object" || typeof value[Symbol.iterator] !== "function")) return [value];
-  if ((t === "text" || t === "textarea") && typeof value !== "string" && typeof value !== "object") return String(value);
-  if ((t === "text" || t === "textarea") && typeof value === "object" && !Array.isArray(value) && value.toString !== Object.prototype.toString) {
+  if ((t === "text" || t === "textarea" || t === "string") && typeof value !== "string" && typeof value !== "object") return String(value);
+  if ((t === "text" || t === "textarea" || t === "string") && typeof value === "object" && !Array.isArray(value) && typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
     return String(value);
   }
-  if (t === "number" && typeof value === "string" && value.trim() !== "" && !isNaN(Number(value))) return Number(value);
+  if (t === "number" && typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);
   if (t === "boolean" && typeof value === "string") return !["", "false", "0", "no", "off"].includes(value.trim().toLowerCase());
   return value;
 }
@@ -1224,13 +1456,16 @@ async function prepareStoreFile(dataDir, rt) {
   const answer = await askUser(rt, "store-empty", question, choices);
   if (answer.startsWith("backup:")) {
     const chosen = valid.find((b) => `backup:${b.name}` === answer);
-    fs.copyFileSync(chosen.file, file);
-    rt.log.success(`Saved data restored from ${chosen.name}.`);
-  } else {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "{}\n");
-    rt.log.info("Saved data starts empty.");
+    if (chosen && fs.existsSync(chosen.file)) {
+      fs.copyFileSync(chosen.file, file);
+      rt.log.success(`Saved data restored from ${chosen.name}.`);
+      return;
+    }
+    rt.log.warn("The chosen backup is no longer available; starting with empty saved data.");
   }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{}\n");
+  rt.log.info("Saved data starts empty.");
 }
 
 /** Questions waiting for XC Circuit's answer (bots started from the editor). */
@@ -1324,12 +1559,14 @@ class Store {
       }
     }
     this.timer = null;
+    this.failures = 0;
+    this.maxFlushRetries = 6;
     openStores.add(this);
   }
 
-  save() {
+  save(delayMs = 250) {
     if (this.timer || this.readOnly) return;
-    this.timer = setTimeout(() => this.flush(), 250);
+    this.timer = setTimeout(() => this.flush(), delayMs);
   }
 
   /** Writes pending changes now. */
@@ -1364,13 +1601,21 @@ class Store {
         }
       }
       if (lastErr) throw lastErr;
+      this.failures = 0;
     } catch (e) {
       try {
         fs.rmSync(tmp, { force: true });
       } catch {}
-      this.save();
-      if (this.rt.log) this.rt.log.error(`Could not save stored data: ${e.message}`);
-      else console.error(`Could not save stored data: ${e.message}`);
+      this.failures = (this.failures || 0) + 1;
+      const maxRetries = this.maxFlushRetries ?? 6;
+      const logErr = (msg) => (this.rt && this.rt.log ? this.rt.log.error(msg) : console.error(msg));
+      if (this.failures <= maxRetries) {
+        const delay = Math.min(60_000, 250 * 2 ** this.failures);
+        this.save(delay);
+        logErr(`Could not save stored data (retry ${this.failures}/${maxRetries} in ${delay} ms): ${e.message}`);
+      } else {
+        logErr(`Could not save stored data after ${this.failures} attempts (${e.message}); pausing automatic retries until the next change.`);
+      }
     }
   }
 
@@ -1381,7 +1626,8 @@ class Store {
 
   /** Value `name` of bucket `bucket` changed (or was deleted). */
   changed(bucket, name) {
-    this.save();
+    this.failures = 0;
+    this.save(250);
   }
 
   /** Writes what's waiting, for a bot that is about to end. */
@@ -1398,7 +1644,8 @@ class Store {
       get: async (k, fallback) => (owns(bucket(), k) ? readOwn(bucket(), k) : fallback),
       has: async (k) => owns(bucket(), k),
       set: async (k, v) => {
-        putOwn(bucket(), k, v);
+        const clean = snapshot(v, 0, new WeakSet(), Infinity);
+        putOwn(bucket(), k, clean === undefined ? null : clean);
         this.changed(key, k);
       },
       delete: async (k) => {
@@ -1406,8 +1653,12 @@ class Store {
         this.changed(key, k);
       },
       inc: async (k, by = 1) => {
+        const delta = Number(by);
+        if (!Number.isFinite(delta)) throw new Error("Amount to add must be a valid number");
         const b = bucket();
-        const now = (Number(readOwn(b, k)) || 0) + Number(by);
+        const prev = Number(readOwn(b, k));
+        const now = (Number.isFinite(prev) ? prev : 0) + delta;
+        if (!Number.isFinite(now)) throw new Error("Stored number grew too large");
         putOwn(b, k, now);
         this.changed(key, k);
         return now;
@@ -1415,7 +1666,9 @@ class Store {
       push: async (k, v) => {
         const b = bucket();
         const was = readOwn(b, k);
-        const now = Array.isArray(was) ? [...was, v] : [v];
+        const clean = snapshot(v, 0, new WeakSet(), Infinity);
+        const item = clean === undefined ? null : clean;
+        const now = Array.isArray(was) ? [...was, item] : [item];
         putOwn(b, k, now);
         this.changed(key, k);
         return now;
@@ -1528,10 +1781,18 @@ class Databases {
     const kind = String(spec.kind || "mariadb");
     if (!DB_KINDS[kind] || kind === "sqlite") throw new Error(`A database given on a block is MariaDB / MySQL, PostgreSQL or MongoDB, not "${kind}".`);
     const text = (v) => (v === undefined || v === null ? "" : String(v).trim());
+    let port;
+    if (spec.port !== undefined && spec.port !== null && String(spec.port).trim() !== "" && Number(spec.port) !== 0) {
+      const p = Number(spec.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        throw new Error(`Port "${spec.port}" isn't valid: use a whole number from 1 to 65535 (or 0 for the default port).`);
+      }
+      port = p;
+    }
     const s = {
       kind,
       host: text(spec.host),
-      port: Number(spec.port) || undefined,
+      port,
       user: text(spec.user),
       database: text(spec.database),
       ssl: spec.ssl === true || spec.ssl === "true",
@@ -1705,13 +1966,17 @@ class Database {
   /** A value as the driver takes it. */
   value(v) {
     if (v === undefined || v === null) return null;
-    if (typeof v === "number" || typeof v === "string" || typeof v === "bigint") return v;
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    if (typeof v === "string" || typeof v === "bigint") return v;
     if (typeof v === "boolean") return this.kind === "sqlite" ? (v ? 1 : 0) : v;
-    if (v instanceof Date) return this.kind === "sqlite" ? v.toISOString() : v;
+    if (v instanceof Date) {
+      if (Number.isNaN(v.getTime())) return null;
+      return this.kind === "sqlite" ? v.toISOString() : v;
+    }
     if (Buffer.isBuffer(v)) return v;
     if (isEntity(v)) return v.id;
     if (!this.sql) return v;
-    return JSON.stringify(v);
+    return safeJson(v);
   }
 
   /** Runs SQL with its parameters: { rows, affected, id }. */
@@ -1731,11 +1996,13 @@ class Database {
         }
         case "sqlite": {
           const st = this.client.prepare(sql);
-          // Strip SQL comments and quoted literals before deciding whether the query returns rows.
+          // Strip SQL comments, quoted literals, and quoted identifiers before deciding whether the query returns rows.
           const stripped = String(sql)
             .replace(/\/\*[\s\S]*?\*\//g, " ")
             .replace(/--[^\r\n]*/g, " ")
-            .replace(/'(?:''|[^'])*'/g, "''");
+            .replace(/'(?:''|[^'])*'/g, "''")
+            .replace(/"(?:""|[^"])*"/g, '""')
+            .replace(/`(?:``|[^`])*`/g, "``");
           if (/^\s*(select|with|pragma|explain|values)\b/i.test(stripped) || /\breturning\b/i.test(stripped)) return { rows: st.all(...params).map(plain), affected: 0 };
           const r = st.run(...params);
           return { rows: [], affected: Number(r.changes) || 0, id: r.lastInsertRowid ? Number(r.lastInsertRowid) : undefined };
@@ -1784,8 +2051,10 @@ class Database {
   }
 
   limit(limit, offset) {
-    const n = Math.floor(Number(limit) || 0);
-    const skip = Math.floor(Number(offset) || 0);
+    const rawN = Number(limit);
+    const rawSkip = Number(offset);
+    const n = Number.isFinite(rawN) && rawN > 0 ? Math.floor(rawN) : 0;
+    const skip = Number.isFinite(rawSkip) && rawSkip > 0 ? Math.floor(rawSkip) : 0;
     if (n > 0) return ` LIMIT ${n}${skip > 0 ? ` OFFSET ${skip}` : ""}`;
     if (skip <= 0) return "";
     if (this.kind === "postgres") return ` OFFSET ${skip}`;
@@ -1798,8 +2067,10 @@ class Database {
       await this.connect();
       const opts = {};
       if (order) opts.sort = { [mongoName(order)]: desc ? -1 : 1 };
-      if (Number(offset) > 0) opts.skip = Math.floor(Number(offset));
-      if (Number(limit) > 0) opts.limit = Math.floor(Number(limit));
+      const rawSkip = Number(offset);
+      const rawLimit = Number(limit);
+      if (Number.isFinite(rawSkip) && rawSkip > 0) opts.skip = Math.floor(rawSkip);
+      if (Number.isFinite(rawLimit) && rawLimit > 0) opts.limit = Math.floor(rawLimit);
       return this.mongo(async () => (await this.db.collection(mongoName(table)).find(this.filter(where, any), opts).toArray()).map(mongoPlain));
     }
     const params = [];
@@ -1963,9 +2234,13 @@ function plain(row) {
   return { ...row };
 }
 
+const FORBIDDEN_MONGO_PARTS = new Set(["__proto__", "constructor", "prototype"]);
+
 function mongoName(name) {
   const n = String(name ?? "").trim();
-  if (!n || n.startsWith("$") || n.includes("\0")) throw new Error(`"${name}" can't be a collection or field name.`);
+  if (!n || n.startsWith("$") || n.includes("\0") || n.split(".").some((p) => FORBIDDEN_MONGO_PARTS.has(p))) {
+    throw new Error(`"${name}" can't be a collection or field name.`);
+  }
   return n;
 }
 
@@ -1981,7 +2256,7 @@ class DbStore extends Store {
   /** Opens the store in database `which`. The first time, store.json's values are copied in. */
   static async open(rt, which) {
     const store = Object.create(DbStore.prototype);
-    Object.assign(store, { rt, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false });
+    Object.assign(store, { rt, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false, failures: 0, maxFlushRetries: 6 });
     store.db = rt.databases.get(which);
     await store.db.prepareStore();
     const rows = await store.db.loadStore();
@@ -2020,18 +2295,19 @@ class DbStore extends Store {
 
   changed(bucket, name) {
     this.dirty.set(`${bucket}\u0000${name}`, [bucket, name]);
-    this.save();
+    this.failures = 0;
+    this.save(250);
   }
 
-  save() {
+  save(delayMs = 250) {
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.flushAll().catch(() => {});
-    }, 250);
+    }, delayMs);
   }
 
-  /** Writes the changed values; ones that fail stay waiting and are tried again. */
+  /** Writes the changed values; ones that fail stay waiting and are tried again with backoff. */
   async flushAll() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -2041,23 +2317,33 @@ class DbStore extends Store {
     const batch = [...this.dirty.values()];
     this.dirty.clear();
     this.writing = (async () => {
+      let failed = false;
       for (let i = 0; i < batch.length; i++) {
         const [bucket, name] = batch[i];
         const values = this.data[bucket];
         try {
           await this.db.writeStore(bucket, name, values && owns(values, name) ? readOwn(values, name) : undefined);
         } catch (e) {
+          failed = true;
           // Put this item AND all remaining unflushed items back so nothing is lost.
           for (let j = i; j < batch.length; j++) {
             const [b, n] = batch[j];
             const k = `${b}\u0000${n}`;
             if (!this.dirty.has(k)) this.dirty.set(k, [b, n]);
           }
-          this.rt.log.error(`Could not save stored data: ${e.message}`);
-          this.save();
+          this.failures = (this.failures || 0) + 1;
+          const maxRetries = this.maxFlushRetries ?? 6;
+          if (this.failures <= maxRetries) {
+            const delay = Math.min(60_000, 250 * 2 ** this.failures);
+            this.rt.log.error(`Could not save stored data (retry ${this.failures}/${maxRetries} in ${delay} ms): ${e.message}`);
+            this.save(delay);
+          } else {
+            this.rt.log.error(`Could not save stored data after ${this.failures} attempts (${e.message}); pausing automatic retries until the next change.`);
+          }
           break;
         }
       }
+      if (!failed) this.failures = 0;
     })();
     try {
       await this.writing;
@@ -2297,27 +2583,50 @@ const MAX_WAIT_MS = 2 ** 31 - 1;
  * message) as their own data (toJSON, or their plain fields), dates as ISO
  * text, and nothing circular or deeper than a few levels.
  */
-function snapshot(value, depth = 0, seen = new WeakSet()) {
+function snapshot(value, depth = 0, seen = new WeakSet(), maxItems = 1000) {
   if (value === null || value === undefined) return value ?? null;
   if (typeof value === "bigint") return value.toString();
-  if (typeof value !== "object") return typeof value === "function" ? undefined : value;
-  if (value instanceof Date) return value.toISOString();
-  if (seen.has(value) || depth > 5) return typeof value.id === "string" ? { id: value.id } : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "object") return typeof value === "function" || typeof value === "symbol" ? undefined : value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (seen.has(value) || depth > 8) return typeof value.id === "string" ? { id: value.id } : null;
   seen.add(value);
-  if (typeof value.toJSON === "function" && !(value instanceof Map)) {
-    try {
-      return snapshot(value.toJSON(), depth + 1, seen);
-    } catch {}
+  try {
+    if (typeof value.toJSON === "function" && !(value instanceof Map) && !(value instanceof Set)) {
+      try {
+        return snapshot(value.toJSON(), depth + 1, seen, maxItems);
+      } catch {}
+    }
+    if (Array.isArray(value)) {
+      const items = Number.isFinite(maxItems) ? value.slice(0, maxItems) : value;
+      return items.map((v) => snapshot(v, depth + 1, seen, maxItems) ?? null);
+    }
+    if (value instanceof Set) {
+      const items = Number.isFinite(maxItems) ? [...value].slice(0, maxItems) : [...value];
+      return items.map((v) => snapshot(v, depth + 1, seen, maxItems) ?? null);
+    }
+    if (value instanceof Map) {
+      const entries = Number.isFinite(maxItems) ? [...value].slice(0, maxItems) : [...value];
+      return Object.fromEntries(entries.map(([k, v]) => [String(k), snapshot(v, depth + 1, seen, maxItems) ?? null]));
+    }
+    const proto = Object.getPrototypeOf(value);
+    const plain = proto === Object.prototype || proto === null;
+    const out = {};
+    for (const k of Object.keys(value)) {
+      if (!plain && (k.startsWith("_") || k === "client")) continue;
+      let raw;
+      try {
+        raw = readOwn(value, k);
+      } catch {
+        continue;
+      }
+      const s = snapshot(raw, depth + 1, seen, maxItems);
+      if (s !== undefined) putOwn(out, k, s);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  if (Array.isArray(value)) return value.slice(0, 1000).map((v) => snapshot(v, depth + 1, seen) ?? null);
-  if (value instanceof Map) return Object.fromEntries([...value].slice(0, 1000).map(([k, v]) => [String(k), snapshot(v, depth + 1, seen)]));
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (k.startsWith("_") || k === "client") continue;
-    const s = snapshot(v, depth + 1, seen);
-    if (s !== undefined) out[k] = s;
-  }
-  return out;
 }
 
 class Timers {
@@ -2350,11 +2659,12 @@ class Timers {
     name = String(name ?? "").trim();
     if (!name) throw new Error("A timer needs a name, which On Scheduled listens for");
     const at = due instanceof Date ? due.getTime() : Number(due);
-    if (!Number.isFinite(at)) throw new Error("A timer needs a time to run at");
+    if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) throw new Error("A timer needs a valid date/time to run at");
+    const cleanKey = key != null ? String(key).trim() : "";
     let replaced = 0;
-    if (key) replaced = await this.cancel({ key: String(key) });
+    if (cleanKey) replaced = await this.cancel({ key: cleanKey });
     const t = { id: UTIL.id(12), name, due: Math.round(at), data: snapshot(data), created: Date.now() };
-    if (key) t.key = String(key);
+    if (cleanKey) t.key = cleanKey;
     await this.scope.set(t.id, t);
     if (this.started) this.arm(t);
     return { ...t, replaced: replaced > 0 };
@@ -2384,10 +2694,13 @@ class Timers {
 
   /** Removes timers by id, key or name (all of these that are given must match); gives how many. */
   async cancel({ id, key, name } = {}) {
-    if (id == null && key == null && name == null) throw new Error("Say which timers: an id, a key or a name");
+    const cleanId = id != null ? String(id).trim() : null;
+    const cleanKey = key != null ? String(key).trim() : null;
+    const cleanName = name != null ? String(name).trim() : null;
+    if (!cleanId && !cleanKey && !cleanName) throw new Error("Say which timers: an id, a key or a name");
     let count = 0;
     for (const t of await this.list()) {
-      if ((id != null && t.id !== String(id)) || (key != null && t.key !== String(key)) || (name != null && t.name !== String(name))) continue;
+      if ((cleanId && t.id !== cleanId) || (cleanKey && t.key !== cleanKey) || (cleanName && t.name !== cleanName)) continue;
       clearTimeout(this.armed.get(t.id));
       this.armed.delete(t.id);
       await this.scope.delete(t.id);
@@ -2398,11 +2711,12 @@ class Timers {
 
   /** The waiting timers (of one name, if given), soonest first. */
   async list(name) {
+    const filter = name == null ? "" : String(name).trim();
     const s = this.scope;
     const out = [];
     for (const k of await s.keys()) {
       const t = await s.get(k);
-      if (t && typeof t === "object" && t.id && (name == null || name === "" || t.name === name)) out.push(t);
+      if (t && typeof t === "object" && t.id && (!filter || t.name === filter)) out.push(t);
     }
     return out.sort((a, b) => a.due - b.due);
   }
@@ -2511,13 +2825,27 @@ function stripAuthHeaders(headers) {
   return out;
 }
 
+/** Strips body-describing headers when a redirect changes POST/PUT to GET. */
+function stripBodyHeaders(headers) {
+  if (!headers) return headers;
+  const out = {};
+  const entries = headers instanceof Headers ? [...headers.entries()] : Array.isArray(headers) ? headers : Object.entries(headers);
+  for (const [k, v] of entries) {
+    if (!/^(content-length|content-type|content-encoding|content-language|content-location|transfer-encoding)$/i.test(k)) out[k] = v;
+  }
+  return out;
+}
+
 /**
  * Performs one HTTP(S) request pinned to a validated DNS lookup (eliminating
  * DNS-rebinding TOCTOU between checkPublic and the actual TCP connect).
  */
 function pinnedPublicRequest(url, init, records, maxBytes) {
   const u = new URL(url);
+  const net = require("net");
+  const zlib = require("zlib");
   const mod = u.protocol === "https:" ? require("https") : require("http");
+  const host = u.hostname.replace(/^\[|\]$/g, "");
   const mb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
   const tooBig = () => new Error(`${u.host} sent more than ${mb} MB`);
   return new Promise((resolve, reject) => {
@@ -2527,13 +2855,42 @@ function pinnedPublicRequest(url, init, records, maxBytes) {
       const entries = init.headers instanceof Headers ? [...init.headers.entries()] : Array.isArray(init.headers) ? init.headers : Object.entries(init.headers);
       for (const [k, v] of entries) reqHeaders[k] = v;
     }
+    let payload = null;
+    if (init.body !== undefined && init.body !== null) {
+      if (typeof init.body === "string" || Buffer.isBuffer(init.body)) {
+        payload = init.body;
+      } else if (init.body instanceof URLSearchParams) {
+        payload = init.body.toString();
+        if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-type")) {
+          reqHeaders["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8";
+        }
+      } else if (ArrayBuffer.isView(init.body)) {
+        payload = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+      } else if (init.body instanceof ArrayBuffer) {
+        payload = Buffer.from(init.body);
+      } else {
+        payload = Buffer.from(String(init.body));
+      }
+    }
+    let done = false;
+    const settleReject = (err) => {
+      if (done) return;
+      done = true;
+      reject(err);
+    };
+    const settleResolve = (val) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
     const req = mod.request(
       u,
       {
         method: init.method || "GET",
         headers: reqHeaders,
         signal: init.signal,
-        servername: u.protocol === "https:" ? u.hostname : undefined,
+        // Omit TLS SNI when host is an IP literal (RFC 6066).
+        servername: u.protocol === "https:" && !net.isIP(host) ? host : undefined,
         lookup: (_hostname, opts, cb) => {
           if (typeof opts === "function") return opts(null, picked.address, picked.family);
           if (opts && opts.all) return cb(null, records);
@@ -2551,30 +2908,51 @@ function pinnedPublicRequest(url, init, records, maxBytes) {
         const wrapped = { status, statusText: res.statusMessage || "", ok: status >= 200 && status < 300, headers, url };
         if (status >= 300 && status < 400 && headers.get("location")) {
           res.resume();
-          return resolve({ res: wrapped, body: Buffer.alloc(0) });
+          return settleResolve({ res: wrapped, body: Buffer.alloc(0) });
         }
-        if (Number(headers.get("content-length")) > maxBytes) {
+        const enc = (headers.get("content-encoding") || "").toLowerCase().trim();
+        let stream = res;
+        let compressed = false;
+        if (enc === "gzip" || enc === "x-gzip") {
+          compressed = true;
+          stream = res.pipe(zlib.createGunzip());
+        } else if (enc === "deflate") {
+          compressed = true;
+          stream = res.pipe(zlib.createInflate());
+        } else if (enc === "br") {
+          compressed = true;
+          stream = res.pipe(zlib.createBrotliDecompress());
+        }
+        const fail = (err) => {
+          if (stream !== res) stream.destroy();
           res.destroy();
-          return reject(tooBig());
+          settleReject(err);
+        };
+        if (!compressed && Number(headers.get("content-length")) > maxBytes) {
+          return fail(tooBig());
+        }
+        if (compressed) {
+          let rawSize = 0;
+          const rawLimit = Math.max(maxBytes * 2, maxBytes + 65536);
+          res.on("data", (chunk) => {
+            rawSize += chunk.length;
+            if (rawSize > rawLimit) fail(tooBig());
+          });
+          res.on("error", fail);
         }
         const chunks = [];
         let size = 0;
-        res.on("data", (chunk) => {
+        stream.on("data", (chunk) => {
           size += chunk.length;
-          if (size > maxBytes) {
-            res.destroy();
-            return reject(tooBig());
-          }
+          if (size > maxBytes) return fail(tooBig());
           chunks.push(chunk);
         });
-        res.on("end", () => resolve({ res: wrapped, body: Buffer.concat(chunks) }));
-        res.on("error", reject);
+        stream.on("end", () => settleResolve({ res: wrapped, body: Buffer.concat(chunks) }));
+        stream.on("error", fail);
       },
     );
-    req.on("error", reject);
-    if (init.body !== undefined && init.body !== null) {
-      req.write(typeof init.body === "string" || Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body));
-    }
+    req.on("error", settleReject);
+    if (payload !== null) req.write(payload);
     req.end();
   });
 }
@@ -2607,9 +2985,15 @@ async function guardedFetch(url, init = {}, { publicOnly = false, maxBytes = 10 
       if (nextUrl.origin !== prevOrigin && reqInit.headers) {
         reqInit = { ...reqInit, headers: stripAuthHeaders(reqInit.headers) };
       }
-      // A redirect turns a POST into a GET, as browsers do.
-      if (res.status === 303 || ((res.status === 301 || res.status === 302) && reqInit.method && reqInit.method !== "GET")) {
-        reqInit = { ...reqInit, method: "GET", body: undefined };
+      // A redirect turns a POST into a GET, as browsers do, stripping body headers.
+      const method = (reqInit.method || "GET").toUpperCase();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method !== "GET" && method !== "HEAD")) {
+        reqInit = {
+          ...reqInit,
+          method: res.status === 303 && method === "HEAD" ? "HEAD" : "GET",
+          body: undefined,
+          headers: stripBodyHeaders(reqInit.headers),
+        };
       }
       continue;
     }
@@ -2641,8 +3025,181 @@ async function guardedFetch(url, init = {}, { publicOnly = false, maxBytes = 10 
   }
 }
 
+/** setTimeout overflows past 2^31 - 1 ms (~24.8 days); longer waits are split. */
+const MAX_SLEEP_MS = 2 ** 31 - 1;
+
+/** Waits `ms` ms, splitting >24.8-day waits and stopping cleanly when `signal` aborts. */
+function sleep(ms, signal) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return Promise.reject(new Error("Wait time must be a finite number"));
+  const abortErr = () => {
+    if (signal && signal.reason !== undefined) return signal.reason;
+    const e = new Error("Aborted");
+    e.name = "AbortError";
+    return e;
+  };
+  if (signal && signal.aborted) return Promise.reject(abortErr());
+  let remaining = Math.max(0, n);
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const onAbort = () => {
+      clearTimeout(timer);
+      timer = null;
+      reject(abortErr());
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    const step = () => {
+      if (signal && signal.aborted) return;
+      const chunk = Math.min(remaining, MAX_SLEEP_MS);
+      remaining -= chunk;
+      timer = setTimeout(() => {
+        timer = null;
+        if (remaining > 0) return step();
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, chunk);
+    };
+    step();
+  });
+}
+
+/** Runs `fn` every `ms` ms via chunked recursive setTimeout (safe past 24.8 days); returns a stop function. */
+function safeInterval(fn, ms, signal) {
+  const interval = Number(ms);
+  if (!Number.isFinite(interval) || interval <= 0) {
+    throw new Error("Interval must be a positive finite number");
+  }
+  let stopped = Boolean(signal && signal.aborted);
+  let timer = null;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    timer = null;
+    if (signal) signal.removeEventListener("abort", stop);
+  };
+  if (stopped) return stop;
+  if (signal) signal.addEventListener("abort", stop, { once: true });
+  const schedule = (remaining) => {
+    if (stopped) return;
+    const chunk = Math.min(remaining, MAX_SLEEP_MS);
+    const left = remaining - chunk;
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) return;
+      if (left > 0) return schedule(left);
+      schedule(interval);
+      fn();
+    }, chunk);
+  };
+  schedule(interval);
+  return stop;
+}
+
+/** Normalizes Arrays, Maps/Collections (values), Sets and non-string iterables into an Array. */
+function asList(v) {
+  if (v == null) return [];
+  if (Array.isArray(v)) return v;
+  if (v instanceof Map) return [...v.values()];
+  if (v instanceof Set) return [...v];
+  if (typeof v === "object" && !(v instanceof String) && typeof v[Symbol.iterator] === "function") return [...v];
+  return [v];
+}
+
+/** JSON.stringify that handles circular references, BigInt, Symbols and Invalid Dates without crashing. */
+function safeJson(v, space) {
+  const ancestors = [];
+  try {
+    const out = JSON.stringify(
+      v,
+      function (_key, val) {
+        if (typeof val === "bigint") return val.toString();
+        if (val instanceof Date && Number.isNaN(val.getTime())) return null;
+        if (typeof val === "symbol") return val.toString();
+        if (val && typeof val === "object") {
+          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) ancestors.pop();
+          if (ancestors.includes(val)) return "[Circular]";
+          ancestors.push(val);
+        }
+        return val;
+      },
+      space,
+    );
+    return out === undefined ? "null" : out;
+  } catch {
+    try {
+      return String(v);
+    } catch {
+      return "[Object]";
+    }
+  }
+}
+
+/** Resolves `p` inside `<dataDir>/files`, blocking path traversal and symlink escapes. */
+function safeFilePath(dataDir, p) {
+  const root = path.resolve(dataDir || process.cwd(), "files");
+  const raw = String(p ?? "").trim();
+  if (raw.includes("\0")) throw new Error(`"${p}" isn't a valid file path`);
+  if (path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw)) {
+    throw new Error(`"${p}" is a path on the computer: use one inside the bot's files folder, such as notes/today.txt`);
+  }
+  const within = (candidate, base) => {
+    const rel = path.relative(base, candidate);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  };
+  const full = path.resolve(root, raw);
+  if (!within(full, root)) {
+    throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+  }
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    try {
+      realRoot = path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+    } catch {}
+  }
+  // Walk up to the deepest existing ancestor to catch symlinks (including dangling ones) escaping realRoot.
+  let probe = full;
+  const tail = [];
+  for (;;) {
+    try {
+      const realProbe = fs.realpathSync(probe);
+      const resolved = tail.length ? path.join(realProbe, ...tail.reverse()) : realProbe;
+      if (!within(resolved, realRoot)) {
+        throw new Error(`"${p}" points outside the bot's files folder`);
+      }
+      break;
+    } catch (e) {
+      if (e && e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+      // A dangling symlink causes realpathSync to throw ENOENT; check its target explicitly.
+      try {
+        const st = fs.lstatSync(probe);
+        if (st.isSymbolicLink()) {
+          const linkTarget = path.resolve(path.dirname(probe), fs.readlinkSync(probe));
+          if (!within(linkTarget, root) && !within(linkTarget, realRoot)) {
+            throw new Error(`"${p}" points outside the bot's files folder`);
+          }
+        }
+      } catch (le) {
+        if (le && le.code !== "ENOENT" && le.code !== "ENOTDIR") throw le;
+      }
+      if (probe === root) break;
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      tail.push(path.basename(probe));
+      probe = parent;
+    }
+  }
+  return full;
+}
+
 const UTIL = {
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep,
+  safeInterval,
+  asList,
+  safeJson,
+  safeFilePath,
   /** fetch() with a size limit and, with publicOnly, only public addresses (redirects too): { res, body }. */
   fetch: guardedFetch,
   /** Throws unless a web address is public (not this computer or a private network). */
@@ -2684,7 +3241,12 @@ function comparable(v) {
 }
 
 function textOf(v, ignoreCase) {
-  const s = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  let s;
+  if (v == null) s = "";
+  else if (v instanceof Date) s = Number.isNaN(v.getTime()) ? "" : v.toISOString();
+  else if (typeof v === "object") s = safeJson(v);
+  else if (typeof v === "symbol") s = v.toString();
+  else s = String(v);
   return ignoreCase ? s.toLowerCase() : s;
 }
 
@@ -2709,6 +3271,7 @@ function bigPair(a, b) {
 function same(a, b, ignoreCase) {
   a = comparable(a);
   b = comparable(b);
+  if ((typeof a === "number" && Number.isNaN(a)) || (typeof b === "number" && Number.isNaN(b))) return false;
   if (a == null || b == null) return (a ?? "") === (b ?? "");
   const big = bigPair(a, b);
   if (big) return big[0] === big[1];
@@ -2721,6 +3284,7 @@ function same(a, b, ignoreCase) {
 function order(a, b, ignoreCase) {
   a = comparable(a);
   b = comparable(b);
+  if ((typeof a === "number" && Number.isNaN(a)) || (typeof b === "number" && Number.isNaN(b))) return NaN;
   const big = bigPair(a, b);
   if (big) return big[0] === big[1] ? 0 : big[0] > big[1] ? 1 : -1;
   const [x, y] = [asNumber(a), asNumber(b)];
@@ -2730,18 +3294,24 @@ function order(a, b, ignoreCase) {
 
 function isEmpty(v) {
   if (v == null) return true;
+  if (v instanceof Date) return Number.isNaN(v.getTime());
   if (typeof v === "string") return v.trim() === "";
   if (Array.isArray(v)) return v.length === 0;
   if (typeof v.size === "number") return v.size === 0;
-  if (typeof v === "object" && !(v instanceof Date)) return Object.keys(v).length === 0;
+  if (typeof v === "object") return Object.keys(v).length === 0;
   return false;
 }
 
 /** `/pattern/flags` or a plain pattern. */
 function pattern(p, ignoreCase) {
-  const m = /^\/(.*)\/([a-z]*)$/s.exec(String(p ?? ""));
-  const [source, flags] = m ? [m[1], m[2]] : [String(p ?? ""), ""];
-  return new RegExp(source, ignoreCase && !flags.includes("i") ? flags + "i" : flags);
+  const raw = textOf(p, false);
+  const m = /^\/(.*)\/([a-z]*)$/s.exec(raw);
+  const [source, flags] = m ? [m[1], m[2]] : [raw, ""];
+  try {
+    return new RegExp(source, ignoreCase && !flags.includes("i") ? flags + "i" : flags);
+  } catch (e) {
+    throw new Error(`Invalid pattern "${raw}": ${e.message}`);
+  }
 }
 
 function contains(a, b, ignoreCase) {
@@ -2749,7 +3319,7 @@ function contains(a, b, ignoreCase) {
   if (a instanceof Map || (a && typeof a.has === "function" && typeof a.values === "function")) {
     return a.has(comparable(b)) || [...a.values()].some((x) => same(x, b, ignoreCase));
   }
-  if (a && typeof a === "object") return Object.prototype.hasOwnProperty.call(a, String(b));
+  if (a && typeof a === "object") return Object.prototype.hasOwnProperty.call(a, textOf(b, false));
   return textOf(a, ignoreCase).includes(textOf(b, ignoreCase));
 }
 
@@ -2785,7 +3355,7 @@ function compare(a, check, b, { c, ignoreCase = false } = {}) {
     case "matches":
       return pattern(b, ignoreCase).test(textOf(a, false));
     case "one_of": {
-      const options = Array.isArray(b) ? b : String(b ?? "").split(",").map((s) => s.trim());
+      const options = Array.isArray(b) ? b : textOf(b, false).split(",").map((s) => s.trim());
       return options.some((o) => same(a, o, ignoreCase));
     }
     case "empty":
@@ -3177,4 +3747,4 @@ module.exports = {
   restartWait,
   dotEnvValue,
   hideSecrets,
-  isPrivateAddress, guardedFetch, start, ungroupBlock, fillTemplate, fillValue, templated, isContextType, templateParts, snapshot, Timers, coerce, listsForCollections, compare, preview, Store, DbStore, Database, Databases, backupStore, listStoreBackups, prepareStoreFile, BACKUPS_KEPT };
+  isPrivateAddress, guardedFetch, pinnedPublicRequest, stripBodyHeaders, start, ungroupBlock, fillTemplate, fillValue, templated, isContextType, templateParts, snapshot, Timers, coerce, listsForCollections, compare, preview, UTIL, Store, DbStore, Database, Databases, backupStore, listStoreBackups, prepareStoreFile, BACKUPS_KEPT };

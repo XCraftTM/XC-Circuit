@@ -88,13 +88,27 @@ function stripAuthHeaders(headers) {
   return out;
 }
 
+/** Strips body-describing headers when a redirect changes POST/PUT to GET. */
+function stripBodyHeaders(headers) {
+  if (!headers) return headers;
+  const out = {};
+  const entries = headers instanceof Headers ? [...headers.entries()] : Array.isArray(headers) ? headers : Object.entries(headers);
+  for (const [k, v] of entries) {
+    if (!/^(content-length|content-type|content-encoding|content-language|content-location|transfer-encoding)$/i.test(k)) out[k] = v;
+  }
+  return out;
+}
+
 /**
  * Performs one HTTP(S) request pinned to a validated DNS lookup (eliminating
  * DNS-rebinding TOCTOU between checkPublic and the actual TCP connect).
  */
 function pinnedPublicRequest(url, init, records, maxBytes) {
   const u = new URL(url);
+  const net = require("net");
+  const zlib = require("zlib");
   const mod = u.protocol === "https:" ? require("https") : require("http");
+  const host = u.hostname.replace(/^\[|\]$/g, "");
   const mb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
   const tooBig = () => new Error(`${u.host} sent more than ${mb} MB`);
   return new Promise((resolve, reject) => {
@@ -104,13 +118,42 @@ function pinnedPublicRequest(url, init, records, maxBytes) {
       const entries = init.headers instanceof Headers ? [...init.headers.entries()] : Array.isArray(init.headers) ? init.headers : Object.entries(init.headers);
       for (const [k, v] of entries) reqHeaders[k] = v;
     }
+    let payload = null;
+    if (init.body !== undefined && init.body !== null) {
+      if (typeof init.body === "string" || Buffer.isBuffer(init.body)) {
+        payload = init.body;
+      } else if (init.body instanceof URLSearchParams) {
+        payload = init.body.toString();
+        if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-type")) {
+          reqHeaders["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8";
+        }
+      } else if (ArrayBuffer.isView(init.body)) {
+        payload = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+      } else if (init.body instanceof ArrayBuffer) {
+        payload = Buffer.from(init.body);
+      } else {
+        payload = Buffer.from(String(init.body));
+      }
+    }
+    let done = false;
+    const settleReject = (err) => {
+      if (done) return;
+      done = true;
+      reject(err);
+    };
+    const settleResolve = (val) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
     const req = mod.request(
       u,
       {
         method: init.method || "GET",
         headers: reqHeaders,
         signal: init.signal,
-        servername: u.protocol === "https:" ? u.hostname : undefined,
+        // Omit TLS SNI when host is an IP literal (RFC 6066).
+        servername: u.protocol === "https:" && !net.isIP(host) ? host : undefined,
         lookup: (_hostname, opts, cb) => {
           if (typeof opts === "function") return opts(null, picked.address, picked.family);
           if (opts && opts.all) return cb(null, records);
@@ -128,30 +171,51 @@ function pinnedPublicRequest(url, init, records, maxBytes) {
         const wrapped = { status, statusText: res.statusMessage || "", ok: status >= 200 && status < 300, headers, url };
         if (status >= 300 && status < 400 && headers.get("location")) {
           res.resume();
-          return resolve({ res: wrapped, body: Buffer.alloc(0) });
+          return settleResolve({ res: wrapped, body: Buffer.alloc(0) });
         }
-        if (Number(headers.get("content-length")) > maxBytes) {
+        const enc = (headers.get("content-encoding") || "").toLowerCase().trim();
+        let stream = res;
+        let compressed = false;
+        if (enc === "gzip" || enc === "x-gzip") {
+          compressed = true;
+          stream = res.pipe(zlib.createGunzip());
+        } else if (enc === "deflate") {
+          compressed = true;
+          stream = res.pipe(zlib.createInflate());
+        } else if (enc === "br") {
+          compressed = true;
+          stream = res.pipe(zlib.createBrotliDecompress());
+        }
+        const fail = (err) => {
+          if (stream !== res) stream.destroy();
           res.destroy();
-          return reject(tooBig());
+          settleReject(err);
+        };
+        if (!compressed && Number(headers.get("content-length")) > maxBytes) {
+          return fail(tooBig());
+        }
+        if (compressed) {
+          let rawSize = 0;
+          const rawLimit = Math.max(maxBytes * 2, maxBytes + 65536);
+          res.on("data", (chunk) => {
+            rawSize += chunk.length;
+            if (rawSize > rawLimit) fail(tooBig());
+          });
+          res.on("error", fail);
         }
         const chunks = [];
         let size = 0;
-        res.on("data", (chunk) => {
+        stream.on("data", (chunk) => {
           size += chunk.length;
-          if (size > maxBytes) {
-            res.destroy();
-            return reject(tooBig());
-          }
+          if (size > maxBytes) return fail(tooBig());
           chunks.push(chunk);
         });
-        res.on("end", () => resolve({ res: wrapped, body: Buffer.concat(chunks) }));
-        res.on("error", reject);
+        stream.on("end", () => settleResolve({ res: wrapped, body: Buffer.concat(chunks) }));
+        stream.on("error", fail);
       },
     );
-    req.on("error", reject);
-    if (init.body !== undefined && init.body !== null) {
-      req.write(typeof init.body === "string" || Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body));
-    }
+    req.on("error", settleReject);
+    if (payload !== null) req.write(payload);
     req.end();
   });
 }
@@ -184,9 +248,15 @@ async function guardedFetch(url, init = {}, { publicOnly = false, maxBytes = 10 
       if (nextUrl.origin !== prevOrigin && reqInit.headers) {
         reqInit = { ...reqInit, headers: stripAuthHeaders(reqInit.headers) };
       }
-      // A redirect turns a POST into a GET, as browsers do.
-      if (res.status === 303 || ((res.status === 301 || res.status === 302) && reqInit.method && reqInit.method !== "GET")) {
-        reqInit = { ...reqInit, method: "GET", body: undefined };
+      // A redirect turns a POST into a GET, as browsers do, stripping body headers.
+      const method = (reqInit.method || "GET").toUpperCase();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method !== "GET" && method !== "HEAD")) {
+        reqInit = {
+          ...reqInit,
+          method: res.status === 303 && method === "HEAD" ? "HEAD" : "GET",
+          body: undefined,
+          headers: stripBodyHeaders(reqInit.headers),
+        };
       }
       continue;
     }

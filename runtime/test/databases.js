@@ -268,6 +268,11 @@ async function given() {
   const a = rt.databases.get({ kind: "postgres", host: "db.example.com", port: 5433, user: "bot", password: "hunter2" });
   assert.strictEqual(a, rt.databases.get({ kind: "postgres", host: "db.example.com", port: "5433", user: "bot", password: "hunter2" }));
   assert.notStrictEqual(a, rt.databases.get({ kind: "postgres", host: "db.example.com", port: 5433, user: "bot", password: "other" }));
+  // Port validation: 1..65535 (or 0 / omitted for default).
+  for (const badPort of [-1, 65536, 3.5, "abc", Infinity]) {
+    assert.throws(() => rt.databases.get({ kind: "postgres", host: "db.example.com", port: badPort }), /isn't valid/, `reject bad port ${badPort}`);
+  }
+  assert.strictEqual(rt.databases.get({ kind: "postgres", host: "db-zero.example.com", port: 0 }).spec.port, undefined);
   assert.strictEqual(a.secret("password"), "hunter2");
   assert.strictEqual(a.name, "db.example.com:5433");
   const viaUrl = rt.databases.get({ kind: "mariadb", url: "mysql://bot:hunter2@db.example.com/x" });
@@ -336,6 +341,61 @@ async function given() {
     if (st.timer) { clearTimeout(st.timer); st.timer = null; }
     assert.strictEqual(st.dirty.size, 0, "retry flushes remaining items");
     assert.strictEqual(written.length, 3);
+  }
+  // SQLite quoted "returning" identifier, non-finite value()/limit(), mongoName proto guard, and DbStore backoff circuit breaker.
+  {
+    const rt = fakeRuntime({ databases: [{ id: "edge", name: "Edge", kind: "sqlite", file: "edge.sqlite" }] });
+    const db = rt.databases.get("edge");
+    await db.query('DROP TABLE IF EXISTS xc_edge');
+    await db.query('CREATE TABLE xc_edge (id INTEGER PRIMARY KEY, "returning" INTEGER, num REAL, note TEXT)');
+    await db.query('INSERT INTO xc_edge (id, "returning", num, note) VALUES (1, 0, ?, ?)', [1, "ok"]);
+    // Double-quoted "returning" column name must NOT be mistaken for a RETURNING clause.
+    const upd = await db.run('UPDATE xc_edge SET "returning" = 1 WHERE id = 1');
+    assert.strictEqual(upd.affected, 1, 'UPDATE with quoted "returning" column returns affected=1');
+    // Non-finite numbers and Invalid Date coerce to null; limit(Infinity) produces empty clause.
+    assert.strictEqual(db.value(NaN), null);
+    assert.strictEqual(db.value(Infinity), null);
+    assert.strictEqual(db.value(-Infinity), null);
+    assert.strictEqual(db.value(new Date("bad")), null);
+    assert.strictEqual(db.limit(Infinity, Infinity), "");
+    assert.strictEqual(db.limit(NaN, NaN), "");
+    await db.close();
+
+    // mongoName rejects prototype-pollution keys (__proto__, constructor, prototype).
+    const mdb = new Database({ id: "m", name: "M", kind: "mongodb" }, rt);
+    for (const bad of ["__proto__", "constructor", "prototype", "user.__proto__.admin", "a.constructor.b"]) {
+      assert.throws(() => mdb.filter([{ column: bad, op: "=", value: 1 }]), /can't be a/, `mongoName blocks ${bad}`);
+    }
+
+    // DbStore flush retry backoff pauses after maxFlushRetries and resets on changed().
+    const failDb = { async writeStore() { throw new Error("db down"); } };
+    const st2 = Object.create(DbStore.prototype);
+    Object.assign(st2, {
+      rt: { log: { info() {}, warn() {}, error() {} } },
+      db: failDb,
+      data: { g: { k: 1 } },
+      note: null,
+      timer: null,
+      dirty: new Map([["g\0k", ["g", "k"]]]),
+      writing: null,
+      readOnly: false,
+      failures: 0,
+      maxFlushRetries: 2,
+    });
+    await st2.flushAll();
+    assert.strictEqual(st2.failures, 1);
+    assert.ok(st2.timer !== null);
+    clearTimeout(st2.timer); st2.timer = null;
+    await st2.flushAll();
+    assert.strictEqual(st2.failures, 2);
+    assert.ok(st2.timer !== null);
+    clearTimeout(st2.timer); st2.timer = null;
+    await st2.flushAll();
+    assert.strictEqual(st2.failures, 3);
+    assert.strictEqual(st2.timer, null, "DbStore pauses automatic retries past maxFlushRetries");
+    st2.changed("g", "k");
+    assert.strictEqual(st2.failures, 0, "DbStore resets failures on new change");
+    if (st2.timer) { clearTimeout(st2.timer); st2.timer = null; }
   }
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("databases test passed");
