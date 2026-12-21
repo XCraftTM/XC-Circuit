@@ -95,10 +95,14 @@ jobs:
           node runtime/test/fluxer_run.js
           node runtime/test/fluxer_more.js
           node runtime/test/store.js
+          node runtime/test/exported.js
           node runtime/test/conversions.js
           node runtime/test/collections.js
+          node runtime/test/from_id.js
           node runtime/test/permissions.js
           node runtime/test/discord_forms.js
+          node runtime/test/text_dates.js
+          node runtime/test/event_values.js
           node runtime/test/backups.js < /dev/null
           node runtime/test/databases.js
           node runtime/test/canvas.js
