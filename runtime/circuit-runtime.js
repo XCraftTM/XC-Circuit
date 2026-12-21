@@ -3123,6 +3123,7 @@ function listenForWatch() {
       }
     });
     process.stdin.on("error", () => {});
+    process.stdin.unref?.();
   } catch {
     // No input to listen on (a service without one): it just can't be watched.
   }
@@ -3155,8 +3156,11 @@ if (typeof __XC_BUNDLE__ !== "undefined") {
   if (watchesItself()) {
     watchBot();
   } else {
-    // Started by the process that watches it: gone with it.
-    if (process.env.XC_BOT_CHILD && process.send) process.on("disconnect", () => shutdown(0));
+    // Started by the process that watches it: gone with it (unref'd so an idle/failed bot can still exit).
+    if (process.env.XC_BOT_CHILD && process.send) {
+      process.on("disconnect", () => shutdown(0));
+      process.channel?.unref?.();
+    }
     loadDotEnv(path.join(__dirname, ".env"));
     start(__XC_BUNDLE__, { debug: process.argv.includes("--debug"), depsRoot: __dirname, dataDir: path.join(__dirname, "data") });
     if (!process.argv.includes("--debug")) listenForWatch();
