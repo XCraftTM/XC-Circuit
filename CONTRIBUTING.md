@@ -26,7 +26,9 @@ You need [Rust](https://rustup.rs) (stable) and [Node.js](https://nodejs.org) 22
 ```bash
 cargo run -p circuit-editor        # the editor
 cargo test --workspace             # Rust tests
-node runtime/test/smoke.js         # one of the runtime tests (see runtime/test/)
+node runtime/build.js --check      # check bundled runtime matches runtime/src/*
+node runtime/test/run.js           # all runtime and SDK parity tests
+node host/test/host.js             # Host tests
 cd docs && npm install && npm run dev   # the website, with live reload
 ```
 
@@ -37,20 +39,26 @@ On Linux, install the GTK, xkbcommon, D-Bus and ALSA development packages first 
 | Folder | What's in it |
 | --- | --- |
 | `crates/circuit-core` | Projects, workspaces, blocks and their shapes, pin types, backups |
-| `crates/circuit-plugins` | Loading plugins: plugin.toml, block files (in QuickJS), build modes, pin types, themes, translations |
+| `crates/circuit-dock` | Standalone egui tab/split docking layout engine |
+| `crates/circuit-mcp` | Standalone MCP stdio/bridge server (`xc-circuit-mcp` binary) |
+| `crates/circuit-plugins` | Loading plugins: plugin.toml, QuickJS block & editor script sandboxes, build modes, pin types, themes, translations |
 | `crates/circuit-runner` | Running bots: bundles, npm packages, the bot process, secrets, export |
+| `crates/circuit-schemas` | Pure Discord and Canvas data schemas, limits and JSON conversions |
+| `crates/circuit-sync` | Git repository sync (libgit2) and live co-editing session state machines |
 | `crates/circuit-editor/src/app` | The window: menus, commands, dialogs, projects, the tab layout, crash logs, updates |
 | `crates/circuit-editor/src/canvas` | The canvas (its frame is `show` in `mod.rs`), block layout, wires, notes, the block picker |
 | `crates/circuit-editor/src/editor` | The editor's state: the open project, block shapes, undo, preferences, shortcuts, values |
-| `crates/circuit-editor/src/bot` | Running, exporting and Bot settings |
-| `crates/circuit-editor/src/builders` | The Embed, Layout and Slash Command Builders |
-| `crates/circuit-editor/src/plugins` | Editor plugins (their scripts), installing them |
+| `crates/circuit-editor/src/bot` | Running, exporting, remote hosting and Bot settings |
+| `crates/circuit-editor/src/collab` | Git sync, Host pairing/vault and live co-editing dialogs |
+| `crates/circuit-editor/src/builders` | Unified `OpenBuilders` and Embed, Layout, Modal, Canvas and Slash Command Builders |
+| `crates/circuit-editor/src/plugins` | Editor plugin UI adapter, installing plugins, block updates |
 | `crates/circuit-editor/src/pages` | Settings, backups, setup, the tour, the start page, the side bar, the inspector |
-| `crates/circuit-editor/src/ui` | Shared pieces: dialogs, widgets, inputs, the theme, fonts, the command palette |
+| `crates/circuit-editor/src/ui` | Shared pieces: dock adapter, dialogs, widgets, inputs, the theme, fonts, the command palette |
 | `crates/circuit-editor/src/i18n` | Interface translations |
 | `crates/circuit-editor/src/bench` | Benchmarks (see the website's Performance page) |
-| `runtime/` | The Node.js runtime that runs bots (also inside exports) and its tests |
-| `plugins/` | Circuit Core, Discord Bot and Fluxer Bot: their blocks, build modes, pin types and runtime libraries |
+| `runtime/` | Modular Node.js runtime (`runtime/src/*` → `runtime/circuit-runtime.js` via `build.js`) and its tests (`runtime/test/run.js`) |
+| `host/` | Self-hosted XC Circuit Host (`server.js` + `host/src/*`) and its tests (`host/test/host.js`) |
+| `plugins/` | Circuit Core, Discord Bot, Fluxer Bot, Server Tools and AI Agents plugins |
 
 **Changing blocks:** raise the plugin's `version` in its `plugin.toml` (1.0.0 → 1.0.1 for fixes, 1.1.0 for new blocks), so apps notice the update; the Checks fail otherwise (`python tools/plugin_updates.py check`). Once on `main`, the Plugins workflow publishes it as a block update. If the blocks need something only a newer app has, set `[engines] app = "0.2.0"` too.
 

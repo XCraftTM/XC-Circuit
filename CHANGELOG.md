@@ -10,6 +10,7 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 - **2025–2026 Discord bot blocks & options**:
   - New blocks: **Voice Channel Status** (set or clear a voice channel's status text), **Pause Invites & DMs** (server incident actions), and **Search Messages** (server message search).
   - Updated blocks: **Timestamp** adds short date+time (`s`, `S`) styles; **Create Role** and **Edit Role** add gradient (`color2`) and holographic colors; **Role Info** and **List Roles** read exact member counts via `fetchMemberCounts()` without Server Members intent; **Set Bot Profile** supports per-server nickname, avatar, banner and bio; **Create Invite** adds roles, guest invites and target users; **Create/Edit/Info/Tools Channel** add Media channels and Spoiler channels; **Send Message** supports voice messages (duration and waveform); **Message Info** and **Read From Message** read forwarded message snapshots; **Slash Commands** add attachment `file_types` and sync all 52 Discord permissions; **Context Menu** supports contexts and install types.
+- **Standalone MCP server binary (`xc-circuit-mcp`)**: the MCP stdio bridge now also ships as a small standalone executable with no graphics libraries, so running AI clients no longer lock `xc-circuit.exe` on Windows during updates or rebuilds (`xc-circuit --mcp` keeps working as before).
 - **Fluxer Bot upgraded for `@fluxerjs/core` 3.5**:
   - **Self-hosted instances & language**: Bot › Settings › Connection adds optional **Instance address** (uses `Client.fromDiscovery`) and **Language (locale)**.
   - **Stage channels**: new **Stage Channel** action block (start, edit topic, end, read info, invite speaker, move to audience, become speaker, raise/lower hand) and **Stage Event** trigger (`start`, `update`, `end`, `counts`), plus `RequestToSpeak` permissions.
@@ -17,10 +18,12 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
   - **Channel & message parity**: updated channel kinds (Announcement, Threads, Stage, Forum, Media, Link with URL), targeted single-user `fetchBan` in **Bans**, role icons in **Role Info**, and forwarded message snapshots in **Message Info**.
 
 ### Changed
+- **Faster, smoother editor frames**: eliminated per-frame icon-map and dock-layout allocations, cached Console line wrapping, Sidebar slash-command parsing, Block Picker search results, Embed single-pass layouts and local file checks, added off-screen Note culling, replaced the Canvas Builder's per-tile checkerboard with a single tiled texture, and paused pulsing glow repaints when the window isn't focused.
 - **Updated core libraries and bot packages**: upgraded the editor UI stack (`egui`/`eframe` 0.38.1), Git library (`git2` 0.22), TypeScript stripper (`oxc` 0.163), HTTP/TLS stack (`ureq` 3.6 + `rustls` 0.23.49 on pure `ring`), and bundled bot dependencies (`discord.js` ^14.28.1, `@fluxerjs/core` ^3.5.0, `@napi-rs/canvas`, database drivers, and music packages).
 
 ### Fixed
-- **Editor stability and UI edge cases**: prevented crashes on multi-byte text selection/editing, clamped zoom/canvas edge cases, isolated per-project state when switching projects (console, undo/search, remote settings, dialogs), fixed Try Zone drag/delete edge cases, and prevented stale or malformed builder inputs from failing silently.
+- **Editor stability and UI edge cases**: prevented crashes on multi-byte text selection/editing, clamped zoom/canvas edge cases, isolated per-project state when switching projects (console, undo/search, remote settings, dialogs), fixed multi-select Try Zone drop membership, no-op undo/redo revision bumps, dock drag release outside the window, disconnected setup-thread waits, stale Stored Data responses, and shape-cache re-hashing.
+- **Exported bots exit cleanly on startup failure**: unref'd the watcher IPC channel and watch-mode stdin listener in the runtime so an exported bot that cannot log in (for example, a missing or invalid token) exits immediately on Node.js 24 instead of lingering idle.
 - **Discord music package install**: resolved the `googlevideo` peer dependency conflict and updated music dependencies.
 
 ### Security

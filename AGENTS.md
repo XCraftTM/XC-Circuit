@@ -61,25 +61,29 @@ Good to know:
 
 | Path | What's there |
 | --- | --- |
-| `crates/circuit-core` | The model, independent of Discord: projects and their files (`project.rs`), workspaces, nodes, links, zones, notes (`graph.rs`), block definitions and shapes (`block.rs`), pin types (`types.rs`), `${…}` templates, backups. |
-| `crates/circuit-plugins` | Loading plugins: `plugin.toml` (`manifest.rs`), the QuickJS sandbox that reads block files and runs their `define` (`engine.rs`), the registry of blocks, build modes, pin types, themes and translations, TypeScript stripping. |
+| `crates/circuit-core` | The model, independent of Discord: projects and their files (`project.rs`), workspaces, nodes, links, zones, notes (`graph.rs`, incl. `Workspace::validate_link`), block definitions and shapes (`block.rs`), pin types (`types.rs`), `${…}` templates, backups. |
+| `crates/circuit-dock` | The standalone tab/split docking engine (`egui` + `serde` only, zero `eframe` or `circuit-core` dependencies). |
+| `crates/circuit-mcp` | The zero-`egui` MCP server (`stdio.rs`, `bridge.rs`, `install.rs`) and standalone `xc-circuit-mcp` binary. |
+| `crates/circuit-plugins` | Loading plugins: `plugin.toml` (`manifest.rs`), ALL QuickJS sandboxes (block files & `define` in `engine.rs`, editor scripts & isolated `run_script` in `editor_script.rs` + `script_prelude.js`, zero-`egui` `editor_api.rs`), the registry of blocks, build modes, pin types, themes and translations, AST-aware TypeScript stripping (`ts.rs`). |
 | `crates/circuit-runner` | Running bots: the bundle (`bundle.rs`), npm packages and Node.js (`node.rs`, `node_setup.rs`), the bot process and its debug protocol (`session.rs`, `protocol.rs`), secrets in the OS credential store (`secrets.rs`), export, database browsing. |
+| `crates/circuit-schemas` | Pure zero-`egui` Discord and Canvas data models, limit constants, permission/component tables and JSON conversions (`embed.rs`, `canvas.rs`, `slash.rs`, `locales.rs`, `components.rs`). |
 | `crates/circuit-sync` | A project in a Git repository (libgit2, built in, HTTPS): store, send, fetch, and putting two versions together by what the files hold (`json.rs`). `live.rs`: the exchange of a live session, as two state machines (host and guest) without network or window. |
-| `crates/circuit-editor/src/app` | The window: menus, commands, dialogs, the dock layout (`dock.rs`), the start window (`start.rs`), windows of their own (`windows.rs`), notifications (`notices.rs`), closed tabs (`closed.rs`), the activity bar and side bar (`activity.rs`), projects, plugins, updates, crash logs. |
+| `crates/circuit-editor/src/app` | The window (`lib.rs` entrypoint, `main.rs` 5-line bin): menus, commands, dialogs, the dock layout (`dock.rs`), the start window (`start.rs`), windows of their own (`windows.rs`), notifications (`notices.rs`), closed tabs (`closed.rs`), the activity bar and side bar (`activity.rs`), projects, plugins, updates, crash logs. |
+| `…/src/bot` · `…/src/collab` | Running, exporting, remote hosting and bot settings (`bot/`) · Git sync, XC Circuit Host pairing/vault and live co-editing UIs (`collab/`). |
 | `…/src/canvas` | The canvas: `show` in `mod.rs` draws a workspace; `layout.rs` places a block's rows and pins; wires, notes, the block picker. |
 | `…/src/editor` | Editor state: the open project, block shapes, undo history, preferences, shortcuts, values for `${…}` completion. |
-| `…/src/builders` | Embed, Layout, Canvas and Slash Command Builders (their tabs, previews and JSON views). |
-| `…/src/plugins` | Editor plugins: the script sandbox (`script.rs` + `script_prelude.js`, the `xc` API), what plugins see of the editor (`api.rs`, `host.rs`), installing, updates of bundled blocks. |
-| `…/src/mcp` | The MCP server: `stdio.rs` (`--mcp`), `bridge.rs` (the app's local link), `install.rs` (adding it to AI clients). |
+| `…/src/builders` | Unified `OpenBuilders` tab manager plus Embed, Layout, Modal, Canvas and Slash Command Builders (their tabs, previews and JSON views), backed by `circuit-schemas`. |
+| `…/src/plugins` | Editor plugin UI adapter (`script.rs` renders `circuit-plugins::editor_script::Item` trees with `ui::kit`, `api.rs`, `host.rs`), installing, updates of bundled blocks. |
+| `…/src/mcp` | Re-exports `circuit-mcp` (`stdio`, `bridge`, `install`). |
 | `…/src/pages` | Side bar, inspector, panels (Console, Problems), Settings, backups, setup, tour, start page, Stored Data. |
-| `…/src/ui` | Shared pieces: the own dock (`ui/dock`), dialogs, the side bar views' kit (`side.rs`), widgets, inputs, theme, fonts, the command palette. |
-| `…/src/i18n` | Interface translations; `ui_strings.rs` is generated (see below). |
-| `runtime/circuit-runtime.js` | The Node.js runtime that runs a bundle (Run, and inside exports). `runtime/test/*.js`: its tests. |
+| `…/src/ui` | Shared pieces: the dock adapter (`ui/dock`), dialogs, the side bar views' kit (`side.rs`), widgets, inputs, theme, fonts, the command palette. |
+| `…/src/i18n` | Pure leaf interface translations module; `ui_strings.rs` is generated (see below). |
+| `runtime/src/*` · `runtime/circuit-runtime.js` | Modular Node.js runtime sources (`runtime/src/*.js`) bundled into `runtime/circuit-runtime.js` via `node runtime/build.js` (`--check` verifies sync). `runtime/test/run.js` auto-discovers and runs all runtime and SDK parity tests. |
 | `plugins/xc.core` | Core blocks (logic, values, stored data, timers, databases …), the interface's translations (`locales/`), themes, icons, settings pages. |
 | `plugins/xc.discord` · `plugins/xc.fluxer` | Their build modes (`modes/`), blocks, pin types (`types/`), runtime libraries (`runtime/`). |
 | `plugins/xc.server` · `plugins/xc.agents` | Server tools blocks · the AI agents plugin (MCP tools and its panel). |
 | `examples/DemoBot` · `examples/templates/*` | The example bot and the New Project starters (each with a `template.json`). |
-| `host/` | The XC Circuit Host: the container people run themselves (`server.js`, no dependencies beyond Node.js 24 and Git). Modes `full` (projects as Git repositories, paired devices, a vault of secrets the devices encrypt) and `relay` (only passes live sessions on). Tests: `node host/test/host.js`. |
+| `host/` | The XC Circuit Host: the container people run themselves (`server.js` + `host/src/{config,ws,store,git,bots,relay}.js`, no dependencies beyond Node.js 24 and Git). Modes `full` (projects as Git repositories, paired devices, a vault of secrets the devices encrypt) and `relay` (only passes live sessions on). Tests: `node host/test/host.js`. |
 | `sdk/` | TypeScript types for block files and editor plugins (`index.d.ts`, `editor.d.ts`). |
 | `docs/` | The website (VitePress). `docs/api/` is the plugin reference; `docs/explanations/` how things work. |
 | `tools/` | `plugin_updates.py` (bundled plugin versions and update packs), `agent_docs.py` (llms-full.txt), `third_party_notices.py`. |
@@ -106,10 +110,13 @@ Good to know:
 
 ```bash
 cargo run -p circuit-editor                        # the app
-cargo test --workspace                             # Rust tests
+cargo build -p circuit-mcp --bin xc-circuit-mcp    # standalone MCP server binary
+cargo test --workspace                             # Rust tests (all 8 crates)
 cargo clippy --workspace --all-targets -- -D warnings
-node runtime/test/smoke.js                         # runtime tests: each file in runtime/test/ (see checks.yml for the list)
-python tools/plugin_updates.py check               # a changed bundled plugin needs a higher version
+node runtime/build.js --check                      # runtime/circuit-runtime.js matches runtime/src/*
+node runtime/test/run.js                           # all runtime and SDK parity tests
+node host/test/host.js                             # XC Circuit Host tests
+python tools/plugin_updates.py check --strict      # a changed bundled plugin needs a higher version
 python tools/agent_docs.py check                   # docs/public/llms-full.txt matches docs/
 cd docs && npm install && npm run build            # the website
 ```
