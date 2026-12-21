@@ -851,6 +851,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "circuit-dock"
+version = "0.3.3"
+dependencies = [
+ "egui",
+ "ron",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "circuit-editor"
 version = "0.3.3"
 dependencies = [
@@ -859,6 +869,7 @@ dependencies = [
  "base64",
  "chrono",
  "circuit-core",
+ "circuit-dock",
  "circuit-mcp",
  "circuit-plugins",
  "circuit-runner",

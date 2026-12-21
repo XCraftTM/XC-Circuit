@@ -906,7 +906,9 @@ impl eframe::App for CircuitApp {
                 }
             }
             watchdog::mark("in the tabs and windows");
-            self.dock.show(ui, &theme, &mut viewer);
+            let dock_style = crate::ui::dock::style(&theme);
+            let dock_strings = crate::ui::dock::strings();
+            self.dock.show(ui, &dock_style, &dock_strings, &mut viewer);
             watchdog::mark("in the windows of their own");
             for tab in windows::show(ui.ctx(), &theme, &mut viewer, &own, &mut self.own_places) {
                 viewer.in_window = true;

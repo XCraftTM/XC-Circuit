@@ -102,6 +102,16 @@ impl DockViewer<Tab> for Viewer<'_> {
         self.ed.prefs.system_titlebar
     }
 
+    fn os_window_buttons(&mut self, ui: &mut egui::Ui, bar_h: f32) {
+        let theme = self.ed.theme.clone();
+        crate::app::titlebar::minimize_maximize(ui, &theme, bar_h);
+    }
+
+    fn os_window_edges(&mut self, ctx: &egui::Context) {
+        let theme = self.ed.theme.clone();
+        crate::app::titlebar::frame_edges(ctx, &theme);
+    }
+
     fn icon(&self, tab: &Tab) -> Option<PathBuf> {
         self.ed.reg.icons.get(tab.icon()).cloned()
     }
