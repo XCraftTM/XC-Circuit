@@ -1,6 +1,30 @@
 const TARGETS = { channel: "A channel (the bot makes a webhook)", url: "A webhook URL" };
 const FORMATS = { text: "Text and embeds", layout: "Layout (Components V2)" };
 
+function normalizeFile(f) {
+  if (typeof f === "string") {
+    const s = f.trim();
+    return s || null;
+  }
+  if (Buffer.isBuffer(f)) return f;
+  if (f instanceof Uint8Array) return Buffer.from(f);
+  if (f && typeof f === "object") {
+    if (Buffer.isBuffer(f.attachment)) return f;
+    if (f.attachment instanceof Uint8Array) return { ...f, attachment: Buffer.from(f.attachment) };
+    if (typeof f.attachment === "string" && f.attachment.trim()) return f;
+    const ctor = f.constructor?.name;
+    if (ctor === "AttachmentBuilder") return f;
+    if (ctor === "Attachment" || (typeof f.url === "string" && ("size" in f || "contentType" in f || "filename" in f || "proxyURL" in f))) {
+      return f.name || f.filename ? { attachment: f.url, name: f.name || f.filename } : f.url;
+    }
+    if (ctor && ctor !== "Object") {
+      throw new Error(`Files expects a file (from Build Canvas, Create Transcript, Read/Write/Download File, a web URL, or message attachments), not a ${ctor}.`);
+    }
+    if (typeof f.url === "string" && f.url.trim()) return f.name ? { attachment: f.url, name: f.name } : f.url;
+  }
+  throw new Error("Files expects a file (from Build Canvas, Create Transcript, Read/Write/Download File, a web URL, or message attachments).");
+}
+
 module.exports = {
   id: "discord.webhook_send",
   kind: "action",
@@ -51,7 +75,7 @@ module.exports = {
   },
   async run({ fields: f }) {
     const layout = f.format === "layout" ? f.layout || { components: [] } : null;
-    const files = (f.files || []).flat().filter(Boolean).map((x) => (Buffer.isBuffer(x.attachment) ? x : x.url ?? x.attachment ?? x));
+    const files = (f.files || []).flat(3).filter((x) => x != null && x !== "").map(normalizeFile).filter(Boolean);
     const payload = { username: f.name || undefined, avatarURL: f.avatar || undefined };
     const extraComponents = (f.components || []).flat().filter(Boolean);
     if (layout) {

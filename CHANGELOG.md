@@ -9,6 +9,7 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ### Fixed
 - **`Bot Started` waits until Discord / Fluxer is ready**: `Bot Started` (`core.on_start`) and missed startup timers now wait for Discord's `ClientReady` (and Fluxer's `ready`) event after login instead of running while `guilds.cache` is still empty or unpopulated, so `Bot Info › Servers`, `Server Info › Channels` and `For Each` work right away without needing a `Wait` block. Always includes the baseline `Guilds` intent on Discord bots, and skips `Bot Started` when login fails.
+- **Clearer `Files` validation in `Send Message` and `Send via Webhook`**: converts `Uint8Array` attachments to `Buffer` while keeping filenames, preserves Discord `Attachment` names, rejects non-file Discord objects (such as a `TextChannel` or `Guild`) with a plain explanation, and explains when a wired `Files` input arrived empty instead of failing with Discord's generic *"Cannot send an empty message"*.
 - **Clearer errors & cache fallback in `Create Invite` and `Server Info`**: `Create Invite` now explains cleanly when its channel input is empty or points to a category/thread that can't have invites, and `Server Info › Channels` falls back to `channels.fetch()` if the channel cache is empty.
 - **Color picker HEX input no longer clips**: moved the `R`, `G` and `B` inputs onto their own evenly spaced row below the swatch and `HEX` field so the full `#RRGGBB` value stays clearly readable inside the picker width.
 

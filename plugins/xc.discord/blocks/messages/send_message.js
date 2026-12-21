@@ -52,6 +52,30 @@ async function channelOf(value, ctx) {
   return channel;
 }
 
+function normalizeFile(f) {
+  if (typeof f === "string") {
+    const s = f.trim();
+    return s || null;
+  }
+  if (Buffer.isBuffer(f)) return f;
+  if (f instanceof Uint8Array) return Buffer.from(f);
+  if (f && typeof f === "object") {
+    if (Buffer.isBuffer(f.attachment)) return f;
+    if (f.attachment instanceof Uint8Array) return { ...f, attachment: Buffer.from(f.attachment) };
+    if (typeof f.attachment === "string" && f.attachment.trim()) return f;
+    const ctor = f.constructor?.name;
+    if (ctor === "AttachmentBuilder") return f;
+    if (ctor === "Attachment" || (typeof f.url === "string" && ("size" in f || "contentType" in f || "filename" in f || "proxyURL" in f))) {
+      return f.name || f.filename ? { attachment: f.url, name: f.name || f.filename } : f.url;
+    }
+    if (ctor && ctor !== "Object") {
+      throw new Error(`Files expects a file (from Build Canvas, Create Transcript, Read/Write/Download File, a web URL, or message attachments), not a ${ctor}.`);
+    }
+    if (typeof f.url === "string" && f.url.trim()) return f.name ? { attachment: f.url, name: f.name } : f.url;
+  }
+  throw new Error("Files expects a file (from Build Canvas, Create Transcript, Read/Write/Download File, a web URL, or message attachments).");
+}
+
 module.exports = {
   id: "discord.send_message",
   kind: "action",
@@ -171,7 +195,7 @@ module.exports = {
     );
     const flags = flagList.length ? flagList : undefined;
     // A drawn picture ({ attachment: <bytes>, name }) goes as it is, keeping its name.
-    const files = (fields.files || []).flat().filter(Boolean).map((f) => (Buffer.isBuffer(f.attachment) ? f : f.url ?? f.attachment ?? f));
+    const files = (fields.files || []).flat(3).filter((f) => f != null && f !== "").map(normalizeFile).filter(Boolean);
     if (voiceMessage) {
       if (!files.length) throw new Error("Voice message needs an .ogg audio file connected to Files");
       const first = files[0];
@@ -181,7 +205,8 @@ module.exports = {
       const durationSecs = Math.max(0.1, Number(fields.durationSecs) || 5);
       files[0] = { attachment, name, duration_secs: durationSecs, waveform };
     }
-    const payload = { content: voiceMessage ? undefined : fields.text || undefined, embeds: !voiceMessage && fields.embeds?.length ? fields.embeds : undefined, flags, files: files.length ? files : undefined };
+    const textContent = typeof fields.text === "string" && fields.text.trim() ? fields.text : undefined;
+    const payload = { content: voiceMessage ? undefined : textContent, embeds: !voiceMessage && fields.embeds?.length ? fields.embeds : undefined, flags, files: files.length ? files : undefined };
     if (fields.tts) payload.tts = true;
     const stickers = String(fields.stickers || "").split(",").map((s) => s.trim()).filter(Boolean);
     if (stickers.length) payload.stickers = stickers.slice(0, 3);
@@ -216,6 +241,16 @@ module.exports = {
     // What the mode sends with, and nothing else: a wire left from another
     // mode (an interaction from when it replied) is not used.
     const mode = fields.mode || "reply";
+    if (!DEFERS.includes(mode) && !layout && mode !== "edit" && mode !== "msgEdit" && mode !== "update") {
+      const hasContent = Boolean(payload.content || payload.embeds?.length || payload.components?.length || payload.files?.length || payload.stickers?.length);
+      if (!hasContent) {
+        throw new Error(
+          Array.isArray(fields.files)
+            ? "Nothing to send: the Files input received no files (check that the block connected to Files ran and produced a file), and Text, Embeds and Components are empty."
+            : "Nothing to send: add Text, Embeds, Components or Files.",
+        );
+      }
+    }
     const wanted = targetOf(mode);
     const interaction = wanted.key === "interaction" ? fields.interaction : undefined;
     const given = fields[wanted.key];

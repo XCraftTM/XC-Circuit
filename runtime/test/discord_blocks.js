@@ -729,6 +729,35 @@ assert.deepStrictEqual(
     await discordLib.start(fakeRt, api);
     assert.strictEqual(api.client.guilds.cache.get("g1")?.name, "Ready Guild", "start() resolves only after ClientReady");
   }
+
+  // Send Message: file-only messages work (including Uint8Array and Discord Attachments),
+  // non-file Discord objects are rejected clearly, and empty wired Files gives a helpful error.
+  {
+    const payloads = [];
+    const ch = { id: "c1", send: async (p) => (payloads.push(p), { id: "m1" }) };
+    const send = (extra) => all["discord.send_message"].run({ fields: { ...defaults("discord.send_message"), mode: "send", channel: ch, text: "", ...extra }, ctx: {} });
+    await send({ files: [{ attachment: new Uint8Array([1, 2, 3]), name: "a.bin" }] });
+    assert.ok(Buffer.isBuffer(payloads[0].files[0].attachment) && payloads[0].files[0].name === "a.bin", "Uint8Array wrapped as Buffer keeping name");
+    assert.strictEqual(payloads[0].content, undefined);
+    class Attachment {
+      constructor() {
+        this.url = "https://cdn.discordapp.com/attachments/1/2/pic.png";
+        this.name = "pic.png";
+      }
+    }
+    await send({ files: [new Attachment()] });
+    assert.deepStrictEqual(payloads[1].files[0], { attachment: "https://cdn.discordapp.com/attachments/1/2/pic.png", name: "pic.png" });
+    class TextChannel {
+      constructor() {
+        this.id = "9";
+        this.url = "https://discord.com/channels/1/9";
+      }
+    }
+    await assert.rejects(send({ files: [new TextChannel()] }), /not a TextChannel/);
+    await assert.rejects(send({ files: [undefined] }), /Files input received no files/);
+    await assert.rejects(send({ files: [] }), /Files input received no files/);
+    await assert.rejects(send({}), /Nothing to send: add Text/);
+  }
 }
 
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);
