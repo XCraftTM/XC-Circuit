@@ -94,7 +94,15 @@ function challenge(ctx, mode, length) {
       let [a, b] = [Math.floor(Math.random() * 11) + 2, Math.floor(Math.random() * 11) + 2];
       if (op === "-" && b > a) [a, b] = [b, a];
       const result = op === "+" ? a + b : op === "-" ? a - b : a * b;
-      return { text: `What is **${a} ${op} ${b}**?`, typed: true, label: "The result", ok: (x) => Number(String(x).trim()) === result };
+      return {
+        text: `What is **${a} ${op} ${b}**?`,
+        typed: true,
+        label: "The result",
+        ok: (x) => {
+          const s = String(x ?? "").trim();
+          return s !== "" && /^-?\d+$/.test(s) && Number(s) === result;
+        },
+      };
     }
     case "emoji": {
       const options = shuffle(EMOJI).slice(0, 5);
@@ -169,18 +177,118 @@ module.exports = {
 
     let message;
     if (f.where === "dm") {
+      if (typeof user.send !== "function") throw new Error("Connect a Discord user or member");
       message = await user.send(view(ch)).catch(() => null);
       if (!message) throw new Error(`${user.username} doesn't take direct messages: use a Verify button instead`);
     } else {
       const i = f.interaction;
+      if (!i || typeof i !== "object") throw new Error("Connect the interaction (a button click or a command)");
+      if (ctx.discord?.awaitAutoDefer) await ctx.discord.awaitAutoDefer(i);
+      else if (i.xcAutoDeferPromise) await i.xcAutoDeferPromise.catch(() => {});
+      i.xcAnswering = true;
       const payload = { ...view(ch), flags: d.MessageFlags.Ephemeral };
-      if (i.deferred || i.replied) message = await i.followUp(payload);
-      else message = (await i.reply({ ...payload, withResponse: true })).resource?.message;
+      if (i.deferred || i.replied || i.xcAutoDeferred === "update") {
+        message = await i.followUp(payload);
+        if (i.xcAutoDeferred === "reply") await i.deleteReply?.().catch(() => {});
+      } else {
+        const res = await i.reply({ ...payload, withResponse: true });
+        message = res?.resource?.message ?? (typeof i.fetchReply === "function" ? await i.fetchReply().catch(() => null) : null);
+      }
+      if (!message) throw new Error("Couldn't read the captcha message back from Discord");
     }
 
     // Messages only they see are changed through the interaction, DMs directly.
     const change = (p) => (f.where === "dm" ? message.edit(p) : f.interaction.webhook.editMessage(message.id, p)).catch(() => {});
 
+    // Use a component collector when available so dismissing the modal never
+    // deadlocks the Answer button (clicking Answer again opens a fresh modal).
+    if (typeof message.createMessageComponentCollector === "function") {
+      const outcome = await new Promise((resolve) => {
+        let done = false;
+        let modalSeq = 0;
+        const collector = message.createMessageComponentCollector({
+          filter: (x) => x.user.id === user.id && x.customId.startsWith(`${prefix}:`),
+          time: Math.max(1000, deadline - Date.now()),
+        });
+        const cleanup = () => {
+          if (ctx?.abortSignal) ctx.abortSignal.removeEventListener("abort", onAbort);
+        };
+        const onAbort = () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          collector.stop("aborted");
+          resolve("aborted");
+        };
+        if (ctx?.abortSignal) {
+          if (ctx.abortSignal.aborted) {
+            done = true;
+            collector.stop("aborted");
+            return resolve("aborted");
+          }
+          ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
+        }
+        const handleAnswer = async (answer, respond) => {
+          if (done) return;
+          tries++;
+          if (ch.ok(answer)) {
+            done = true;
+            cleanup();
+            collector.stop("passed");
+            await respond(ended("✅ Thanks, that's right.")).catch(() => {});
+            resolve("passed");
+            return;
+          }
+          left--;
+          if (left <= 0) {
+            done = true;
+            cleanup();
+            collector.stop("failed");
+            await respond(ended("❌ That wasn't right, and there are no tries left.")).catch(() => {});
+            resolve("failed");
+            return;
+          }
+          ch = challenge(ctx, f.mode, f.length);
+          await respond(view(ch, "That wasn't right. Here's a new one.")).catch(() => {});
+        };
+        collector.on("collect", async (click) => {
+          if (done) return;
+          if (ch.typed) {
+            const modalId = `${prefix}:modal:${++modalSeq}`;
+            const input = new d.TextInputBuilder().setCustomId("answer").setLabel(ch.label).setStyle(d.TextInputStyle.Short).setRequired(true).setMaxLength(20);
+            try {
+              await click.showModal(new d.ModalBuilder().setCustomId(modalId).setTitle(String(f.title || "Captcha").slice(0, 45)).addComponents(new d.ActionRowBuilder().addComponents(input)));
+            } catch {
+              return;
+            }
+            const remaining = deadline - Date.now();
+            if (remaining <= 0 || done) return;
+            click
+              .awaitModalSubmit({ filter: (x) => x.user.id === user.id && x.customId === modalId, time: Math.max(1000, remaining) })
+              .then((submit) => {
+                if (!submit || done) return;
+                const answer = submit.fields.getTextInputValue("answer");
+                return handleAnswer(answer, (p) => submit.update(p));
+              })
+              .catch(() => {});
+          } else {
+            const answer = click.customId.slice(prefix.length + 1);
+            await handleAnswer(answer, (p) => click.update(p));
+          }
+        });
+        collector.on("end", async () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          await change(ended("⌛ Time's up."));
+          resolve("timedOut");
+        });
+      });
+      if (outcome === "aborted") return;
+      return ctx.next(outcome, { user, tries });
+    }
+
+    let modalSeq = 0;
     for (;;) {
       const time = deadline - Date.now();
       let click = null;
@@ -192,10 +300,12 @@ module.exports = {
       let answer;
       let respond;
       if (ch.typed) {
+        const modalId = `${prefix}:modal:${++modalSeq}`;
         const input = new d.TextInputBuilder().setCustomId("answer").setLabel(ch.label).setStyle(d.TextInputStyle.Short).setRequired(true).setMaxLength(20);
-        await click.showModal(new d.ModalBuilder().setCustomId(`${prefix}:modal`).setTitle(String(f.title || "Captcha").slice(0, 45)).addComponents(new d.ActionRowBuilder().addComponents(input)));
-        const submit = await click.awaitModalSubmit({ filter: (x) => x.user.id === user.id && x.customId === `${prefix}:modal`, time: Math.max(1000, deadline - Date.now()) }).catch(() => null);
+        await click.showModal(new d.ModalBuilder().setCustomId(modalId).setTitle(String(f.title || "Captcha").slice(0, 45)).addComponents(new d.ActionRowBuilder().addComponents(input)));
+        const submit = await click.awaitModalSubmit({ filter: (x) => x.user.id === user.id && x.customId === modalId, time: Math.max(1000, deadline - Date.now()) }).catch(() => null);
         if (!submit) {
+          if (deadline - Date.now() > 0) continue;
           await change(ended("⌛ Time's up."));
           return ctx.next("timedOut", { user, tries });
         }

@@ -44,6 +44,9 @@ module.exports = {
   },
   async run({ fields }) {
     const user = fields.user?.user ?? fields.user;
+    if (!user || typeof user !== "object" || typeof user.displayAvatarURL !== "function") {
+      throw new Error("Connect a Discord user or member");
+    }
     const [, , read] = INFO[fields.info] || INFO.username;
     return { result: await read(user) };
   },

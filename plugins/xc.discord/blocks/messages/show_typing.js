@@ -22,6 +22,9 @@ module.exports = {
     channel: { type: "discord.channel", pin: "only", required: true, description: "Where." },
   },
   async run({ fields }) {
+    if (!fields.channel || typeof fields.channel.sendTyping !== "function") {
+      throw new Error("Connect a text channel to show typing in (not a category or forum)");
+    }
     await fields.channel.sendTyping();
   },
 };

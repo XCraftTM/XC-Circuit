@@ -1,4 +1,4 @@
-const emojiText = (e) => (e.id ? `<${e.animated ? "a" : ""}:${e.name}:${e.id}>` : e.name);
+const emojiText = (e) => (e?.id ? `<${e.animated ? "a" : ""}:${e.name ?? "emoji"}:${e.id}>` : (e?.name ?? ""));
 
 module.exports = {
   id: "discord.on_reaction_remove",
@@ -17,7 +17,7 @@ module.exports = {
     icon: "message",
   },
   requires: {
-    intents: ["Guilds", "GuildMessageReactions"],
+    intents: ["Guilds", "GuildMessageReactions", "DirectMessageReactions"],
   },
   fields: {
     emoji: { type: "text", pin: false, default: "", description: "Only this emoji (such as 👍 or a custom emoji name). Empty = any." },
@@ -32,19 +32,26 @@ module.exports = {
     emoji: { type: "text", description: "The emoji as text." },
   },
   listen(ctx, emit) {
+    const wantEmoji = String(ctx.fields.emoji || "").trim();
+    const wantId = /^<a?:\w*:(\d+)>$/.exec(wantEmoji)?.[1] ?? null;
+    const wantMsg = String(ctx.fields.messageId || "").trim();
     ctx.discord.client.on("messageReactionRemove", async (reaction, user) => {
-      if (ctx.fields.ignoreBots && user.bot) return;
-      if (reaction.partial) {
-        try {
-          await reaction.fetch();
-        } catch {
-          return;
-        }
+      if (ctx.fields.ignoreBots && user?.bot) return;
+      if (reaction.partial && typeof reaction.fetch === "function") {
+        await reaction.fetch().catch(() => {});
       }
-      const text = emojiText(reaction.emoji);
-      if (ctx.fields.emoji && ctx.fields.emoji !== reaction.emoji.name && ctx.fields.emoji !== text) return;
-      if (ctx.fields.messageId && reaction.message.id !== ctx.fields.messageId) return;
-      emit({ user, message: reaction.message, emoji: text, channel: reaction.message.channel, server: reaction.message.guild ?? null });
+      if (reaction.message?.partial && typeof reaction.message.fetch === "function") {
+        await reaction.message.fetch().catch(() => {});
+      }
+      if (user?.partial && typeof user.fetch === "function") {
+        await user.fetch().catch(() => {});
+      }
+      if (ctx.fields.ignoreBots && user?.bot) return;
+      const e = reaction.emoji;
+      const text = emojiText(e);
+      if (wantEmoji && wantEmoji !== e?.name && wantEmoji !== e?.id && (!wantId || wantId !== e?.id) && wantEmoji !== text) return;
+      if (wantMsg && reaction.message?.id !== wantMsg) return;
+      emit({ user, message: reaction.message, emoji: text, channel: reaction.message?.channel ?? null, server: reaction.message?.guild ?? null });
     });
   },
 };

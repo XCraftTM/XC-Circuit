@@ -456,20 +456,27 @@ module.exports = {
     return { hide: steps.filter((k) => !shown.has(k)), outputs: { result: { type: resultType(v), description: "What was read." } } };
   },
   run({ fields }) {
-    const v = { part: "content", then: "raw", ...fields };
-    if (!fields.message) throw new Error("Connect a message to read from.");
-    const { value, found } = read(fields.message, v);
-    const before = picked(v);
-    if ((before !== "text" && before !== "list<text>") || v.then === "raw" || !(v.then in THEN)) {
-      return { result: value ?? (before.startsWith("list<") ? [] : before === "text" ? "" : null), found };
+    if (!fields.message || typeof fields.message !== "object") throw new Error("Connect a message to read from.");
+    const finish = (message) => {
+      const v = { part: "content", then: "raw", ...fields };
+      const { value, found } = read(message, v);
+      const before = picked(v);
+      if ((before !== "text" && before !== "list<text>") || v.then === "raw" || !(v.then in THEN)) {
+        const fallback = before.startsWith("list<") ? [] : before === "text" ? "" : before === "boolean" ? false : before === "number" ? 0 : null;
+        return { result: value ?? fallback, found };
+      }
+      if (before === "list<text>") {
+        const each = (value || []).map((t) => take(String(t ?? ""), v));
+        // A step that gives a list for each text gives one list of them all;
+        // a pattern's match for each text leaves out the texts without one.
+        if (each.some(Array.isArray)) return { result: each.flat(), found };
+        return { result: v.then === "regex" ? each.filter((t) => t !== "") : each, found };
+      }
+      return { result: take(String(value ?? ""), v), found };
+    };
+    if (fields.message.partial && typeof fields.message.fetch === "function") {
+      return fields.message.fetch().then(finish);
     }
-    if (before === "list<text>") {
-      const each = (value || []).map((t) => take(String(t ?? ""), v));
-      // A step that gives a list for each text gives one list of them all;
-      // a pattern's match for each text leaves out the texts without one.
-      if (each.some(Array.isArray)) return { result: each.flat(), found };
-      return { result: v.then === "regex" ? each.filter((t) => t !== "") : each, found };
-    }
-    return { result: take(String(value ?? ""), v), found };
+    return finish(fields.message);
   },
 };

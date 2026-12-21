@@ -45,7 +45,12 @@ module.exports = {
     count: { type: "number", description: "How many matches were returned in this page." },
   },
   async run({ fields: f, ctx }) {
+    if (ctx?.discord?.helpers?.needGuild) ctx.discord.helpers.needGuild(f.server);
     if (!f.server?.id) throw new Error("Connect a server");
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
     const params = new URLSearchParams();
     const q = String(f.query || "").trim();
     if (q) params.set("content", q);
@@ -54,13 +59,23 @@ module.exports = {
     if (f.channel?.id) params.append("channel_id", String(f.channel.id));
     if (f.has && f.has !== "any") params.append("has", f.has);
     if (f.pinned) params.set("pinned", "true");
-    params.set("limit", String(Math.min(25, Math.max(1, Math.floor(f.limit || 25)))));
+    params.set("limit", String(clamp(f.limit, 1, 25, 25)));
     if (![...params.keys()].some((k) => k !== "limit")) {
       throw new Error("Give search text, an author, a channel, a content filter, or Pinned only");
     }
-    const rest = f.server.client?.rest ?? ctx.discord?.client?.rest;
+    const rest = f.server.client?.rest ?? ctx?.discord?.client?.rest;
     if (!rest) throw new Error("Couldn't reach Discord to search messages");
-    const data = await rest.get(`/guilds/${f.server.id}/messages/search`, { query: params });
+    let data = await rest.get(`/guilds/${f.server.id}/messages/search`, { query: params });
+    const isIndexing = (d) => Boolean(d && (d.code === 110000 || (!Array.isArray(d.messages) && typeof d.retry_after === "number")));
+    if (isIndexing(data)) {
+      const waitMs = Math.min(5000, Math.max(500, (Number(data.retry_after) || 2) * 1000));
+      if (ctx?.discord?.helpers?.sleep) await ctx.discord.helpers.sleep(waitMs, ctx.abortSignal);
+      else await new Promise((r) => setTimeout(r, waitMs));
+      data = await rest.get(`/guilds/${f.server.id}/messages/search`, { query: params });
+      if (isIndexing(data)) {
+        throw new Error("Discord is still indexing this server's messages for search — try again in a few seconds.");
+      }
+    }
     const messages = Array.isArray(data?.messages) ? data.messages.map((group) => (Array.isArray(group) ? group.find((m) => m.hit) ?? group[0] : group)).filter(Boolean) : [];
     return { messages, total: Number(data?.total_results ?? messages.length), count: messages.length };
   },

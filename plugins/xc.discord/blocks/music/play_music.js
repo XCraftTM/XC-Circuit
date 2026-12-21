@@ -60,12 +60,21 @@ module.exports = {
     position: { type: "number", description: "Its place in the queue: 0 = playing now." },
   },
   async run({ fields: f, ctx }) {
-    const music = ctx.discord.music;
+    const music = ctx?.discord?.music;
+    if (!music) throw new Error("The music player isn't ready yet");
     if (!String(f.query || "").trim()) throw new Error("Say what to play");
     const query = music.query(f.query);
+    if (f.channel && !f.channel.isVoiceBased?.() && f.channel.type !== 2 && f.channel.type !== 13) {
+      throw new Error("Connect a voice or stage channel (not a text channel)");
+    }
     const voice = f.channel ?? f.member?.voice?.channel ?? null;
     if (!voice?.isVoiceBased?.()) throw new Error(f.member ? "The member isn't in a voice channel" : "Connect a voice channel, or a member who is in one");
     const player = await music.get();
+    const existing = player.nodes.get(voice.guild);
+    const botChannelId = voice.guild?.members?.me?.voice?.channelId ?? existing?.channel?.id ?? null;
+    if (existing && botChannelId && voice.id && botChannelId !== voice.id) {
+      throw new Error("The bot is already playing in another voice channel on this server");
+    }
     const requestedBy = f.member?.user ?? undefined;
     const result = await player.search(query, { requestedBy, searchEngine: music.engine(f.source) });
     if (!result.hasTracks()) throw new Error(`Nothing found for ${query}`);
@@ -73,11 +82,20 @@ module.exports = {
 
     const queue = player.nodes.create(voice.guild, music.nodeOptions({ channel: f.announce ?? null }));
     if (f.announce) queue.setMetadata({ ...(queue.metadata || {}), channel: f.announce });
-    if (!queue.connection) await queue.connect(voice);
-    const playing = queue.isPlaying();
+    if (!queue.connection) {
+      try {
+        await queue.connect(voice);
+      } catch (e) {
+        if (!existing) {
+          try { queue.delete(); } catch {}
+        }
+        throw e;
+      }
+    }
+    const active = queue.isPlaying() || queue.node.isPaused() || Boolean(queue.currentTrack);
     let position;
-    if (f.where === "end" || !playing) {
-      position = playing ? queue.tracks.size + 1 : 0;
+    if (f.where === "end" || !active) {
+      position = active ? queue.tracks.size + 1 : 0;
       queue.addTrack(result.playlist ?? tracks);
     } else {
       // Up next: in front of the queue, in order.
@@ -85,10 +103,11 @@ module.exports = {
       position = 1;
       if (f.where === "now") {
         queue.node.skip();
+        if (queue.node.isPaused()) queue.node.resume();
         position = 0;
       }
     }
-    if (!queue.isPlaying()) await queue.node.play();
+    if (!active) await queue.node.play();
     const info = music.info(tracks[0]);
     return { track: info, title: info.title, url: info.url, duration: info.duration, thumbnail: info.thumbnail, added: tracks.length, playlist: result.playlist?.title ?? "", position };
   },

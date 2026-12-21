@@ -29,11 +29,18 @@ module.exports = {
   outputs: {
     channel: { type: "discord.channel", description: "The same channel." },
   },
-  async run({ fields: f }) {
-    const id = f.role?.id ?? f.channel.guild.roles.everyone.id;
+  async run({ fields: f, ctx }) {
+    const c = f.channel;
+    if (!c?.guild || typeof c.permissionOverwrites?.edit !== "function" || c.isThread?.() || [10, 11, 12].includes(c.type)) {
+      throw new Error("Connect a regular server channel (DMs and threads don't have channel permission overrides)");
+    }
+    const id = f.role?.id ?? c.guild.roles?.everyone?.id ?? c.guild.id;
+    if (!id) throw new Error("Couldn't find the role to lock or unlock");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
     // Unlocking goes back to the role's default (null), not to an explicit allow.
     const value = f.action === "lock" ? false : null;
-    await f.channel.permissionOverwrites.edit(id, { SendMessages: value, SendMessagesInThreads: value, AddReactions: value }, { reason: f.reason || undefined });
-    return { channel: f.channel };
+    await c.permissionOverwrites.edit(id, { SendMessages: value, SendMessagesInThreads: value, AddReactions: value }, { reason });
+    return { channel: c };
   },
 };

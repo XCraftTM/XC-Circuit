@@ -43,8 +43,21 @@ module.exports = {
     text: { type: "text", description: "The formatted text." },
   },
   run({ fields: f }) {
-    const t = String(f.text ?? "");
+    const t =
+      f.text == null
+        ? ""
+        : typeof f.text === "string"
+          ? f.text
+          : (() => {
+              try {
+                return String(f.text);
+              } catch {
+                return "";
+              }
+            })();
     const lines = (prefix) => t.split("\n").map((l) => prefix + l).join("\n");
+    const lang = f.language == null ? "" : String(f.language).trim();
+    const url = f.url == null ? "" : String(f.url).trim();
     const out = {
       bold: () => `**${t}**`,
       italic: () => `*${t}*`,
@@ -52,14 +65,14 @@ module.exports = {
       strike: () => `~~${t}~~`,
       spoiler: () => `||${t}||`,
       code: () => `\`${t.replace(/`/g, "ˋ")}\``,
-      codeblock: () => "```" + (f.language || "") + "\n" + t + "\n```",
+      codeblock: () => "```" + lang + "\n" + t + "\n```",
       quote: () => lines("> "),
       h1: () => `# ${t}`,
       h2: () => `## ${t}`,
       h3: () => `### ${t}`,
       subtext: () => lines("-# "),
       list: () => lines("- "),
-      link: () => `[${t}](${f.url})`,
+      link: () => (url ? `[${t}](${url})` : t),
       escape: () => t.replace(/([\\*_~`|>#\-\[\]()])/g, "\\$1"),
     }[f.style];
     return { text: out ? out() : t };

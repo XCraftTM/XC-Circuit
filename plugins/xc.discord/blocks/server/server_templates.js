@@ -38,13 +38,23 @@ module.exports = {
   async run({ fields: f, ctx }) {
     const none = { template: null, url: "", code: "", list: [] };
     const one = (t) => ({ ...none, template: t, url: info(t).url, code: t.code });
-    const code = String(f.code || "").trim().replace(/^.*\//, "");
-    if (f.action === "info") return one(await ctx.discord.client.fetchGuildTemplate(code));
+    const code = String(f.code ?? "").trim().replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/^.*\//, "").trim();
+    if (f.action === "info") {
+      if (!code) throw new Error("Give the template's code or link");
+      if (typeof ctx?.discord?.client?.fetchGuildTemplate !== "function") throw new Error("The bot isn't logged in yet");
+      return one(await ctx.discord.client.fetchGuildTemplate(code));
+    }
     const s = f.server;
     if (!s?.fetchTemplates) throw new Error("Connect a server");
-    if (f.action === "create") return one(await s.createTemplate(String(f.name || s.name).slice(0, 100), f.description || undefined));
+    if (f.action === "create") {
+      const name = String(f.name ?? "").trim() || String(s.name ?? "").trim();
+      if (!name) throw new Error("Give the template a name");
+      const desc = String(f.description ?? "").trim();
+      return one(await s.createTemplate([...name].slice(0, 100).join(""), desc ? [...desc].slice(0, 120).join("") : undefined));
+    }
     const all = await s.fetchTemplates();
     if (f.action === "list") return { ...none, list: [...all.values()].map(info) };
+    if (f.action !== "delete" && f.action !== "sync") throw new Error(`Unknown template action "${f.action}"`);
     const t = code ? all.get(code) : all.first();
     if (!t) throw new Error(code ? `The server has no template ${code}` : "The server has no template");
     if (f.action === "delete") {

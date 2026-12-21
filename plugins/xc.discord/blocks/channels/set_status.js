@@ -26,13 +26,33 @@ module.exports = {
     afk: { type: "boolean", default: false, advanced: true, label: "AFK", description: "Mark the bot as away from keyboard." },
   },
   run({ fields, ctx }) {
+    const me = ctx?.discord?.client?.user;
+    if (!me) throw new Error("The bot isn't logged in yet");
     const { ActivityType } = require("discord.js");
-    const activity = { name: fields.text, state: fields.activity === "Custom" ? fields.text : undefined, type: ActivityType[fields.activity] };
-    if (fields.activity === "Streaming") activity.url = fields.url;
-    ctx.discord.client.user.setPresence({
-      status: fields.status,
+    const text = [...String(fields.text ?? "").trim()].slice(0, 128).join("");
+    const activities = [];
+    if (text && fields.activity !== "none") {
+      const activity = { name: text, state: fields.activity === "Custom" ? text : undefined, type: ActivityType[fields.activity] };
+      if (fields.activity === "Streaming") {
+        const url = String(fields.url ?? "").trim();
+        let valid = false;
+        try {
+          const parsed = new URL(url);
+          const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+          const hasPath = parsed.pathname.replace(/^\/+|\/+$/g, "").length > 0 || parsed.search.length > 1;
+          valid = (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+            hasPath &&
+            (host === "twitch.tv" || host.endsWith(".twitch.tv") || host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be");
+        } catch {}
+        if (!valid) throw new Error("Streaming status needs a full Twitch or YouTube URL (such as https://twitch.tv/yourchannel)");
+        activity.url = url;
+      }
+      activities.push(activity);
+    }
+    me.setPresence({
+      status: fields.status || "online",
       afk: Boolean(fields.afk),
-      activities: fields.text && fields.activity !== "none" ? [activity] : [],
+      activities,
     });
   },
 };

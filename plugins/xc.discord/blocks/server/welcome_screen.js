@@ -1,12 +1,26 @@
 const ACTIONS = { get: "Get it", set: "Change it" };
 
+/** Custom Discord emoji (<a?:name:id>) -> its id, unicode emoji as-is. */
+function parseEmoji(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return undefined;
+  const custom = /^<a?:\w+:(\d+)>$/.exec(s);
+  return custom ? custom[1] : s;
+}
+
 /** "channel id | description | emoji" lines to welcome channels. */
 function parseChannels(text) {
   return String(text || "")
     .split(/\r?\n/)
     .map((line) => line.split("|").map((s) => s.trim()))
     .filter(([channel]) => channel)
-    .map(([channel, description = "", emoji = ""]) => ({ channel: channel.replace(/[<#>]/g, ""), description: description.slice(0, 42), emoji: emoji || undefined }));
+    .map(([channel, description = "", emoji = ""]) => {
+      const ch = channel.replace(/[<#>]/g, "").trim();
+      if (!ch) return null;
+      const desc = [...(description.trim() || "Check out this channel")].slice(0, 50).join("");
+      return { channel: ch, description: desc, emoji: parseEmoji(emoji) };
+    })
+    .filter(Boolean);
 }
 
 module.exports = {
@@ -53,7 +67,8 @@ module.exports = {
     let screen;
     if (f.action === "set") {
       const edit = { enabled: Boolean(f.enabled) };
-      if (f.description) edit.description = String(f.description).slice(0, 140);
+      const desc = String(f.description ?? "").trim();
+      if (desc) edit.description = [...desc].slice(0, 140).join("");
       const channels = parseChannels(f.channels);
       if (channels.length) edit.welcomeChannels = channels.slice(0, 5);
       screen = await s.editWelcomeScreen(edit);

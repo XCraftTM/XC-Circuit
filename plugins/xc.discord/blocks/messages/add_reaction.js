@@ -23,6 +23,9 @@ module.exports = {
     emoji: { type: "text", required: true, default: "👍", description: "An emoji such as 👍 or <:name:id>." },
   },
   async run({ fields }) {
-    await fields.message.react(fields.emoji);
+    if (!fields.message || typeof fields.message.react !== "function") throw new Error("Connect a message to react to");
+    const emoji = String(fields.emoji ?? "").trim();
+    if (!emoji) throw new Error("Give an emoji to react with");
+    await fields.message.react(emoji);
   },
 };

@@ -26,8 +26,16 @@ module.exports = {
   outputs: {
     member: { type: "discord.member", description: "The same member, now with the role." },
   },
-  async run({ fields }) {
-    await fields.member.roles.add(fields.roleId?.id ?? fields.roleId, fields.reason || undefined);
+  async run({ fields, ctx }) {
+    if (!fields.member?.roles?.add) {
+      throw new Error("Connect a server member (a plain User from a DM has no server roles — use Find Member first)");
+    }
+    const raw = fields.roleId && typeof fields.roleId === "object" ? fields.roleId.id : fields.roleId;
+    const roleId = String(raw ?? "").trim().replace(/^<@&(\d+)>$/, "$1");
+    if (!roleId) throw new Error("Give a role or role id to add");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(fields.reason) : ([...String(fields.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    await fields.member.roles.add(roleId, reason);
     return { member: fields.member };
   },
 };

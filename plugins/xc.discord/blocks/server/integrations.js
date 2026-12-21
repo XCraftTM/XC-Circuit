@@ -36,7 +36,8 @@ module.exports = {
     if (!s?.fetchIntegrations) throw new Error("Connect a server");
     const all = [...(await s.fetchIntegrations()).values()];
     if (f.action === "remove") {
-      const key = String(f.which || "").trim();
+      const key = String(f.which ?? "").trim();
+      if (!key) throw new Error("Give the integration's id or name");
       const i = all.find((x) => String(x.id) === key || x.name?.toLowerCase() === key.toLowerCase());
       if (!i) throw new Error(`No integration ${key}`);
       await i.delete();

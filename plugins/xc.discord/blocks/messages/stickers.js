@@ -62,7 +62,18 @@ module.exports = {
       return { ...none, list: [...all.values()].map((x) => ({ name: x.name, id: x.id, url: x.url, emoji: x.tags ?? "" })) };
     }
     if (f.action === "create") {
-      const sticker = await s.stickers.create({ file: f.file, name: String(f.name).slice(0, 30), tags: String(f.emoji || "🙂"), description: f.description || undefined });
+      const name = String(f.name ?? "").trim();
+      if (name.length < 2) throw new Error("A sticker's name must be at least 2 characters long");
+      const file = typeof f.file === "string" ? f.file.trim() : f.file;
+      if (!file) throw new Error("Give a file URL or file path for the sticker");
+      const tags = String(f.emoji ?? "").trim() || "🙂";
+      const description = String(f.description ?? "").trim();
+      const sticker = await s.stickers.create({
+        file,
+        name: [...name].slice(0, 30).join(""),
+        tags: [...tags].slice(0, 200).join(""),
+        description: description ? [...description].slice(0, 100).join("") : undefined,
+      });
       return { ...none, sticker };
     }
     const sticker = await findSticker(s, f.sticker);
@@ -71,8 +82,18 @@ module.exports = {
       return none;
     }
     const payload = { stickers: [sticker.id] };
-    if (f.text) payload.content = String(f.text);
-    const message = f.replyTo ? await f.replyTo.reply(payload) : await f.channel.send(payload);
+    const text = String(f.text ?? "").trim();
+    if (text) payload.content = text;
+    let message;
+    if (f.replyTo) {
+      if (typeof f.replyTo.reply !== "function") throw new Error("Connect a valid message to Reply to");
+      message = await f.replyTo.reply(payload);
+    } else {
+      if (!f.channel || typeof f.channel.send !== "function") {
+        throw new Error("Connect a text channel (or a message in Reply to) to send the sticker");
+      }
+      message = await f.channel.send(payload);
+    }
     return { ...none, message, sticker };
   },
 };

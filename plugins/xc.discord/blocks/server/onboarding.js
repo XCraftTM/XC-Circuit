@@ -50,18 +50,49 @@ module.exports = {
     if (!s?.fetchOnboarding) throw new Error("Connect a server");
     let onboarding;
     if (f.action === "set") {
+      if (typeof s.editOnboarding !== "function") throw new Error("Connect a server");
       const edit = { enabled: Boolean(f.enabled) };
       if (f.mode !== "keep") edit.mode = f.mode === "advanced" ? 1 : 0;
       const channels = [f.defaultChannels].flat().filter(Boolean);
-      if (channels.length) edit.defaultChannels = channels;
-      if (String(f.prompts || "").trim()) {
-        let prompts;
+      const hasPrompts = Boolean(String(f.prompts ?? "").trim());
+      let current = null;
+      if (!channels.length || !hasPrompts) {
+        current = await s.fetchOnboarding();
+      }
+      if (channels.length) {
+        edit.defaultChannels = channels;
+      } else if (current?.defaultChannels?.size) {
+        edit.defaultChannels = [...current.defaultChannels.values()];
+      }
+      if (hasPrompts) {
+        let parsed;
         try {
-          prompts = JSON.parse(f.prompts);
+          parsed = JSON.parse(f.prompts);
         } catch (e) {
           throw new Error(`The questions aren't valid JSON: ${e.message}`);
         }
-        edit.prompts = (Array.isArray(prompts) ? prompts : [prompts]).map((p) => ({ required: false, singleSelect: false, inOnboarding: true, ...p }));
+        const arr = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" ? [parsed] : null);
+        if (!arr || !arr.every((p) => p && typeof p === "object" && !Array.isArray(p))) {
+          throw new Error("The questions must be a JSON list of question objects");
+        }
+        edit.prompts = arr.map((p) => ({ required: false, singleSelect: false, inOnboarding: true, ...p }));
+      } else if (current?.prompts?.size) {
+        edit.prompts = [...current.prompts.values()].map((p) => ({
+          id: p.id,
+          title: p.title,
+          type: p.type,
+          singleSelect: Boolean(p.singleSelect),
+          required: Boolean(p.required),
+          inOnboarding: p.inOnboarding !== false,
+          options: [...(p.options?.values?.() ?? [])].map((o) => ({
+            id: o.id,
+            title: o.title,
+            description: o.description ?? undefined,
+            emoji: o.emoji ?? undefined,
+            channels: [...(o.channels?.keys?.() ?? [])],
+            roles: [...(o.roles?.keys?.() ?? [])],
+          })),
+        }));
       }
       onboarding = await s.editOnboarding(edit);
     } else {
@@ -70,12 +101,12 @@ module.exports = {
     return {
       enabled: Boolean(onboarding.enabled),
       mode: onboarding.mode === 1 ? "advanced" : "default",
-      defaultChannels: [...onboarding.defaultChannels.values()],
-      prompts: [...onboarding.prompts.values()].map((p) => ({
+      defaultChannels: [...(onboarding.defaultChannels?.values?.() ?? [])],
+      prompts: [...(onboarding.prompts?.values?.() ?? [])].map((p) => ({
         title: p.title,
         required: p.required,
         singleSelect: p.singleSelect,
-        options: [...p.options.values()].map((o) => ({ title: o.title, roles: [...o.roles.keys()], channels: [...o.channels.keys()] })),
+        options: [...(p.options?.values?.() ?? [])].map((o) => ({ title: o.title, roles: [...(o.roles?.keys?.() ?? [])], channels: [...(o.channels?.keys?.() ?? [])] })),
       })),
     };
   },

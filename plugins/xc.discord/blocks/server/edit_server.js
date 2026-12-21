@@ -33,14 +33,31 @@ module.exports = {
   outputs: {
     server: { type: "discord.guild", description: "The changed server." },
   },
-  async run({ fields: f }) {
-    const edit = { reason: f.reason || undefined };
-    if (f.name) edit.name = String(f.name).slice(0, 100);
-    if (f.description) edit.description = String(f.description);
-    if (f.icon) edit.icon = f.icon;
-    if (f.banner) edit.banner = f.banner;
-    if (f.systemChannel) edit.systemChannel = f.systemChannel;
-    if (f.verification !== "keep") edit.verificationLevel = Number(f.verification);
+  async run({ fields: f, ctx }) {
+    if (typeof f.server?.edit !== "function") throw new Error("Connect a server");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    const edit = { reason };
+    const name = String(f.name ?? "").trim();
+    if (name) {
+      if ([...name].length < 2) throw new Error("Server name must be between 2 and 100 characters");
+      edit.name = [...name].slice(0, 100).join("");
+    }
+    const desc = String(f.description ?? "").trim();
+    if (desc) edit.description = [...desc].slice(0, 120).join("");
+    const icon = String(f.icon ?? "").trim();
+    if (icon) edit.icon = icon.toLowerCase() === "null" ? null : icon;
+    const banner = String(f.banner ?? "").trim();
+    if (banner) edit.banner = banner.toLowerCase() === "null" ? null : banner;
+    if (f.systemChannel) {
+      if (f.systemChannel.type !== undefined && f.systemChannel.type !== 0) {
+        throw new Error("System channel must be a server text channel");
+      }
+      edit.systemChannel = f.systemChannel;
+    }
+    if (f.verification !== "keep" && f.verification != null && f.verification !== "" && Number.isFinite(Number(f.verification))) {
+      edit.verificationLevel = Number(f.verification);
+    }
     return { server: await f.server.edit(edit) };
   },
 };

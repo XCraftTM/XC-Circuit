@@ -38,29 +38,41 @@ module.exports = {
   },
   async run({ fields: f }) {
     const d = require("discord.js");
-    const m = f.server.autoModerationRules;
+    const m = f.server?.autoModerationRules;
+    if (!m) throw new Error("Connect a server");
     const lines = (t) => String(t || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     if (f.action === "list") {
       const all = [...(await m.fetch()).values()];
       return { rules: all.map((r) => ({ name: r.name, id: r.id, enabled: r.enabled })), rule: null };
     }
     if (f.action === "delete") {
+      const key = String(f.name ?? "").trim();
+      if (!key) throw new Error("Give the name or id of the AutoMod rule to delete");
       const all = await m.fetch();
-      const r = all.find((x) => x.name === f.name);
-      if (!r) throw new Error(`No AutoMod rule named ${f.name}`);
+      const lower = key.toLowerCase();
+      const r = all.find((x) => x.id === key || x.name === key) ?? all.find((x) => x.name?.toLowerCase() === lower);
+      if (!r) throw new Error(`No AutoMod rule named "${key}"`);
       await r.delete();
       return { rule: null, rules: [] };
     }
+    if (f.action !== "create") throw new Error(`Unknown AutoMod action "${f.action}"`);
+    const words = lines(f.words);
+    const patterns = lines(f.patterns);
+    if (!words.length && !patterns.length) throw new Error("Add at least one word or regular expression pattern to catch");
     const actions = [];
-    if (f.block) actions.push({ type: d.AutoModerationActionType.BlockMessage, metadata: f.message ? { customMessage: String(f.message).slice(0, 150) } : {} });
+    if (f.block) actions.push({ type: d.AutoModerationActionType.BlockMessage, metadata: String(f.message ?? "").trim() ? { customMessage: [...String(f.message).trim()].slice(0, 150).join("") } : {} });
     if (f.alert) actions.push({ type: d.AutoModerationActionType.SendAlertMessage, metadata: { channel: f.alert } });
-    if (f.timeout > 0) actions.push({ type: d.AutoModerationActionType.Timeout, metadata: { durationSeconds: Math.round(f.timeout * 60) } });
+    const rawMins = f.timeout === "" || f.timeout == null || typeof f.timeout === "boolean" ? 0 : Number(f.timeout);
+    if (Number.isFinite(rawMins) && rawMins > 0) {
+      actions.push({ type: d.AutoModerationActionType.Timeout, metadata: { durationSeconds: Math.min(2419200, Math.max(1, Math.round(rawMins * 60))) } });
+    }
     if (!actions.length) throw new Error("Choose at least one: block, alert or time out");
+    const name = [...(String(f.name ?? "").trim() || "Word filter")].slice(0, 100).join("");
     const rule = await m.create({
-      name: String(f.name || "Word filter"),
+      name,
       eventType: d.AutoModerationRuleEventType.MessageSend,
       triggerType: d.AutoModerationRuleTriggerType.Keyword,
-      triggerMetadata: { keywordFilter: lines(f.words), regexPatterns: lines(f.patterns), allowList: lines(f.allow) },
+      triggerMetadata: { keywordFilter: words, regexPatterns: patterns, allowList: lines(f.allow) },
       actions,
       enabled: true,
     });

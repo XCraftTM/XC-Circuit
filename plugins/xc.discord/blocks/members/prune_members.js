@@ -16,7 +16,7 @@ module.exports = {
     icon: "trash",
   },
   requires: {
-    permissions: ["KickMembers"],
+    permissions: ["KickMembers", "ManageGuild"],
   },
   fields: {
     server: { type: "discord.guild", pin: "only", required: true, description: "The server." },
@@ -28,15 +28,21 @@ module.exports = {
   outputs: {
     count: { type: "number", description: "How many were (or would be) kicked." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
     const s = f.server;
     if (!s?.members?.prune) throw new Error("Connect a server");
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
     const count = await s.members.prune({
-      days: Math.max(1, Math.min(30, Math.floor(Number(f.days) || 30))),
+      days: clampInt(f.days, 1, 30, 30),
       dry: Boolean(f.test),
       roles: [f.roles].flat().filter(Boolean),
       count: true,
-      reason: f.reason || undefined,
+      reason,
     });
     return { count: count ?? 0 };
   },

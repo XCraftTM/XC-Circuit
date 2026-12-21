@@ -22,7 +22,10 @@ module.exports = {
     user: { type: "discord.user", description: "The user. Fails when the id is wrong." },
   },
   async run({ fields, ctx }) {
-    const id = String(fields.id?.id ?? fields.id).replace(/[<@!>]/g, "");
+    const raw = fields.id && typeof fields.id === "object" ? (fields.id.id ?? fields.id.user?.id) : fields.id;
+    const id = String(raw ?? "").trim().replace(/^<@!?(\d+)>$/, "$1");
+    if (!/^\d{15,22}$/.test(id)) throw new Error(id ? `"${id}" isn't a valid Discord user id` : "Give a user id or mention");
+    if (typeof ctx?.discord?.client?.users?.fetch !== "function") throw new Error("The bot isn't logged in yet");
     return { user: await ctx.discord.client.users.fetch(id) };
   },
 };

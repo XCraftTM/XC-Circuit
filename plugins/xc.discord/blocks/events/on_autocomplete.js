@@ -34,17 +34,25 @@ module.exports = {
     typed: { type: "text", description: "What has been typed so far." },
   },
   define({ values, project }) {
-    const choices = Object.fromEntries(commandsOf(project).map((c) => [c.name, `/${c.name}`]));
+    const commands = commandsOf(project);
+    const isHeader = (c) => commands.some((o) => o.name.startsWith(`${c.name} `));
+    const choices = Object.fromEntries(commands.filter((c) => !isHeader(c)).map((c) => [c.name, `/${c.name}`]));
     if (values.command && !(values.command in choices)) choices[values.command] = `/${values.command} (not in the builder)`;
     return { set: { command: { choices } } };
   },
   listen(ctx, emit) {
-    const name = String(ctx.fields.command || "").toLowerCase();
-    const only = String(ctx.fields.option || "").trim();
+    const name = String(ctx.fields.command || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const only = String(ctx.fields.option || "").trim().toLowerCase();
     ctx.discord.client.on("interactionCreate", (interaction) => {
-      if (!interaction.isAutocomplete() || interaction.commandName !== name) return;
+      if (!interaction.isAutocomplete()) return;
+      const used = [
+        interaction.commandName,
+        interaction.options?.getSubcommandGroup?.(false),
+        interaction.options?.getSubcommand?.(false),
+      ].filter(Boolean).join(" ").toLowerCase();
+      if (used !== name) return;
       const focused = interaction.options.getFocused(true);
-      if (only && focused.name !== only) return;
+      if (only && String(focused.name || "").toLowerCase() !== only) return;
       emit({ interaction, option: focused.name, typed: String(focused.value ?? ""), user: interaction.user, member: interaction.member ?? null, channel: interaction.channel, server: interaction.guild ?? null });
     });
   },

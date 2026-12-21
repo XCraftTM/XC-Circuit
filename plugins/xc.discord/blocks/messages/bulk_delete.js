@@ -28,11 +28,26 @@ module.exports = {
   outputs: {
     deleted: { type: "number", description: "How many were deleted." },
   },
-  async run({ fields: f }) {
-    const recent = await f.channel.messages.fetch({ limit: Math.max(1, Math.min(100, Math.floor(f.count || 10))) });
-    const userId = f.user?.id;
+  async run({ fields: f, ctx }) {
+    if (!f.channel || typeof f.channel !== "object") throw new Error("Connect a channel");
+    if (f.channel.type === 1 || f.channel.type === 3 || (typeof f.channel.isDMBased === "function" && f.channel.isDMBased())) {
+      throw new Error("Bulk Delete only works in server channels, not in DMs");
+    }
+    if (typeof f.channel.messages?.fetch !== "function" || typeof f.channel.bulkDelete !== "function") {
+      throw new Error("That channel doesn't support Bulk Delete (connect a server text, announcement or thread channel)");
+    }
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
+    const limit = clamp(f.count, 1, 100, 10);
+    const recent = await f.channel.messages.fetch({ limit });
+    const userId = f.user?.id ?? f.user?.user?.id;
     const text = String(f.contains || "").toLowerCase();
-    const pick = recent.filter((m) => (!userId || m.author.id === userId) && (!f.bots || m.author.bot) && (!text || m.content.toLowerCase().includes(text)));
+    const pick = recent.filter(
+      (m) => (!userId || m.author?.id === userId) && (!f.bots || Boolean(m.author?.bot)) && (!text || String(m.content ?? "").toLowerCase().includes(text)),
+    );
+    if (!pick.size) return { deleted: 0 };
     const gone = await f.channel.bulkDelete(pick, true);
     return { deleted: gone.size };
   },

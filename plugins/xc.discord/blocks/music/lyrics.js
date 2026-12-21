@@ -50,7 +50,8 @@ module.exports = {
     synced: { type: "text", description: "Time-stamped lyrics (LRC), when there are any." },
   },
   async run({ fields: f, ctx }) {
-    const music = ctx.discord.music;
+    const music = ctx?.discord?.music;
+    if (!music) throw new Error("The music player isn't ready yet");
     let q = String(f.song || "").trim();
     if (!q) {
       const queue = f.server ? await music.queue(f.server) : null;
@@ -60,8 +61,8 @@ module.exports = {
     }
     const player = await music.get();
     const results = await player.lyrics.search({ q });
-    const hit = results.find((r) => r.plainLyrics) ?? results[0];
+    const hit = results.find((r) => r.plainLyrics) ?? results.find((r) => r.syncedLyrics) ?? results[0];
     if (!hit) return { found: false, lyrics: "", title: "", artist: "", synced: "" };
-    return { found: Boolean(hit.plainLyrics), lyrics: hit.plainLyrics ?? "", title: hit.trackName ?? hit.name ?? "", artist: hit.artistName ?? "", synced: hit.syncedLyrics ?? "" };
+    return { found: Boolean(hit.plainLyrics || hit.syncedLyrics), lyrics: hit.plainLyrics ?? "", title: hit.trackName ?? hit.name ?? "", artist: hit.artistName ?? "", synced: hit.syncedLyrics ?? "" };
   },
 };

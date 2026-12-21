@@ -8,8 +8,11 @@ function parseOptions(text) {
     .filter(Boolean)
     .map((line) => {
       const [a, b, description, emoji] = line.split("|").map((s) => s.trim());
-      return { value: a, label: b || a, description: description || undefined, emoji: emoji || undefined };
-    });
+      const value = a || b || "";
+      const label = b || a || "";
+      return { value, label, description: description || undefined, emoji: emoji || undefined };
+    })
+    .filter((o) => o.label && o.value);
 }
 
 module.exports = {
@@ -42,26 +45,57 @@ module.exports = {
   outputs: {
     menu: { type: "discord.component", description: "Connect to Send Message › Components." },
   },
-  run({ fields: f }) {
+  run({ fields: f, ctx }) {
     const d = require("discord.js");
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
     const Builder = { user: d.UserSelectMenuBuilder, role: d.RoleSelectMenuBuilder, channel: d.ChannelSelectMenuBuilder, mentionable: d.MentionableSelectMenuBuilder }[f.menuType] || d.StringSelectMenuBuilder;
-    const menu = new Builder().setCustomId(String(f.customId || "menu").slice(0, 100)).setDisabled(Boolean(f.disabled));
-    if (f.placeholder) menu.setPlaceholder(String(f.placeholder).slice(0, 150));
+    const customId = String(f.customId ?? "").trim() || "menu";
+    const menu = new Builder().setCustomId([...customId].slice(0, 100).join("")).setDisabled(Boolean(f.disabled));
+    const placeholder = String(f.placeholder ?? "").trim();
+    if (placeholder) menu.setPlaceholder([...placeholder].slice(0, 150).join(""));
     let count = 25;
     if (Builder === d.StringSelectMenuBuilder) {
-      const extra = (f.items || []).flat().filter((x) => x != null).map((x) => (typeof x === "object" ? { value: String(x.value ?? x.label), label: String(x.label ?? x.value), description: x.description, emoji: x.emoji } : { value: String(x), label: String(x) }));
-      const options = [...parseOptions(f.options), ...extra].slice(0, 25).map((o) => {
-        const out = { label: String(o.label).slice(0, 100), value: String(o.value).slice(0, 100) };
-        if (o.description) out.description = String(o.description).slice(0, 100);
-        if (o.emoji) out.emoji = o.emoji;
-        return out;
-      });
+      const rawItems = Array.isArray(f.items) ? f.items : f.items == null ? [] : [f.items];
+      const extra = rawItems
+        .flat(2)
+        .filter((x) => x != null)
+        .map((x) => {
+          if (typeof x === "object") {
+            const rawVal = x.value ?? x.label;
+            const rawLabel = x.label ?? x.value;
+            if (rawVal == null || rawLabel == null) return null;
+            return { value: String(rawVal).trim(), label: String(rawLabel).trim(), description: x.description, emoji: x.emoji };
+          }
+          const s = String(x).trim();
+          return s ? { value: s, label: s } : null;
+        })
+        .filter((o) => o && o.label && o.value);
+
+      const seen = new Set();
+      const options = [];
+      for (const o of [...parseOptions(f.options), ...extra]) {
+        const label = [...String(o.label).trim()].slice(0, 100).join("");
+        const value = [...String(o.value).trim()].slice(0, 100).join("");
+        if (!label || !value || seen.has(value)) continue;
+        seen.add(value);
+        const out = { label, value };
+        const desc = String(o.description ?? "").trim();
+        if (desc) out.description = [...desc].slice(0, 100).join("");
+        const emoji = String(o.emoji ?? "").trim();
+        if (emoji) out.emoji = emoji;
+        options.push(out);
+        if (options.length >= 25) break;
+      }
       if (!options.length) throw new Error("A select menu needs at least one option");
       menu.addOptions(options);
       count = options.length;
     }
-    const max = Math.max(1, Math.min(count, Math.floor(f.max || 1)));
-    menu.setMinValues(Math.max(0, Math.min(max, Math.floor(f.min ?? 1)))).setMaxValues(max);
+    const max = clamp(f.max, 1, count, 1);
+    const min = clamp(f.min, 0, max, 1);
+    menu.setMinValues(min).setMaxValues(max);
     return { menu };
   },
 };

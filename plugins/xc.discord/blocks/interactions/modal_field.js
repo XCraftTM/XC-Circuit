@@ -31,17 +31,29 @@ module.exports = {
     field: { type: "discord.component", description: "Connect to Show Modal › Inputs." },
   },
   run({ fields: f }) {
-    const { LabelBuilder } = require("discord.js");
-    const label = new LabelBuilder().setLabel(String(f.label || "Answer").slice(0, 45));
-    if (f.description) label.setDescription(String(f.description).slice(0, 100));
+    const { LabelBuilder, TextInputBuilder } = require("discord.js");
+    const text = String(f.label ?? "").trim() || "Answer";
+    const label = new LabelBuilder().setLabel([...text].slice(0, 45).join(""));
+    const desc = String(f.description ?? "").trim();
+    if (desc) label.setDescription([...desc].slice(0, 100).join(""));
     const input = f.input;
     const kind = input?.constructor?.name;
     switch (kind) {
-      case "TextInputBuilder":
-        // The question is the field's; the box keeps no label of its own.
-        if (input.data) delete input.data.label;
-        label.setTextInputComponent(input);
+      case "TextInputBuilder": {
+        // Clone so the connected TextInputBuilder is never mutated in place; drop its own label.
+        const raw = input.data ? { ...input.data } : typeof input.toJSON === "function" ? { ...input.toJSON() } : {};
+        delete raw.label;
+        let copy;
+        if (TextInputBuilder) {
+          copy = new TextInputBuilder(raw);
+          if (copy.data && !Object.keys(copy.data).length && Object.keys(raw).length) Object.assign(copy.data, raw);
+          if (copy.data) delete copy.data.label;
+        } else {
+          copy = Object.assign(Object.create(Object.getPrototypeOf(input)), input, { data: raw });
+        }
+        label.setTextInputComponent(copy);
         break;
+      }
       case "StringSelectMenuBuilder":
         label.setStringSelectMenuComponent(input);
         break;

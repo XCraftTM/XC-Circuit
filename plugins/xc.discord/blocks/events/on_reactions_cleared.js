@@ -18,7 +18,7 @@ module.exports = {
     icon: "trash",
   },
   requires: {
-    intents: ["Guilds", "GuildMessageReactions"],
+    intents: ["Guilds", "GuildMessageReactions", "DirectMessageReactions"],
   },
   fields: {
     kind: { type: "select", pin: false, default: "all", label: "When", choices: KINDS, description: "Which event runs it." },
@@ -32,7 +32,21 @@ module.exports = {
   },
   listen(ctx, emit) {
     const c = ctx.discord.client;
-    if (ctx.fields.kind === "emoji") c.on("messageReactionRemoveEmoji", (reaction) => emit({ message: reaction.message, emoji: reaction.emoji.toString(), count: 1, channel: reaction.message.channel, server: reaction.message.guild ?? null }));
-    else c.on("messageReactionRemoveAll", (message, reactions) => emit({ message, emoji: "", count: reactions.size, channel: message.channel, server: message.guild ?? null }));
+    const emojiText = (e) => (e?.id ? `<${e.animated ? "a" : ""}:${e.name ?? "emoji"}:${e.id}>` : (e?.name ?? e?.toString?.() ?? ""));
+    if (ctx.fields.kind === "emoji") {
+      c.on("messageReactionRemoveEmoji", async (reaction) => {
+        if (reaction.message?.partial && typeof reaction.message.fetch === "function") {
+          await reaction.message.fetch().catch(() => {});
+        }
+        emit({ message: reaction.message, emoji: emojiText(reaction.emoji), count: 1, channel: reaction.message?.channel ?? null, server: reaction.message?.guild ?? null });
+      });
+    } else {
+      c.on("messageReactionRemoveAll", async (message, reactions) => {
+        if (message?.partial && typeof message.fetch === "function") {
+          await message.fetch().catch(() => {});
+        }
+        emit({ message, emoji: "", count: reactions?.size ?? 0, channel: message?.channel ?? null, server: message?.guild ?? null });
+      });
+    }
   },
 };

@@ -33,10 +33,24 @@ module.exports = {
   outputs: {
     thread: { type: "discord.thread", description: "The new thread. Send Message › Send to channel posts in it." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
     const { ChannelType } = require("discord.js");
-    const options = { name: String(f.name || "Thread").slice(0, 100), autoArchiveDuration: Number(f.autoArchive) || 1440, reason: f.reason || undefined };
-    if (f.from === "message") return { thread: await f.message.startThread(options) };
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    const name = String(f.name ?? "").trim();
+    if (!name) throw new Error("Give the thread a name");
+    const rawArchive = Number(f.autoArchive);
+    const autoArchiveDuration = [60, 1440, 4320, 10080].includes(rawArchive) ? rawArchive : 1440;
+    const options = { name: [...name].slice(0, 100).join(""), autoArchiveDuration, reason };
+    if (f.from === "message") {
+      if (typeof f.message?.startThread !== "function") {
+        throw new Error("Connect a message from a server text or announcement channel to start a thread from");
+      }
+      return { thread: await f.message.startThread(options) };
+    }
+    if (!f.channel || typeof f.channel !== "object") throw new Error("Connect a channel to create the thread in");
+    if ([15, 16].includes(f.channel.type)) throw new Error("Use Create Forum Post for forum and media channels");
+    if (typeof f.channel.threads?.create !== "function") throw new Error("Connect a server text or announcement channel");
     options.type = f.private ? ChannelType.PrivateThread : ChannelType.PublicThread;
     return { thread: await f.channel.threads.create(options) };
   },

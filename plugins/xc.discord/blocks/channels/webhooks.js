@@ -3,10 +3,15 @@ const WHERE = { channel: "In one channel", server: "In the whole server" };
 
 /** A webhook from a connected object or a webhook URL. */
 async function findWebhook(client, f) {
-  if (f.webhook && typeof f.webhook === "object") return f.webhook;
-  const m = /webhooks\/(\d+)\/([\w-]+)/.exec(String(f.url || f.webhook || ""));
+  const need = f.action === "delete" ? "delete" : "edit";
+  if (f.webhook && typeof f.webhook === "object" && typeof f.webhook[need] === "function") return f.webhook;
+  const rawUrl = (f.webhook && typeof f.webhook === "object" ? f.webhook.url : "") || f.url || (typeof f.webhook === "string" ? f.webhook : "");
+  const m = /webhooks\/(\d+)\/([\w-]+)/.exec(String(rawUrl || ""));
   if (!m) throw new Error("Connect a webhook or give its URL");
-  return client.fetchWebhook(m[1], m[2]);
+  if (typeof client?.fetchWebhook !== "function") throw new Error("Couldn't reach Discord to fetch that webhook");
+  const fetched = await client.fetchWebhook(m[1], m[2]);
+  if (!fetched) throw new Error("That webhook wasn't found");
+  return fetched;
 }
 
 const info = (w) => ({ id: w.id, name: w.name, url: w.url ?? "", channelId: w.channelId ?? "", avatar: w.avatarURL?.() ?? "", creator: w.owner?.username ?? "" });
@@ -48,28 +53,40 @@ module.exports = {
     webhooks: { type: "list<discord.webhook>", description: "For lists: the webhook objects." },
   },
   async run({ fields: f, ctx }) {
-    const client = ctx.discord.client;
+    const client = ctx?.discord?.client;
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
     const none = { webhook: null, url: "", list: [], webhooks: [] };
     if (f.action === "create") {
-      if (!f.channel?.createWebhook) throw new Error("Connect a text channel");
-      const w = await f.channel.createWebhook({ name: String(f.name || "Webhook").slice(0, 80), avatar: f.avatar || undefined });
-      return { ...none, webhook: w, url: w.url };
+      if (typeof f.channel?.createWebhook !== "function") {
+        throw new Error("Connect a server text, announcement, voice or forum channel (DMs, categories and threads can't have webhooks)");
+      }
+      const name = String(f.name ?? "").trim() || "Webhook";
+      const avatar = String(f.avatar ?? "").trim() || undefined;
+      const w = await f.channel.createWebhook({ name: [...name].slice(0, 80).join(""), avatar, ...(reason ? { reason } : {}) });
+      return { ...none, webhook: w, url: w.url ?? "" };
     }
     if (f.action === "list") {
       const source = f.where === "server" ? f.server : f.channel;
-      if (!source?.fetchWebhooks) throw new Error(f.where === "server" ? "Connect a server" : "Connect a text channel");
+      if (typeof source?.fetchWebhooks !== "function") {
+        throw new Error(f.where === "server" ? "Connect a server" : "Connect a server text, announcement, voice or forum channel");
+      }
       const all = [...(await source.fetchWebhooks()).values()];
       return { ...none, list: all.map(info), webhooks: all };
     }
+    if (f.action !== "edit" && f.action !== "delete") throw new Error(`Unknown webhook action "${f.action}"`);
     const w = await findWebhook(client, f);
     if (f.action === "delete") {
-      await w.delete();
+      await (reason ? w.delete(reason) : w.delete());
       return none;
     }
     const edit = {};
-    if (f.name) edit.name = String(f.name).slice(0, 80);
-    if (f.avatar) edit.avatar = f.avatar;
+    const name = String(f.name ?? "").trim();
+    if (name) edit.name = [...name].slice(0, 80).join("");
+    const avatar = String(f.avatar ?? "").trim();
+    if (avatar) edit.avatar = avatar;
     if (f.channel) edit.channel = f.channel;
+    if (reason) edit.reason = reason;
     const changed = await w.edit(edit);
     return { ...none, webhook: changed, url: changed.url ?? "" };
   },

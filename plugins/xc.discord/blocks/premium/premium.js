@@ -53,7 +53,8 @@ module.exports = {
     list: { type: "list<object>", description: "For lists: items (id, name, type), purchases (id, skuId, userId, serverId, active, consumed, test, endsAt) or subscriptions (id, status, skuIds, renewsAt, canceledAt)." },
   },
   async run({ fields: f, ctx }) {
-    const app = ctx.discord.client.application;
+    const app = ctx?.discord?.client?.application;
+    if (!app) throw new Error("The bot isn't logged in yet");
     const none = { owns: false, entitlement: null, list: [] };
     const sku = String(f.sku || "").trim();
     const owner = () => {
@@ -64,6 +65,12 @@ module.exports = {
       if (!f.user) throw new Error("Connect a user");
       return { user: f.user };
     };
+    const entitlementId = () => {
+      const raw = f.entitlement && typeof f.entitlement === "object" ? f.entitlement.id : f.entitlement;
+      const id = String(raw ?? "").trim();
+      if (!id) throw new Error("Give the entitlement (or its id)");
+      return id;
+    };
     switch (f.action) {
       case "skus": {
         const skus = await app.fetchSKUs();
@@ -71,13 +78,14 @@ module.exports = {
       }
       case "check":
       case "entitlements": {
+        if (f.action === "check" && !sku) throw new Error("Give the SKU id to check");
         const all = await app.entitlements.fetch({ ...owner(), skus: sku ? [sku] : undefined, excludeEnded: f.action === "check", excludeDeleted: true, cache: false });
         const list = [...all.values()];
-        const active = list.find((e) => (sku ? e.skuId === sku : true) && (typeof e.isActive === "function" ? e.isActive() : true));
+        const active = list.find((e) => (sku ? e.skuId === sku : true) && !e.consumed && (typeof e.isActive === "function" ? e.isActive() : true));
         return { owns: Boolean(active), entitlement: active ?? null, list: list.map(entitlementInfo) };
       }
       case "consume": {
-        await app.entitlements.consume(String(f.entitlement).trim());
+        await app.entitlements.consume(entitlementId());
         return none;
       }
       case "subscriptions": {
@@ -98,7 +106,7 @@ module.exports = {
         return { ...none, owns: true, entitlement: e };
       }
       case "deleteTest": {
-        await app.entitlements.deleteTest(String(f.entitlement).trim());
+        await app.entitlements.deleteTest(entitlementId());
         return none;
       }
     }

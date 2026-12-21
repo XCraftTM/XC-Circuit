@@ -51,25 +51,65 @@ module.exports = {
     deleteDays: { type: "number", default: 0, min: 0, max: 7, label: "Delete messages (days)", show: { action: ["ban", "banId"] }, description: "Also delete their messages from this many past days (0 to 7)." },
     reason: { type: "text", template: true, default: "", description: "Shown in the audit log." },
   },
-  async run({ fields: f }) {
-    const reason = f.reason || undefined;
+  async run({ fields: f, ctx }) {
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    const needMember = () => {
+      if (!f.member || typeof f.member !== "object") throw new Error("Connect a server member to moderate");
+      if (!f.member.guild && !f.member.roles && !f.member.kick) {
+        throw new Error("Expected a server member, not a plain User (a DM has no member — use Find Member on a server first)");
+      }
+      return f.member;
+    };
+    const deleteMessageSeconds = () => {
+      const raw = f.deleteDays === "" || f.deleteDays == null || typeof f.deleteDays === "boolean" ? 0 : Number(f.deleteDays);
+      const days = Number.isFinite(raw) ? Math.min(7, Math.max(0, raw)) : 0;
+      return Math.round(days * 86400);
+    };
+    const parseUserId = () => {
+      const raw = f.userId && typeof f.userId === "object" ? (f.userId.id ?? f.userId.user?.id) : f.userId;
+      const id = String(raw ?? "").trim().replace(/^<@!?(\d+)>$/, "$1");
+      if (!id || !/^\d{1,22}$/.test(id)) throw new Error("Give a valid user id");
+      return id;
+    };
     switch (f.action) {
-      case "timeout":
-        return void (await f.member.timeout(f.minutes * 60000, reason));
+      case "timeout": {
+        const m = needMember();
+        const rawMins = f.minutes === "" || f.minutes == null || typeof f.minutes === "boolean" ? NaN : Number(f.minutes);
+        if (!Number.isFinite(rawMins) || rawMins <= 0) {
+          throw new Error("Timeout length must be greater than 0 minutes (up to 40320 minutes / 28 days)");
+        }
+        const mins = Math.min(40320, rawMins);
+        return void (await m.timeout(Math.round(mins * 60000), reason));
+      }
       case "untimeout":
-        return void (await f.member.timeout(null, reason));
+        return void (await needMember().timeout(null, reason));
       case "kick":
-        return void (await f.member.kick(reason));
+        return void (await needMember().kick(reason));
       case "ban":
-        return void (await f.member.ban({ reason, deleteMessageSeconds: Math.round((f.deleteDays || 0) * 86400) }));
-      case "banId":
-        return void (await f.server.members.ban(String(f.userId?.id ?? f.userId), { reason, deleteMessageSeconds: Math.round((f.deleteDays || 0) * 86400) }));
-      case "unban":
-        return void (await f.server.members.unban(String(f.userId), reason));
-      case "removeRole":
-        return void (await f.member.roles.remove(f.roleId?.id ?? f.roleId, reason));
-      case "nickname":
-        return void (await f.member.setNickname(f.nickname || null, reason));
+        return void (await needMember().ban({ reason, deleteMessageSeconds: deleteMessageSeconds() }));
+      case "banId": {
+        if (!f.server?.members?.ban) throw new Error("Connect a server");
+        return void (await f.server.members.ban(parseUserId(), { reason, deleteMessageSeconds: deleteMessageSeconds() }));
+      }
+      case "unban": {
+        if (!f.server?.members?.unban) throw new Error("Connect a server");
+        return void (await f.server.members.unban(parseUserId(), reason));
+      }
+      case "removeRole": {
+        const m = needMember();
+        const rawRole = f.roleId && typeof f.roleId === "object" ? f.roleId.id : f.roleId;
+        const roleId = String(rawRole ?? "").trim().replace(/^<@&(\d+)>$/, "$1");
+        if (!roleId) throw new Error("Give a role or role id to remove");
+        return void (await m.roles.remove(roleId, reason));
+      }
+      case "nickname": {
+        const m = needMember();
+        const rawNick = String(f.nickname ?? "").trim();
+        return void (await m.setNickname(rawNick ? [...rawNick].slice(0, 32).join("") : null, reason));
+      }
+      default:
+        throw new Error(`Unknown moderation action "${f.action}"`);
     }
   },
 };

@@ -26,6 +26,7 @@ module.exports = {
     icon: "bolt",
   },
   requires: {
+    intents: ["Guilds", "GuildVoiceStates"],
     permissions: {
       action: {
         start: ["ManageChannels", "MuteMembers", "MoveMembers"],
@@ -52,24 +53,38 @@ module.exports = {
   async run({ fields: f, ctx }) {
     const out = (stage) => ({ stage: stage ?? null, topic: stage?.topic ?? "", live: Boolean(stage) });
     if (f.action === "speaker" || f.action === "audience") {
-      if (!f.member?.voice?.channel) throw new Error("The member isn't in a stage channel");
+      const vc = f.member?.voice?.channel;
+      if (!vc || (vc.type !== undefined && vc.type !== 13)) throw new Error("The member isn't in a stage channel");
       await f.member.voice.setSuppressed(f.action === "audience");
-      return out(f.member.voice.channel.stageInstance);
+      return out(vc.stageInstance);
     }
     const channel = f.channel;
-    if (!channel?.guild) throw new Error("Connect a stage channel");
+    if (!channel?.guild || (channel.type !== undefined && channel.type !== 13)) throw new Error("Connect a stage channel");
     const stages = channel.guild.stageInstances;
-    if (f.action === "start") return out(await stages.create(channel, { topic: String(f.topic || "Stage").slice(0, 120), sendStartNotification: Boolean(f.notify) }));
-    if (f.action === "edit") return out(await stages.edit(channel, { topic: String(f.topic).slice(0, 120) }));
+    if (!stages) throw new Error("Connect a stage channel");
+    if (f.action === "start") {
+      const topic = [...(String(f.topic ?? "").trim() || "Stage")].slice(0, 120).join("");
+      return out(await stages.create(channel, { topic, sendStartNotification: Boolean(f.notify) }));
+    }
+    if (f.action === "edit") {
+      const topic = String(f.topic ?? "").trim();
+      if (!topic) throw new Error("Give the stage a new topic (1 to 120 characters)");
+      return out(await stages.edit(channel, { topic: [...topic].slice(0, 120).join("") }));
+    }
     if (f.action === "end") {
       await stages.delete(channel);
       return out(null);
     }
     if (f.action === "request") {
-      const me = channel.guild.members.me ?? (await channel.guild.members.fetchMe());
+      const h = ctx?.discord?.helpers;
+      const me = h?.fetchMe
+        ? await h.fetchMe(channel.guild)
+        : (channel.guild.members?.me ?? (typeof channel.guild.members?.fetchMe === "function" ? await channel.guild.members.fetchMe().catch(() => null) : null));
+      if (!me?.voice?.setRequestToSpeak) throw new Error("Couldn't request to speak on this stage");
       await me.voice.setRequestToSpeak(true);
       return out(channel.stageInstance);
     }
+    if (f.action !== "info") throw new Error(`Unknown stage action "${f.action}"`);
     return out(await stages.fetch(channel).catch(() => null));
   },
 };

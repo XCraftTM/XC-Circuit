@@ -14,7 +14,7 @@ const INFO = {
   nickname: ["Nickname", "text", (m) => m.nickname ?? ""],
   color: ["Name color", "text", (m) => m.displayHexColor],
   permissions: ["Permissions", "list<text>", (m) => m.permissions.toArray()],
-  voiceChannel: ["Voice channel", "discord.channel?", (m) => m.voice.channel],
+  voiceChannel: ["Voice channel", "discord.channel?", (m) => m.voice?.channel ?? null],
   boostingSince: ["Boosting since", "date", (m) => m.premiumSince],
   timedOutUntil: ["Timed out until", "date", (m) => m.communicationDisabledUntil],
   isOwner: ["Is the server owner", "boolean", (m) => m.id === m.guild.ownerId],
@@ -43,6 +43,9 @@ module.exports = {
   look: {
     icon: "user",
   },
+  requires: {
+    intents: ["Guilds", "GuildVoiceStates"],
+  },
   fields: {
     member: { type: "discord.member", pin: "only", required: true, description: "The member to read from." },
     info: { type: "select", pin: false, default: "displayName", choices: CHOICES, description: "What to read." },
@@ -56,7 +59,12 @@ module.exports = {
     return { outputs: { result: { type, label, description: `The member's ${label.toLowerCase()}.` } } };
   },
   run({ fields }) {
+    const m = fields.member;
+    if (!m || typeof m !== "object") throw new Error("Connect a server member");
+    if (!m.guild || !m.roles) {
+      throw new Error("Expected a server member, not a plain User (a DM has no member — use Find Member on a server first)");
+    }
     const [, , read] = INFO[fields.info] || INFO.displayName;
-    return { result: read(fields.member) };
+    return { result: read(m) };
   },
 };

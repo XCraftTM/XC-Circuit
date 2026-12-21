@@ -54,17 +54,6 @@ const PERMISSIONS = {
   SetVoiceChannelStatus: "Set Voice Channel Status",
 };
 
-/** Permission flag names from text such as "Send Messages, manage roles". */
-function permissionList(text) {
-  const wanted = String(text || "").split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
-  const squash = (s) => s.toLowerCase().replace(/[^a-z]/g, "");
-  return wanted.map((w) => {
-    const hit = Object.entries(PERMISSIONS).find(([flag, label]) => squash(flag) === squash(w) || squash(label) === squash(w));
-    if (!hit) throw new Error(`Unknown permission "${w}". Known: ${Object.values(PERMISSIONS).join(", ")}`);
-    return hit[0];
-  });
-}
-
 const WHO = { member: "A member", bot: "The bot" };
 
 module.exports = {
@@ -94,11 +83,32 @@ module.exports = {
   outputs: {
     result: { type: "boolean", description: "True when the permission is there. Administrators have every permission." },
   },
-  run({ fields: f }) {
+  async run({ fields: f, ctx }) {
     const { PermissionFlagsBits } = require("discord.js");
-    const member = f.who === "bot" ? (f.channel?.guild ?? f.server)?.members.me : f.member;
-    if (!member) throw new Error("Connect a server or channel to check the bot's permissions");
+    const h = ctx?.discord?.helpers;
+    let member;
+    if (f.who === "bot") {
+      const guild = f.channel?.guild ?? f.server;
+      if (!guild || typeof guild !== "object") throw new Error("Connect a server or server channel to check the bot's permissions");
+      member = h?.fetchMe
+        ? await h.fetchMe(guild)
+        : (guild.members?.me ?? (typeof guild.members?.fetchMe === "function" ? await guild.members.fetchMe().catch(() => null) : null));
+      if (!member) throw new Error("Couldn't find the bot's member in that server");
+    } else {
+      if (!f.member || typeof f.member !== "object") throw new Error("Connect a member to check permissions for");
+      if (!f.member.permissions && !f.member.guild) {
+        throw new Error("Expected a server member, not a plain User (a DM has no member — use Find Member on a server first)");
+      }
+      member = f.member;
+    }
+    if (f.channel) {
+      if (f.channel.type === 1 || f.channel.type === 3 || f.channel.isDMBased?.() || typeof f.channel.permissionsFor !== "function") {
+        throw new Error("Permissions can only be checked in a server channel, not in a DM");
+      }
+    }
+    const flag = PermissionFlagsBits[f.permission];
+    if (flag === undefined) throw new Error(`Unknown permission "${f.permission}"`);
     const perms = f.channel ? f.channel.permissionsFor(member) : member.permissions;
-    return { result: Boolean(perms && perms.has(PermissionFlagsBits[f.permission])) };
+    return { result: Boolean(perms && perms.has(flag)) };
   },
 };

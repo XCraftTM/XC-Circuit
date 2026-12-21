@@ -38,8 +38,16 @@ module.exports = {
   outputs: {
     channel: { type: "discord.channel", description: "The new channel." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
+    if (!f.server?.channels?.create) throw new Error("Connect a server");
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
+    const cleanReason = (r) => (h?.cleanReason ? h.cleanReason(r) : ([...String(r ?? "").trim()].slice(0, 512).join("") || undefined));
     const { ChannelType, ChannelFlags, PermissionFlagsBits } = require("discord.js");
+    const kind = f.type || "text";
     const type = {
       text: ChannelType.GuildText,
       voice: ChannelType.GuildVoice,
@@ -48,18 +56,54 @@ module.exports = {
       forum: ChannelType.GuildForum,
       media: ChannelType.GuildMedia ?? 16,
       stage: ChannelType.GuildStageVoice,
-    }[f.type];
-    const options = { name: String(f.name || "new-channel").slice(0, 100), type, reason: f.reason || undefined };
-    if (f.category && f.type !== "category") options.parent = f.category.id ?? f.category;
-    if (f.topic) options.topic = String(f.topic).slice(0, 1024);
-    if (f.nsfw) options.nsfw = true;
-    if (f.spoiler) options.flags = [ChannelFlags?.IsSpoilerChannel ?? 2097152];
-    if (f.slowmode > 0) options.rateLimitPerUser = Math.floor(f.slowmode);
-    if (f.type === "voice" || f.type === "stage") options.bitrate = Math.max(8, Math.floor(f.bitrate || 64)) * 1000;
-    if (f.type === "voice" && f.userLimit > 0) options.userLimit = Math.floor(f.userLimit);
+    }[kind];
+    if (type === undefined) throw new Error(`Unknown channel kind "${kind}"`);
+    const name = String(f.name ?? "").trim();
+    if (!name) throw new Error("Give the channel a name");
+    const options = { name: [...name].slice(0, 100).join(""), type, reason: cleanReason(f.reason) };
+    if (f.category && kind !== "category") {
+      const parentId = typeof f.category === "object" ? f.category.id : String(f.category).trim();
+      if (parentId) options.parent = parentId;
+    }
+    if (["text", "announcement", "forum", "media"].includes(kind) && String(f.topic ?? "").trim()) {
+      options.topic = [...String(f.topic)].slice(0, 1024).join("");
+    }
+    if (["text", "announcement", "forum", "media", "voice"].includes(kind) && f.nsfw) {
+      options.nsfw = true;
+    }
+    if (["text", "announcement", "forum", "media"].includes(kind) && f.spoiler) {
+      if (options.nsfw) {
+        ctx?.log?.warn?.("Age-restricted channels can't also be spoiler channels; ignoring Spoiler channel.");
+      } else {
+        options.flags = [ChannelFlags?.IsSpoilerChannel ?? 2097152];
+      }
+    }
+    if (["text", "forum", "media", "voice"].includes(kind)) {
+      const slowmode = clampInt(f.slowmode, 0, 21600, 0);
+      if (slowmode > 0) options.rateLimitPerUser = slowmode;
+    }
+    if (kind === "voice" || kind === "stage") {
+      options.bitrate = clampInt(f.bitrate, 8, 384, 64) * 1000;
+    }
+    if (kind === "voice") {
+      const userLimit = clampInt(f.userLimit, 0, 99, 0);
+      if (userLimit > 0) options.userLimit = userLimit;
+    }
     const position = Number(f.position);
-    if (f.position !== "" && f.position != null && Number.isFinite(position) && position >= 0) options.position = Math.floor(position);
-    if (f.private) options.permissionOverwrites = [{ id: f.server.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] }, { id: f.server.members.me.id, allow: [PermissionFlagsBits.ViewChannel] }];
+    if (f.position !== "" && f.position != null && typeof f.position !== "boolean" && Number.isFinite(position) && position >= 0) {
+      options.position = Math.floor(position);
+    }
+    if (f.private) {
+      const everyoneId = f.server.roles?.everyone?.id ?? f.server.id;
+      const me = h?.fetchMe
+        ? await h.fetchMe(f.server)
+        : (f.server.members?.me ?? (typeof f.server.members?.fetchMe === "function" ? await f.server.members.fetchMe().catch(() => null) : null));
+      const meId = me?.id ?? ctx?.discord?.client?.user?.id;
+      const overwrites = [];
+      if (everyoneId) overwrites.push({ id: everyoneId, deny: [PermissionFlagsBits.ViewChannel] });
+      if (meId) overwrites.push({ id: meId, allow: [PermissionFlagsBits.ViewChannel] });
+      if (overwrites.length) options.permissionOverwrites = overwrites;
+    }
     return { channel: await f.server.channels.create(options) };
   },
 };

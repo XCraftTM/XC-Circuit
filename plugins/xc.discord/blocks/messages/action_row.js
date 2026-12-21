@@ -29,9 +29,20 @@ module.exports = {
   },
   run({ fields }) {
     const { ActionRowBuilder } = require("discord.js");
+    const MODAL_ONLY = new Set(["TextInputBuilder", "FileUploadBuilder", "LabelBuilder", "TextDisplayBuilder", "RadioGroupBuilder", "CheckboxGroupBuilder", "CheckboxBuilder"]);
+    const MODAL_TYPES = new Set([4, 10, 18, 19, 21, 22, 23]);
     const parts = [fields.components || []].flat(2).filter(Boolean);
     if (!parts.length) throw new Error("An Action Row needs a button or a select menu: connect one to Components");
-    if (parts.some((c) => c instanceof ActionRowBuilder)) throw new Error("An Action Row can't hold another row: connect buttons or a select menu");
+    for (const c of parts) {
+      const ctor = c?.constructor?.name;
+      const rawType = c?.data?.type ?? c?.type;
+      if (MODAL_ONLY.has(ctor) || MODAL_TYPES.has(rawType)) {
+        throw new Error(`${ctor || "That component"} can only be used inside a form (Show Modal), not in a message Action Row`);
+      }
+    }
+    if (parts.some((c) => c instanceof ActionRowBuilder || c?.constructor?.name === "ActionRowBuilder" || c?.type === 1)) {
+      throw new Error("An Action Row can't hold another row: connect buttons or a select menu");
+    }
     const menus = parts.filter((c) => typeof c.setMinValues === "function").length;
     if (menus && parts.length > 1) throw new Error(`A select menu takes a row of its own, but this row has ${parts.length} parts: give the menu its own Action Row`);
     if (parts.length > 5) throw new Error(`A row holds up to 5 buttons, but ${parts.length} are connected: split them over two Action Rows`);

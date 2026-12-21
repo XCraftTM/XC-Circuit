@@ -31,9 +31,11 @@ module.exports = {
   },
   listen(ctx, emit) {
     ctx.discord.client.on("presenceUpdate", (old, now) => {
-      if (ctx.fields.ignoreBots && now.user?.bot) return;
-      const main = now.activities.find((a) => a.type !== 4) ?? now.activities[0];
-      emit({ member: now.member ?? null, before: old?.status ?? "offline", status: now.status, activity: main ? main.state ?? main.name : "", streaming: now.activities.some((a) => a.type === 1), server: now.guild ?? null });
+      if (!now || (ctx.fields.ignoreBots && now.user?.bot)) return;
+      const activities = Array.isArray(now.activities) ? now.activities : [];
+      const main = activities.find((a) => a.type !== 4) ?? activities[0];
+      const activity = main ? (main.type === 4 ? (main.state ?? main.name ?? "") : (main.name ?? main.state ?? "")) : "";
+      emit({ member: now.member ?? null, before: old?.status ?? "offline", status: now.status ?? "offline", activity, streaming: activities.some((a) => a.type === 1), server: now.guild ?? null });
     });
   },
 };

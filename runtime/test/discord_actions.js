@@ -212,7 +212,7 @@ const log = (name) => (...args) => {
     name: "Test",
     roles: { cache: { find: (fn) => roleList.find(fn) }, fetch: async (id) => roleList.find((r) => r.id === id) ?? Promise.reject(new Error("Unknown Role")) },
     channels: { cache: { find: (fn) => [{ id: "c1", name: "general" }].find(fn) } },
-    members: { fetch: async (id) => (id === "42" ? { id } : Promise.reject(new Error("Unknown Member"))), search: async () => new Map() },
+    members: { fetch: async (id) => (id === "420000000000000001" ? { id } : Promise.reject(new Error("Unknown Member"))), search: async () => new Map() },
   };
   assert.deepStrictEqual(await finder("roles/find_role.js", { server: srv, role: "support" }, true), ["next", { role: roleList[0] }]);
   assert.deepStrictEqual(await finder("roles/find_role.js", { server: srv, role: "<@&700000000000000001>" }, true), ["next", { role: roleList[0] }]);
@@ -222,9 +222,43 @@ const log = (name) => (...args) => {
   assert.deepStrictEqual(await finder("channels/find_channel.js", { channel: "900000000000000009" }, true), ["missing", { channel: null }]);
   assert.strictEqual((await finder("channels/find_channel.js", { channel: "#general", server: srv }, true))[1].channel.id, "c1");
   await assert.rejects(finder("channels/find_channel.js", { channel: "nope", server: srv }, false), /No channel named "nope"/);
-  assert.deepStrictEqual(await finder("members/find_member.js", { server: srv, by: "id", user: "<@!42>" }, true), ["next", { member: { id: "42" } }]);
-  assert.deepStrictEqual(await finder("members/find_member.js", { server: srv, by: "id", user: "7" }, true), ["missing", { member: null }]);
+  assert.deepStrictEqual(await finder("members/find_member.js", { server: srv, by: "id", user: "<@!420000000000000001>" }, true), ["next", { member: { id: "420000000000000001" } }]);
+  assert.deepStrictEqual(await finder("members/find_member.js", { server: srv, by: "id", user: "420000000000000099" }, true), ["missing", { member: null }]);
   await assert.rejects(finder("members/find_member.js", { server: srv, by: "name", name: "zed" }, false), /Nobody named "zed"/);
+
+  // Find Member: empty/invalid user NEVER calls members.fetch("") (prevents 120s hang / Collection return).
+  {
+    let fetchCalls = 0;
+    const strictSrv = {
+      name: "Strict",
+      members: {
+        fetch: async () => {
+          fetchCalls++;
+          return new Map([["1", { id: "1" }]]);
+        },
+        search: async () => new Map(),
+      },
+    };
+    assert.deepStrictEqual(await finder("members/find_member.js", { server: strictSrv, by: "id", user: "" }, true), ["missing", { member: null }]);
+    assert.deepStrictEqual(await finder("members/find_member.js", { server: strictSrv, by: "id", user: null }, true), ["missing", { member: null }]);
+    await assert.rejects(finder("members/find_member.js", { server: strictSrv, by: "id", user: "" }, false), /user id/);
+    assert.deepStrictEqual(await finder("members/find_member.js", { server: strictSrv, by: "name", name: "   " }, true), ["missing", { member: null }]);
+    assert.strictEqual(fetchCalls, 0, "empty/invalid user never invokes members.fetch");
+  }
+
+  // Find Channel: falls back to fetch() and fetchActiveThreads() even when cache is non-empty.
+  {
+    const nonEmptyCache = coll([{ id: "c1", name: "general", type: 0 }]);
+    const chSrv = {
+      channels: {
+        cache: nonEmptyCache,
+        fetch: async () => coll([{ id: "c1", name: "general", type: 0 }, { id: "c2", name: "announcements", type: 5 }]),
+        fetchActiveThreads: async () => ({ threads: coll([{ id: "th1", name: "help-desk", type: 11 }]) }),
+      },
+    };
+    assert.strictEqual((await finder("channels/find_channel.js", { channel: "announcements", server: chSrv }, true))[1].channel.id, "c2");
+    assert.strictEqual((await finder("channels/find_channel.js", { channel: "help-desk", server: chSrv }, true))[1].channel.id, "th1");
+  }
 
   // A slow run's interaction is answered in time: a button quietly, a command with "thinking…".
   const { autoDefer } = require(path.join(blocks, "..", "runtime", "discord.js"));
@@ -304,7 +338,7 @@ const log = (name) => (...args) => {
   const made = async (fields) => (await run("messages/button.js", fields)).button.data;
   assert.deepStrictEqual(await made({ label: "Close", emoji: "🔒" }), { style: 1, disabled: false, label: "Close", custom_id: "my-button", emoji: "🔒" });
   assert.ok(!("label" in (await made({ label: "", emoji: "<:tick:123>" }))), "an emoji alone: no text");
-  assert.strictEqual((await made({ label: "" })).label, " ", "neither: a blank text, as before");
+  await assert.rejects(made({ label: "" }), /label or an emoji/);
   Module._load = realLoad;
 
   // Action Row: the buttons you connect share a row, which Send Message
@@ -348,6 +382,319 @@ const log = (name) => (...args) => {
       assert.strictEqual(added.length, 1, `${mode}: one input to send to`);
       await assert.rejects(b.run({ fields: { mode, text: "x" }, ctx: {} }), (e) => e.message.includes(added[0]), `${mode}: asks for its ${added[0]}`);
     }
+  }
+
+  // Create Invite: uses opts.roles (not roleIds), supports guest invites via REST on voice channels, and clamps bounds.
+  {
+    let capturedOpts = null;
+    const textCh = {
+      id: "c1",
+      type: 0,
+      createInvite: async (o) => ((capturedOpts = o), { code: "abc", url: "https://discord.gg/abc" }),
+    };
+    const inv = await run("server/create_invite.js", {
+      channel: textCh,
+      roles: [{ id: "111" }, "<@&222>"],
+      hours: 999,
+      uses: 500,
+    });
+    assert.strictEqual(inv.code, "abc");
+    assert.deepStrictEqual(capturedOpts.roles, ["111", "222"], "passes opts.roles to discord.js");
+    assert.strictEqual(capturedOpts.roleIds, undefined, "does not pass ignored opts.roleIds");
+    assert.strictEqual(capturedOpts.maxAge, 604800, "clamps maxAge to 7 days");
+    assert.strictEqual(capturedOpts.maxUses, 100, "clamps maxUses to 100");
+    await assert.rejects(run("server/create_invite.js", { channel: textCh, guest: true }), /voice or stage/);
+    let restCall = null;
+    const voiceCh = {
+      id: "vc1",
+      type: 2,
+      createInvite: async () => assert.fail("should use rest.post for guest invite flags"),
+      client: { rest: { post: async (route, opts) => ((restCall = { route, opts }), { code: "guest1" }) } },
+    };
+    const gInv = await run("server/create_invite.js", { channel: voiceCh, guest: true, roles: [{ id: "333" }] });
+    assert.strictEqual(gInv.code, "guest1");
+    assert.strictEqual(restCall.opts.body.flags, 1, "sends InviteFlags.IsGuestInvite via REST");
+    assert.deepStrictEqual(restCall.opts.body.role_ids, ["333"]);
+  }
+
+  // Voice Action: declares GuildVoiceStates intent and rejects move with null/non-voice channel instead of disconnecting.
+  {
+    const va = load("voice/voice_action.js");
+    assert.ok(va.intents.includes("GuildVoiceStates"), "voice_action declares GuildVoiceStates intent");
+    assert.ok(load("voice/stage.js").intents.includes("GuildVoiceStates"), "stage declares GuildVoiceStates intent");
+    assert.ok(load("members/member_info.js").intents.includes("GuildVoiceStates"), "member_info declares GuildVoiceStates intent");
+    let movedTo = "untouched";
+    const member = { displayName: "Ada", voice: { channelId: "v1", setChannel: async (c) => (movedTo = c) } };
+    await assert.rejects(run("voice/voice_action.js", { action: "move", member, channel: null }), /voice or stage channel/);
+    await assert.rejects(run("voice/voice_action.js", { action: "move", member, channel: { id: "t1", type: 0 } }), /voice or stage channel/);
+    assert.strictEqual(movedTo, "untouched", "null/text channel never silently disconnects member");
+    const targetVc = { id: "v2", type: 2, isVoiceBased: () => true };
+    await run("voice/voice_action.js", { action: "move", member, channel: targetVc });
+    assert.strictEqual(movedTo, targetVc);
+  }
+
+  // Webhooks: plain item from list output resolves via url instead of crashing.
+  {
+    const listed = await run("channels/webhooks.js", { action: "list", channel });
+    const plainItem = listed.list[0];
+    assert.strictEqual(typeof plainItem.edit, "undefined");
+    const editedHook = await run(
+      "channels/webhooks.js",
+      { action: "edit", webhook: plainItem, name: "Renamed" },
+      { fetchWebhook: async (id, token) => (id === "1" && token === "abc" ? hook : null) },
+    );
+    assert.strictEqual(editedHook.webhook.name, "Renamed");
+  }
+
+  // Server Widget: info uses public fetchWidget() without needing ManageGuild, and handles 50004 (disabled).
+  {
+    const publicOnly = {
+      id: "77",
+      fetchWidgetSettings: async () => assert.fail("info must not call fetchWidgetSettings"),
+      fetchWidget: async () => ({ presenceCount: 9, members: new Map(), instantInvite: "https://discord.gg/w" }),
+    };
+    const wInfo = await run("server/server_widget.js", { action: "info", server: publicOnly });
+    assert.deepStrictEqual([wInfo.enabled, wInfo.online, wInfo.invite], [true, 9, "https://discord.gg/w"]);
+    const disabledSrv = {
+      id: "78",
+      fetchWidget: async () => {
+        throw Object.assign(new Error("Widget Disabled"), { code: 50004 });
+      },
+    };
+    const wOff = await run("server/server_widget.js", { action: "info", server: disabledSrv });
+    assert.strictEqual(wOff.enabled, false);
+  }
+
+  // Premium: consumed entitlements do not report owns: true, check requires sku, consume unwraps object.
+  {
+    const consumed = { id: "e2", skuId: "s", userId: "u", consumed: true, isActive: () => true, isTest: () => false };
+    let consumedId = null;
+    const papp2 = {
+      entitlements: {
+        fetch: async () => coll([consumed]),
+        consume: async (id) => (consumedId = id),
+      },
+    };
+    const checkRes = await run("premium/premium.js", { action: "check", user: { id: "u" }, sku: "s" }, { application: papp2 });
+    assert.strictEqual(checkRes.owns, false, "consumed consumable is not owned");
+    await assert.rejects(run("premium/premium.js", { action: "check", user: { id: "u" }, sku: "" }, { application: papp2 }), /SKU id/);
+    await run("premium/premium.js", { action: "consume", entitlement: consumed }, { application: papp2 });
+    assert.strictEqual(consumedId, "e2");
+  }
+
+  // Soundboard: volume 0 stays 0 (not 100%) and non-authored local paths outside data/files are rejected.
+  {
+    let createdSound = null;
+    const sbSrv = { soundboardSounds: { create: async (o) => ((createdSound = o), { soundId: "s1", ...o }) } };
+    await run("voice/soundboard.js", { action: "create", server: sbSrv, name: "Mute", file: "https://example.com/a.mp3", volume: 0, emoji: "123456789012345678" });
+    assert.strictEqual(createdSound.volume, 0, "volume 0 is preserved");
+    assert.strictEqual(createdSound.emojiId, "123456789012345678", "raw snowflake emoji supported");
+    await assert.rejects(
+      run("voice/soundboard.js", { action: "create", server: sbSrv, name: "Bad", file: "../secret.mp3", volume: 50 }, {}, { authored: () => false }),
+      /data\/files/,
+    );
+  }
+
+  // Captcha: empty/whitespace never passes math challenge, and collector allows re-clicking Answer after modal dismissal.
+  {
+    const cap = load("members/captcha.js");
+    for (let k = 0; k < 20; k++) {
+      const ch = cap.challenge({}, "math", 5);
+      assert.strictEqual(ch.ok(""), false);
+      assert.strictEqual(ch.ok("   "), false);
+      assert.strictEqual(ch.ok("abc"), false);
+    }
+    const { EventEmitter } = require("events");
+    class MiniBuilder {
+      constructor() { this.data = { components: [] }; }
+      addComponents(...c) { this.data.components.push(...c); return this; }
+    }
+    for (const n of ["setCustomId", "setLabel", "setStyle", "setEmoji", "setRequired", "setMaxLength", "setTitle"]) {
+      MiniBuilder.prototype[n] = function (v) { this.data[n[3].toLowerCase() + n.slice(4)] = v; return this; };
+    }
+    const miniDiscord = {
+      ActionRowBuilder: MiniBuilder,
+      ButtonBuilder: MiniBuilder,
+      ModalBuilder: MiniBuilder,
+      TextInputBuilder: MiniBuilder,
+      ButtonStyle: { Primary: 1, Secondary: 2, Success: 3 },
+      TextInputStyle: { Short: 1 },
+      MessageFlags: { Ephemeral: 64 },
+    };
+    const collector = new EventEmitter();
+    collector.stop = (r) => { collector.stopped = r; };
+    let initialPrompt = "";
+    const msg = {
+      id: "cm1",
+      createMessageComponentCollector: () => collector,
+    };
+    const person = { id: "u1", username: "Alex" };
+    const interaction = {
+      user: person,
+      deferred: false,
+      replied: false,
+      reply: async (p) => ((initialPrompt = p.content), { resource: { message: msg } }),
+      webhook: { editMessage: async () => {} },
+    };
+    let finalResult = null;
+    const runPromise = cap.run({
+      fields: { mode: "math", where: "reply", interaction, user: person, title: "Check", attempts: 2, seconds: 60, length: 5 },
+      ctx: { require: () => miniDiscord, next: async (flow, out) => (finalResult = { flow, ...out }) },
+    });
+    await new Promise((r) => setImmediate(r));
+    const sum = /\*\*(\d+) ([+\-×]) (\d+)\*\*/.exec(initialPrompt);
+    const answer = String(sum[2] === "+" ? +sum[1] + +sum[3] : sum[2] === "-" ? +sum[1] - +sum[3] : +sum[1] * +sum[3]);
+    // First click: user opens modal then dismisses it (awaitModalSubmit never resolves / rejects later).
+    const firstClick = {
+      user: person,
+      customId: "xc-captcha:0:0:answer",
+      showModal: async () => {},
+      awaitModalSubmit: () => new Promise(() => {}),
+    };
+    // Second click: user clicks Answer again and submits the right answer immediately.
+    let secondModalId = "";
+    const secondClick = {
+      user: person,
+      customId: "xc-captcha:0:0:answer",
+      showModal: async (m) => { secondModalId = m.data.customId; },
+      awaitModalSubmit: async ({ filter }) => {
+        const sub = { user: person, customId: secondModalId, fields: { getTextInputValue: () => answer }, update: async () => {} };
+        assert.ok(filter(sub));
+        return sub;
+      },
+    };
+    collector.emit("collect", firstClick);
+    await new Promise((r) => setImmediate(r));
+    collector.emit("collect", secondClick);
+    await runPromise;
+    assert.deepStrictEqual(finalResult, { flow: "passed", user: person, tries: 1 }, "re-clicking Answer after modal dismissal works without deadlock");
+  }
+
+  // Incident Actions: throws without setIncidentActions, skips API when both keep, preserves existing pause on keep.
+  {
+    await assert.rejects(run("server/incident_actions.js", { server: { id: "g1" }, invites: "pause", dms: "keep" }), /security pause/);
+    let incCalls = 0;
+    const prevDms = new Date(Date.now() + 600_000);
+    let lastBody = null;
+    const incSrv = {
+      incidentsData: { invitesDisabledUntil: null, dmsDisabledUntil: prevDms },
+      setIncidentActions: async (b) => { incCalls++; lastBody = b; return b; },
+    };
+    const kept = await run("server/incident_actions.js", { server: incSrv, invites: "keep", dms: "keep" });
+    assert.strictEqual(incCalls, 0, "both keep skips API call");
+    assert.strictEqual(kept.dmsDisabledUntil, prevDms);
+    const paused = await run("server/incident_actions.js", { server: incSrv, invites: "pause", dms: "keep", minutes: 10 });
+    assert.strictEqual(incCalls, 1);
+    assert.ok(paused.invitesDisabledUntil instanceof Date);
+    assert.strictEqual(lastBody.dmsDisabledUntil, prevDms, "keep preserves existing DM pause");
+  }
+
+  // Play Music: queueing while paused does not overwrite the paused track, and failed connect cleans up new queue.
+  {
+    const { trackInfo } = require(path.join(blocks, "..", "runtime", "discord.js"));
+    let playCalls = 0;
+    const queued = [];
+    const pausedQueue = {
+      guild: { id: "g1" },
+      channel: { id: "vc1" },
+      connection: { ok: true },
+      currentTrack: { title: "PausedSong" },
+      tracks: { get size() { return queued.length; } },
+      isPlaying: () => false,
+      setMetadata: () => {},
+      addTrack: (t) => queued.push(...(Array.isArray(t) ? t : [t])),
+      insertTrack: (t, i) => queued.splice(i, 0, t),
+      node: {
+        isPaused: () => true,
+        play: async () => { playCalls++; },
+        skip: () => {},
+        resume: () => {},
+      },
+    };
+    const fakePlayer = {
+      nodes: {
+        get: () => pausedQueue,
+        create: () => pausedQueue,
+      },
+      search: async (q) => ({ hasTracks: () => true, tracks: [{ title: q, cleanTitle: q, author: "A", url: "https://x/y", duration: "1:00", durationMS: 60000, thumbnail: "" }] }),
+    };
+    const fakeMusic = {
+      query: (q) => q,
+      engine: () => "auto",
+      get: async () => fakePlayer,
+      nodeOptions: (m) => ({ metadata: m }),
+      info: trackInfo,
+    };
+    const playBlock = load("music/play_music.js");
+    const playDefs = Object.fromEntries(Object.entries(playBlock.fields).map(([k, f]) => [k, f.default ?? null]));
+    const res = await playBlock.run({
+      fields: { ...playDefs, query: "QueuedSong", channel: { id: "vc1", guild: { id: "g1" }, isVoiceBased: () => true } },
+      ctx: { discord: { music: fakeMusic } },
+    });
+    assert.strictEqual(playCalls, 0, "does not overwrite paused track by calling play()");
+    assert.strictEqual(res.position, 1);
+    assert.strictEqual(queued.length, 1);
+
+    // Failed connect on newly created queue calls queue.delete().
+    let deleted = false;
+    const failingQueue = {
+      connection: null,
+      setMetadata: () => {},
+      connect: async () => { throw new Error("Voice failed"); },
+      delete: () => { deleted = true; },
+    };
+    const failPlayer = {
+      nodes: { get: () => null, create: () => failingQueue },
+      search: fakePlayer.search,
+    };
+    await assert.rejects(
+      playBlock.run({
+        fields: { ...playDefs, query: "Song", channel: { id: "vc1", guild: { id: "g2" }, isVoiceBased: () => true } },
+        ctx: { discord: { music: { ...fakeMusic, get: async () => failPlayer } } },
+      }),
+      /Voice failed/,
+    );
+    assert.strictEqual(deleted, true, "deletes newly created queue when connect() fails");
+  }
+
+  // Music Player Ready: emits inside ctx.runtime.onStart when runtime is present.
+  {
+    const setupBlock = load("music/music_setup.js");
+    const handlers = [];
+    const emitted = [];
+    let configured = false;
+    setupBlock.listen(
+      {
+        fields: { youtube: true },
+        discord: { music: { configure: () => { configured = true; }, get: async () => ({ xcSources: ["YouTube"] }) } },
+        runtime: { onStart: (h) => handlers.push(h) },
+        log: { error() {} },
+      },
+      (o) => emitted.push(o),
+    );
+    assert.strictEqual(configured, true, "configure runs synchronously in listen()");
+    assert.strictEqual(handlers.length, 1, "registers onStart handler");
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(emitted.length, 0, "does not emit before ClientReady/onStart");
+    await handlers[0]();
+    assert.deepStrictEqual(emitted, [{ sources: ["YouTube"] }]);
+  }
+
+  // Respond to Autocomplete: numeric values for integer (4) and number (10) options.
+  {
+    let sentChoices = null;
+    const mkAuto = (type, value = "") => ({
+      isAutocomplete: () => true,
+      options: { getFocused: () => ({ name: "count", value, type }) },
+      respond: async (c) => (sentChoices = c),
+    });
+    const autoBlock = load("interactions/respond_autocomplete.js");
+    const autoDefaults = Object.fromEntries(Object.entries(autoBlock.fields).map(([k, f]) => [k, f.default ?? null]));
+    await autoBlock.run({ fields: { ...autoDefaults, interaction: mkAuto(4), suggestions: "5 | Five\n3.9 | Three\nnope | Bad" }, ctx: {} });
+    assert.deepStrictEqual(sentChoices, [{ name: "Five", value: 5 }, { name: "Three", value: 3 }]);
+    await autoBlock.run({ fields: { ...autoDefaults, interaction: mkAuto(10), suggestions: "1.5 | Half" }, ctx: {} });
+    assert.deepStrictEqual(sentChoices, [{ name: "Half", value: 1.5 }]);
+    await assert.rejects(autoBlock.run({ fields: { ...autoDefaults, interaction: { isAutocomplete: () => false } }, ctx: {} }), /Autocomplete event/);
   }
 
   console.log("discord actions test passed");

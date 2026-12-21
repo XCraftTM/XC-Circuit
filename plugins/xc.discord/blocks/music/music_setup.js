@@ -74,9 +74,12 @@ module.exports = {
       leaveOnEndSeconds: f.leaveOnEndSeconds,
       selfDeaf: f.selfDeaf,
     });
-    ctx.discord.music.get().then(
-      (player) => emit({ sources: player.xcSources || [] }),
-      (e) => ctx.log.error(`The music player couldn't start: ${e.message}`),
-    );
+    const ready = () =>
+      ctx.discord.music.get().then(
+        (player) => emit({ sources: player.xcSources || [] }),
+        (e) => ctx.log.error(`The music player couldn't start: ${e.message}`),
+      );
+    if (typeof ctx.runtime?.onStart === "function") ctx.runtime.onStart(ready);
+    else ready();
   },
 };

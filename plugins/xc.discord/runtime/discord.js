@@ -22,7 +22,7 @@ module.exports = {
     // A run that hasn't answered its button, menu, command or form after 2.5 s
     // answers for itself, so Discord doesn't say "This interaction failed".
     rt.watchRuns?.((outputs) => autoDefer(outputs && outputs.interaction));
-    return { client, music: createMusic(rt, client), explainError };
+    return { client, music: createMusic(rt, client), explainError, autoDefer, awaitAutoDefer, helpers };
   },
 
   async start(rt, api) {
@@ -88,11 +88,23 @@ function autoDefer(i, ms = 2500) {
     if (i.replied || i.deferred || i.xcAnswering) return;
     const component = typeof i.isMessageComponent === "function" && i.isMessageComponent();
     i.xcAutoDeferred = component ? "update" : "reply";
-    Promise.resolve(component ? i.deferUpdate() : i.deferReply()).catch(() => {});
+    i.xcAutoDeferPromise = Promise.resolve(component ? i.deferUpdate() : i.deferReply()).catch(() => {
+      i.xcAutoDeferred = undefined;
+    });
   }, ms);
   return () => clearTimeout(timer);
 }
+
+/** Waits for any in-flight automatic defer to finish before answering an interaction. */
+async function awaitAutoDefer(i) {
+  if (i && i.xcAutoDeferPromise) {
+    try {
+      await i.xcAutoDeferPromise;
+    } catch {}
+  }
+}
 module.exports.autoDefer = autoDefer;
+module.exports.awaitAutoDefer = awaitAutoDefer;
 
 /** Discord's names for permissions, where the flag name doesn't read well. */
 const PERMISSION_NAMES = {
@@ -122,22 +134,466 @@ function neededPermissions(def, values) {
   return [];
 }
 
+/** Human-friendly labels for common Discord/builder property names. */
+const FIELD_LABELS = {
+  custom_id: "custom id",
+  icon_url: "icon URL",
+  min_values: "minimum picks",
+  max_values: "maximum picks",
+  min_length: "minimum length",
+  max_length: "maximum length",
+  accent_color: "accent colour",
+  sku_id: "SKU id",
+};
+
+const SHAPESHIFT_NAMES = new Set([
+  "CombinedError",
+  "CombinedPropertyError",
+  "ValidationError",
+  "ExpectedValidationError",
+  "ExpectedConstraintError",
+  "MissingPropertyError",
+  "UnknownPropertyError",
+  "MultiplePossibilitiesConstraintError",
+]);
+
+function isShapeshiftError(err) {
+  if (!err || typeof err !== "object") return false;
+  if (Array.isArray(err.errors)) return true;
+  const ctor = err.constructor?.name;
+  if (ctor && SHAPESHIFT_NAMES.has(ctor)) return true;
+  if (typeof err.constraint === "string" || typeof err.validator === "string") return true;
+  return false;
+}
+
+function isTrivialUnionBranch(err) {
+  if (!err || typeof err !== "object") return false;
+  if (err.validator === "s.nullish()" || err.validator === "s.null()" || err.validator === "s.undefined()") return true;
+  if (err.validator === "s.literal(V)" && (err.expected === null || err.expected === undefined)) return true;
+  return false;
+}
+
+function formatShapeshiftLeaf(err, path) {
+  const field = path.map((p) => FIELD_LABELS[p] || p).join(".");
+  const constraint = String(err.constraint || "");
+  const expected = err.expected != null ? String(err.expected) : "";
+  const msg = String(err.message || "invalid value");
+  const givenText = typeof err.given === "string" && err.given.length > 0
+    ? ` (got "${err.given.length > 40 ? err.given.slice(0, 40) + "…" : err.given}")`
+    : "";
+
+  let detail = "";
+  if (constraint.includes(".url") || /invalid url/i.test(msg)) {
+    detail = `must be a valid web URL (starting with https:// or http://)${givenText}`;
+  } else if (/expected\.length\s*<=\s*(\d+)/.test(expected)) {
+    const n = RegExp.$1;
+    detail = `must be at most ${n} characters${typeof err.given === "string" ? ` (got ${err.given.length})` : ""}`;
+  } else if (/expected\.length\s*>=\s*(\d+)/.test(expected)) {
+    const n = RegExp.$1;
+    detail = n === "1" ? "can't be empty" : `must be at least ${n} characters`;
+  } else if (/expected\.length\s*===\s*(\d+)/.test(expected)) {
+    detail = `must be exactly ${RegExp.$1} characters`;
+  } else if (/expected\.length\s*>\s*0/.test(expected)) {
+    detail = "can't be empty";
+  } else if (/expected\s*>=\s*(-?\d+(?:\.\d+)?)/.test(expected)) {
+    detail = `must be at least ${RegExp.$1}`;
+  } else if (/expected\s*<=\s*(-?\d+(?:\.\d+)?)/.test(expected)) {
+    detail = `must be at most ${RegExp.$1}`;
+  } else if (constraint.includes(".int") || /safe integer/i.test(expected)) {
+    detail = "must be a whole number";
+  } else if (/expected a string/i.test(msg)) {
+    detail = "must be text";
+  } else if (/expected a number/i.test(msg)) {
+    detail = "must be a number";
+  } else if (/expected a boolean/i.test(msg)) {
+    detail = "must be true or false";
+  } else if (/expected an array/i.test(msg)) {
+    detail = "must be a list";
+  } else if (expected && !msg.includes(expected) && msg !== "Received one or more errors") {
+    detail = `${msg} (${expected})`;
+  } else {
+    detail = msg === "Received one or more errors" ? "invalid value" : msg;
+  }
+
+  return field ? `${field}: ${detail}` : detail;
+}
+
+function collectShapeshiftErrors(err, path, out, depth = 0) {
+  if (!err || depth > 12) return;
+  if (Array.isArray(err.errors) && err.errors.length) {
+    const isPairs = err.errors.every((x) => Array.isArray(x) && x.length === 2);
+    if (isPairs) {
+      for (const [prop, sub] of err.errors) {
+        collectShapeshiftErrors(sub, path.concat(String(prop)), out, depth + 1);
+      }
+      return;
+    }
+    const meaningful = err.errors.filter((x) => !isTrivialUnionBranch(x));
+    const list = meaningful.length ? meaningful : err.errors;
+    for (const sub of list) {
+      collectShapeshiftErrors(sub, path, out, depth + 1);
+    }
+    return;
+  }
+  out.push(formatShapeshiftLeaf(err, path));
+}
+
+function flattenFormErrors(obj, path, out, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 12) return;
+  if (Array.isArray(obj._errors)) {
+    const prefix = path.length ? `${path.join(".")}: ` : "";
+    for (const entry of obj._errors) {
+      const text = entry?.message || entry?.code || "invalid value";
+      out.push(`${prefix}${text}`);
+    }
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "_errors" || !v || typeof v !== "object") continue;
+    flattenFormErrors(v, path.concat(k), out, depth + 1);
+  }
+}
+
+/** Plain-English explanations for Discord's most frequent API error codes. */
+const DISCORD_API_ERRORS = {
+  10003: "That channel wasn't found — it may have been deleted, or the channel id is wrong.",
+  10004: "That server wasn't found — the bot may have been removed from it, or the server id is wrong.",
+  10007: "That person isn't a member of this server (they may have left or been kicked).",
+  10008: "That message wasn't found — it may have been deleted already.",
+  10011: "That role wasn't found — it may have been deleted, or the role id is wrong.",
+  10013: "That user wasn't found — check that the user id is right.",
+  10015: "That webhook wasn't found — it may have been deleted, or the webhook URL is wrong.",
+  10062: "This interaction expired — Discord only gives 3 seconds for the first reply (and 15 minutes to edit or follow up). Put slow blocks after Defer or Reply.",
+  40005: "The file is too large for Discord's upload limit.",
+  40060: "This interaction was already replied to. Use Follow-up or Edit reply instead of Reply.",
+  50001: "The bot can't see this channel or server. Give its role the View Channels permission there (Server Settings › Roles, or the channel's permissions).",
+  50005: "The bot can't edit a message written by someone else.",
+  50006: "Can't send an empty message — add text, an embed, components, files or a sticker.",
+  50007: "Couldn't send a DM to that user — they have DMs turned off for this server, blocked the bot, or don't share a server with it.",
+  50008: "Messages can't be sent in this kind of channel (such as a category, forum or voice-only channel).",
+  50016: "Bulk Delete can only delete between 2 and 100 messages at a time.",
+  50024: "Discord doesn't allow that action on this kind of channel.",
+  50034: "Discord's Bulk Delete can only delete messages that are less than 14 days old.",
+  160004: "A thread already exists on that message.",
+};
+
+const DISCORD_STRING_CODES = {
+  InteractionAlreadyReplied: "This interaction was already replied to. Use Follow-up or Edit reply instead of Reply.",
+  InteractionNotReplied: "This interaction hasn't been replied to yet — reply or defer it before editing or following up.",
+  WebhookTokenUnavailable: "This webhook has no token, so the bot can't send messages through it.",
+};
+
 /**
- * Discord's "Missing Permissions" and "Missing Access" errors in plain words:
- * which permission the bot needs here, and where to give it.
+ * Turns Discord API errors, Invalid Form Body (50035), and @sapphire/shapeshift
+ * builder validation errors into plain English naming the exact cause.
  */
 function explainError(err, def, values) {
-  const code = Number(err?.code);
-  if (code === 50001) {
-    return "The bot can't see this channel or server. Give its role the View Channels permission there (Server Settings › Roles, or the channel's permissions).";
+  if (!err) return null;
+
+  // 1. @sapphire/shapeshift builder validation errors (never show "Received one or more errors").
+  if (isShapeshiftError(err) || err.message === "Received one or more errors") {
+    const items = [];
+    collectShapeshiftErrors(err, [], items);
+    const unique = [...new Set(items.filter(Boolean))];
+    if (unique.length) {
+      const shown = unique.slice(0, 5).join("; ");
+      const more = unique.length > 5 ? ` (+${unique.length - 5} more)` : "";
+      return `Invalid Discord value: ${shown}${more}.`;
+    }
+    return "One of the values passed to Discord is invalid (check text lengths, URLs, and required fields).";
   }
-  if (code !== 50013) return null;
-  const needed = neededPermissions(def, values).map(permissionName);
-  const what = needed.length
-    ? `The bot is missing a permission for this. It needs ${needed.length > 1 ? "these" : "this"}: ${needed.join(", ")}.`
-    : "The bot is missing a permission for this.";
-  return `${what} Give its role ${needed.length > 1 ? "them" : "it"} in Server Settings › Roles (or in the channel's permissions), and keep its role above the roles of the members it changes.`;
+
+  // 2. discord.js string error codes.
+  const rawCode = err?.code ?? err?.rawError?.code;
+  if (typeof rawCode === "string" && rawCode in DISCORD_STRING_CODES) {
+    return DISCORD_STRING_CODES[rawCode];
+  }
+
+  // 3. Discord REST API numeric error codes.
+  const code = Number(rawCode);
+  if (code === 50035) {
+    const items = [];
+    flattenFormErrors(err?.rawError?.errors, [], items);
+    const unique = [...new Set(items.filter(Boolean))];
+    if (unique.length) {
+      const shown = unique.slice(0, 6).join("; ");
+      const more = unique.length > 6 ? ` (+${unique.length - 6} more)` : "";
+      return `Discord rejected the request: ${shown}${more}`;
+    }
+    return `Discord rejected the request because one of the fields is invalid (${err?.rawError?.message || err.message || "code 50035"}).`;
+  }
+
+  if (code === 50013) {
+    const needed = neededPermissions(def, values).map(permissionName);
+    const what = needed.length
+      ? `The bot is missing a permission for this. It needs ${needed.length > 1 ? "these" : "this"}: ${needed.join(", ")}.`
+      : "The bot is missing a permission for this.";
+    return `${what} Give its role ${needed.length > 1 ? "them" : "it"} in Server Settings › Roles (or in the channel's permissions), and keep its role above the roles of the members it changes.`;
+  }
+
+  if (Number.isFinite(code) && code in DISCORD_API_ERRORS) {
+    return DISCORD_API_ERRORS[code];
+  }
+
+  return null;
 }
+
+// ---- Shared Discord block helpers (exposed as ctx.discord.helpers) -----------
+
+const MAX_TIMEOUT_MS = 0x7fffffff;
+const MODAL_ONLY_BUILDERS = new Set([
+  "TextInputBuilder",
+  "FileUploadBuilder",
+  "LabelBuilder",
+  "TextDisplayBuilder",
+  "RadioGroupBuilder",
+  "CheckboxGroupBuilder",
+  "CheckboxBuilder",
+]);
+const MODAL_ONLY_TYPES = new Set([4, 18, 19, 21, 22, 23]);
+
+function parseId(value, opts = {}) {
+  if (value == null) return null;
+  let raw = value;
+  if (typeof raw === "object") {
+    raw = raw.id ?? raw.user?.id ?? null;
+    if (raw == null) return null;
+  }
+  const s = String(raw).trim();
+  if (!s) return null;
+  const cleaned = s.replace(/^<[@#&!]*|>$/g, "");
+  const re = opts && opts.snowflake ? /^\d{15,22}$/ : /^\d{1,22}$/;
+  return re.test(cleaned) ? cleaned : null;
+}
+
+function clampInt(value, min, max, fallback = min) {
+  const n = value === "" || value === null || value === undefined || typeof value === "boolean" ? NaN : Number(value);
+  if (!Number.isFinite(n)) return Math.min(max, Math.max(min, Math.trunc(fallback)));
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function cleanReason(reason, max = 512) {
+  const s = String(reason ?? "").trim();
+  if (!s) return undefined;
+  return [...s].slice(0, max).join("");
+}
+
+function safeUrl(raw, opts = {}) {
+  const o = typeof opts === "string" ? { label: opts } : opts || {};
+  const label = o.label || "URL";
+  const allowAttachment = Boolean(o.allowAttachment);
+  const s = String(raw ?? "").trim();
+  if (!s) {
+    if (o.required) throw new Error(`${label} is required`);
+    return undefined;
+  }
+  if (/^https?:\/\/[^\s]+$/i.test(s)) {
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return s;
+    } catch {}
+  }
+  if (allowAttachment && /^attachment:\/\/[^\s]+$/i.test(s)) return s;
+  throw new Error(`${label} isn't a valid ${allowAttachment ? "web or attachment://" : "web"} address: "${s}"`);
+}
+
+function needGuild(g, label = "server") {
+  if (!g || typeof g !== "object") throw new Error(`Connect a ${label}`);
+  if (("author" in g && "content" in g) || typeof g.isRepliable === "function" || ("hexColor" in g && !("roles" in g)) || ("username" in g && !("channels" in g))) {
+    throw new Error(`Expected a Discord server for ${label}, not a ${g.constructor?.name || "different object"}`);
+  }
+  return g;
+}
+
+function needChannel(c, opts = {}) {
+  const o = typeof opts === "string" ? { label: opts } : opts || {};
+  const label = o.label || "channel";
+  if (!c || typeof c !== "object") throw new Error(`Connect a ${label}`);
+  if (
+    typeof c.isRepliable === "function" ||
+    ("author" in c && "content" in c) ||
+    ("hexColor" in c && !("type" in c)) ||
+    ("username" in c && !("type" in c)) ||
+    ("user" in c && "roles" in c && !("type" in c)) ||
+    ("channels" in c && "roles" in c && !("type" in c))
+  ) {
+    throw new Error(`Expected a Discord channel for ${label}, not a ${c.constructor?.name || "different object"}`);
+  }
+  const isDM = c.type === 1 || c.type === 3 || (typeof c.isDMBased === "function" && c.isDMBased());
+  const isCategory = c.type === 4;
+  const isForum = c.type === 15 || c.type === 16;
+  const isThread = [10, 11, 12].includes(c.type) || (typeof c.isThread === "function" && c.isThread());
+  const isVoice = c.type === 2 || c.type === 13 || (typeof c.isVoiceBased === "function" && c.isVoiceBased());
+  const isStage = c.type === 13;
+
+  if (o.guild && isDM) throw new Error("This only works in a server channel, not in a DM");
+  if (o.allowThread === false && isThread) throw new Error("This doesn't work on a thread — connect a regular channel");
+  if (o.category && c.type !== undefined && !isCategory) throw new Error("Connect a category channel");
+  if (o.forum && c.type !== undefined && !isForum) throw new Error("Connect a forum or media channel");
+  if (o.thread && c.type !== undefined && !isThread) throw new Error("Connect a thread or forum post");
+  if (o.stage && c.type !== undefined && !isStage) throw new Error("Connect a stage channel");
+  if (o.voice && c.type !== undefined && !isVoice) throw new Error("Connect a voice or stage channel");
+  if (o.text && (isCategory || isForum || (typeof c.isTextBased === "function" && !c.isTextBased()))) {
+    throw new Error("Connect a text-based channel (not a category or forum)");
+  }
+  if (o.messages && (!c.messages || typeof c.messages.fetch !== "function")) {
+    throw new Error("That channel doesn't hold messages (connect a text, announcement, thread or DM channel)");
+  }
+  if (o.sendable) {
+    if (isCategory || isForum || (typeof c.isSendable === "function" && !c.isSendable()) || typeof c.send !== "function") {
+      const name = c.name ? ` "${c.name}"` : "";
+      throw new Error(`Channel${name}: messages can't be sent to it (a category or forum channel takes none; for a forum, send to one of its posts)`);
+    }
+  }
+  if (o.webhooks) {
+    const target = isThread ? c.parent : c;
+    if (!target || typeof target.fetchWebhooks !== "function") {
+      throw new Error("Webhooks aren't supported on this channel (connect a server text, announcement, voice or forum channel — not a DM or category)");
+    }
+  }
+  return c;
+}
+
+function needMember(m, label = "member") {
+  if (!m || typeof m !== "object") throw new Error(`Connect a ${label}`);
+  if (m.constructor?.name === "User" || ("username" in m && !("guild" in m) && !("roles" in m) && !("voice" in m) && !("user" in m))) {
+    throw new Error(`Expected a server member for ${label}, not a plain User (a DM has no member — use Find Member on a server first)`);
+  }
+  if (typeof m.isRepliable === "function" || ("author" in m && "content" in m) || ("hexColor" in m && !("roles" in m))) {
+    throw new Error(`Expected a server member for ${label}, not a ${m.constructor?.name || "different object"}`);
+  }
+  return m;
+}
+
+function needUser(u, label = "user") {
+  if (!u || typeof u !== "object") throw new Error(`Connect a ${label}`);
+  if (u.user && typeof u.user === "object" && !("username" in u)) return u.user;
+  if (typeof u.isRepliable === "function" || ("author" in u && "content" in u) || ("hexColor" in u && !("username" in u)) || ("channels" in u && "roles" in u && !("username" in u))) {
+    throw new Error(`Expected a Discord user for ${label}, not a ${u.constructor?.name || "different object"}`);
+  }
+  return u;
+}
+
+function needRole(r, label = "role") {
+  if (!r || typeof r !== "object") throw new Error(`Connect a ${label}`);
+  if (typeof r.isRepliable === "function" || ("author" in r && "content" in r) || ("username" in r && !("hexColor" in r)) || ("channels" in r && !("hexColor" in r))) {
+    throw new Error(`Expected a Discord role for ${label}, not a ${r.constructor?.name || "different object"}`);
+  }
+  return r;
+}
+
+function needMessage(m, label = "message") {
+  if (!m || typeof m !== "object") throw new Error(`Connect a ${label}`);
+  if (typeof m.isRepliable === "function" || ("hexColor" in m && !("content" in m)) || ("username" in m && !("author" in m)) || ("channels" in m && "roles" in m)) {
+    throw new Error(`Expected a Discord message for ${label}, not a ${m.constructor?.name || "different object"}`);
+  }
+  return m;
+}
+
+function needInteraction(i, opts = {}) {
+  const o = typeof opts === "string" ? { label: opts } : opts || {};
+  const label = o.label || "interaction";
+  if (!i || typeof i !== "object") throw new Error(`Connect an ${label}`);
+  if (o.autocomplete && ((typeof i.isAutocomplete === "function" && !i.isAutocomplete()) || typeof i.respond !== "function")) {
+    throw new Error("Connect an autocomplete interaction (from the Autocomplete event)");
+  }
+  if (o.modal && typeof i.showModal !== "function") {
+    throw new Error("Can't show a form for this interaction (only slash commands, buttons, menus and context menus can open a form — not another form or autocomplete)");
+  }
+  if (o.repliable && typeof i.isRepliable === "function" && !i.isRepliable()) {
+    throw new Error("This interaction can't be replied to (use Respond to Autocomplete for autocomplete events)");
+  }
+  if (o.component && ((typeof i.isMessageComponent === "function" && !i.isMessageComponent()) || (typeof i.update !== "function" && typeof i.editReply !== "function"))) {
+    throw new Error("Update only works on a button or select menu interaction");
+  }
+  return i;
+}
+
+async function ensureMessage(msg, { force = false } = {}) {
+  needMessage(msg);
+  if (typeof msg.fetch !== "function") return msg;
+  if (msg.partial) return await msg.fetch();
+  if (force) return await msg.fetch(true).catch(() => msg);
+  return msg;
+}
+
+function buildActionRows(parts, { maxRows = 5 } = {}) {
+  const flat = [parts || []].flat(2).filter(Boolean);
+  if (!flat.length) return [];
+  const { ActionRowBuilder } = require("discord.js");
+  const rows = [];
+  for (const c of flat) {
+    const ctor = c?.constructor?.name;
+    const rawType = c?.data?.type ?? c?.type;
+    if (MODAL_ONLY_BUILDERS.has(ctor) || MODAL_ONLY_TYPES.has(rawType)) {
+      throw new Error(`${ctor || "That component"} can only be used inside a form (Show Modal), not as a message component`);
+    }
+    if (c instanceof ActionRowBuilder || ctor === "ActionRowBuilder" || rawType === 1) {
+      rows.push({ row: c });
+      continue;
+    }
+    const isSelect = typeof c.setMinValues === "function" || [3, 5, 6, 7, 8].includes(rawType);
+    const last = rows[rows.length - 1];
+    if (!isSelect && last && !last.row && !last.isSelect && last.items.length < 5) last.items.push(c);
+    else rows.push({ isSelect, items: [c] });
+  }
+  return rows.slice(0, maxRows).map((r) => r.row || new ActionRowBuilder().addComponents(...r.items));
+}
+
+async function fetchMe(guild) {
+  needGuild(guild);
+  if (guild.members?.me) return guild.members.me;
+  if (typeof guild.members?.fetchMe === "function") return await guild.members.fetchMe().catch(() => null);
+  return null;
+}
+
+function sleep(ms, signal) {
+  const total = Number(ms);
+  if (signal?.aborted) {
+    return Promise.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+  }
+  if (!Number.isFinite(total) || total <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let remaining = total;
+    let timer = null;
+    const onAbort = () => {
+      if (timer) clearTimeout(timer);
+      reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    const step = () => {
+      const chunk = Math.min(remaining, MAX_TIMEOUT_MS);
+      remaining -= chunk;
+      timer = setTimeout(() => {
+        if (remaining > 0) step();
+        else {
+          if (signal) signal.removeEventListener("abort", onAbort);
+          resolve();
+        }
+      }, chunk);
+    };
+    step();
+  });
+}
+
+const helpers = {
+  needGuild,
+  needChannel,
+  needMember,
+  needUser,
+  needRole,
+  needMessage,
+  needInteraction,
+  parseId,
+  clampInt,
+  cleanReason,
+  safeUrl,
+  ensureMessage,
+  buildActionRows,
+  fetchMe,
+  sleep,
+};
+
+module.exports.helpers = helpers;
 module.exports.explainError = explainError;
 module.exports.musicQuery = musicQuery;
 module.exports.neededPermissions = neededPermissions;
@@ -464,19 +920,42 @@ function registrationPlan(list, scope, last, current = null) {
   return { steps, record: { scope, hash, count: list.length } };
 }
 
+/**
+ * Synthesizes Discord commands for Slash Command blocks whose root isn't
+ * already managed by the Slash Command Builder (including subcommands and
+ * subcommand groups like "ticket open" or "admin config set").
+ */
+function standaloneBlockCommands(builderList, blockNames, permissionBits = () => undefined) {
+  const builderRoots = new Set((builderList || []).map((c) => words(c)[0]?.toLowerCase()).filter(Boolean));
+  const standalone = new Map();
+  for (const raw of blockNames || []) {
+    const parts = String(raw || "").trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 3);
+    if (!parts.length) continue;
+    const root = parts[0];
+    if (builderRoots.has(root)) continue;
+    const full = parts.join(" ");
+    if (!standalone.has(full)) {
+      standalone.set(full, { name: full, description: "A command made with XC Circuit", options: [] });
+    }
+  }
+  return toDiscordCommands([...standalone.values()], permissionBits);
+}
+module.exports.standaloneBlockCommands = standaloneBlockCommands;
+
 /** Registers every Slash Command block's command, on the dev server or globally. */
 async function registerCommands(rt, client) {
   const commands = new Map();
   // Commands from the Slash Command Builder, with their options and subcommands.
   const { PermissionFlagsBits } = rt.require("discord.js");
   const bits = (name) => (name in PermissionFlagsBits ? PermissionFlagsBits[name].toString() : undefined);
-  for (const c of toDiscordCommands((rt.bundle.project.data && rt.bundle.project.data.slashCommands) || [], bits)) {
+  const builderList = (rt.bundle.project.data && rt.bundle.project.data.slashCommands) || [];
+  for (const c of toDiscordCommands(builderList, bits)) {
     commands.set(c.name, c);
   }
-  // Commands only named on a block still register, without options.
-  for (const node of rt.nodesOf("discord.on_slash_command")) {
-    const name = String(node.inline().command || "").trim().toLowerCase().split(/\s+/)[0];
-    if (name && !commands.has(name)) commands.set(name, { name, description: "A command made with XC Circuit" });
+  // Commands only named on a block still register (with subcommand/group structure when space-separated).
+  const blockNames = rt.nodesOf("discord.on_slash_command").map((node) => node.inline().command);
+  for (const c of standaloneBlockCommands(builderList, blockNames, bits)) {
+    if (!commands.has(c.name)) commands.set(c.name, c);
   }
   // Context Menu Used blocks add right-click entries (type 2: users, 3: messages).
   for (const node of rt.nodesOf("discord.on_context_menu")) {

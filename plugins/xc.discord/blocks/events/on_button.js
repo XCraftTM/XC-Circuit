@@ -1,11 +1,17 @@
 const MATCH = { equals: "Equals", starts: "Starts with", pattern: "Matches pattern" };
 
 /** Tests a custom id. Gives the rest of it (after a prefix, or a pattern's first group), or null. */
-function matcher(match, wanted) {
+function matcher(match, wanted, log) {
   wanted = String(wanted || "");
   if (match === "starts") return (id) => (id.startsWith(wanted) ? id.slice(wanted.length) : null);
   if (match === "pattern") {
-    const re = new RegExp(wanted);
+    let re;
+    try {
+      re = new RegExp(wanted);
+    } catch (e) {
+      log?.warn?.(`Button Pressed: "${wanted}" isn't a valid regular expression (${e.message})`);
+      return () => null;
+    }
     return (id) => {
       const m = re.exec(id);
       return m ? (m[1] ?? m[0]) : null;
@@ -48,7 +54,7 @@ module.exports = {
     rest: { type: "text", label: "Rest of id", description: "With Starts with: what comes after the prefix (vote:42 gives 42). With a pattern: its first group." },
   },
   listen(ctx, emit) {
-    const test = matcher(ctx.fields.match, ctx.fields.customId);
+    const test = matcher(ctx.fields.match, ctx.fields.customId, ctx.log);
     ctx.discord.client.on("interactionCreate", (interaction) => {
       if (!interaction.isButton()) return;
       const rest = test(interaction.customId);

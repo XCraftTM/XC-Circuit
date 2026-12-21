@@ -4,7 +4,7 @@
  * then: then a request to Discord is timed instead.
  */
 async function ping(c) {
-  if (c.ws.ping >= 0) return Math.round(c.ws.ping);
+  if ((c.ws?.ping ?? -1) >= 0) return Math.round(c.ws.ping);
   const start = performance.now();
   await c.rest.get("/gateway");
   return Math.round(performance.now() - start);
@@ -57,7 +57,9 @@ module.exports = {
     return { outputs: { result: { type, label, description: `The bot's ${label.toLowerCase()}.` } } };
   },
   async run({ fields, ctx }) {
+    const c = ctx?.discord?.client;
+    if (!c?.user) throw new Error("The bot isn't logged in yet");
     const [, , read] = INFO[fields.info] || INFO.ping;
-    return { result: await read(ctx.discord.client) };
+    return { result: await read(c) };
   },
 };

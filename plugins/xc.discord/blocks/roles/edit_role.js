@@ -115,9 +115,13 @@ module.exports = {
   outputs: {
     role: { type: "discord.role", description: "The changed role." },
   },
-  async run({ fields: f }) {
-    const edit = { reason: f.reason || undefined };
-    if (f.name) edit.name = String(f.name).slice(0, 100);
+  async run({ fields: f, ctx }) {
+    if (typeof f.role?.edit !== "function") throw new Error("Connect a role to edit");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    const edit = { reason };
+    const name = String(f.name ?? "").trim();
+    if (name) edit.name = [...name].slice(0, 100).join("");
     if (f.holographic) {
       edit.colors = { primaryColor: 11127295, secondaryColor: 16759788, tertiaryColor: 16761760 };
     } else {
@@ -131,9 +135,12 @@ module.exports = {
     }
     if (tri(f.hoist) !== undefined) edit.hoist = tri(f.hoist);
     if (tri(f.mentionable) !== undefined) edit.mentionable = tri(f.mentionable);
-    if (permissionList(f.permissions).length) edit.permissions = permissionList(f.permissions);
-    if (f.position > 0) edit.position = Math.floor(f.position);
-    if (f.emoji) edit.unicodeEmoji = f.emoji;
+    const perms = permissionList(f.permissions);
+    if (perms.length) edit.permissions = perms;
+    const pos = f.position === "" || f.position == null || typeof f.position === "boolean" ? NaN : Number(f.position);
+    if (Number.isFinite(pos) && pos > 0) edit.position = Math.floor(pos);
+    const emoji = String(f.emoji ?? "").trim();
+    if (emoji) edit.unicodeEmoji = emoji;
     return { role: await f.role.edit(edit) };
   },
 };

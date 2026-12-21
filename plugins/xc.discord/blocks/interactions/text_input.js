@@ -31,17 +31,30 @@ module.exports = {
   outputs: {
     input: { type: "discord.component", description: "Connect to Show Modal › Inputs." },
   },
-  run({ fields: f }) {
+  run({ fields: f, ctx }) {
     const { TextInputBuilder, TextInputStyle } = require("discord.js");
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
+    const inputId = String(f.inputId ?? "").trim() || "answer";
+    const label = String(f.label ?? "").trim() || "Answer";
+    const max = clamp(f.max, 1, 4000, 4000);
+    const min = clamp(f.min, 0, max, 0);
     const t = new TextInputBuilder()
-      .setCustomId(String(f.inputId || "answer").slice(0, 100))
-      .setLabel(String(f.label || "Answer").slice(0, 45))
+      .setCustomId([...inputId].slice(0, 100).join(""))
+      .setLabel([...label].slice(0, 45).join(""))
       .setStyle(f.style === "paragraph" ? TextInputStyle.Paragraph : TextInputStyle.Short)
       .setRequired(Boolean(f.required));
-    if (f.placeholder) t.setPlaceholder(String(f.placeholder).slice(0, 100));
-    if (f.value) t.setValue(String(f.value).slice(0, 4000));
-    if (f.min > 0) t.setMinLength(Math.floor(f.min));
-    if (f.max) t.setMaxLength(Math.min(4000, Math.floor(f.max)));
+    const placeholder = String(f.placeholder ?? "").trim();
+    if (placeholder) t.setPlaceholder([...placeholder].slice(0, 100).join(""));
+    const value = String(f.value ?? "");
+    if (value) {
+      const cutVal = [...value].slice(0, max).join("");
+      if ([...cutVal].length >= min) t.setValue(cutVal);
+    }
+    if (min > 0) t.setMinLength(min);
+    t.setMaxLength(max);
     return { input: t };
   },
 };

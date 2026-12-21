@@ -73,10 +73,17 @@ module.exports = {
     track: { type: "object", description: "The track it was about (skipped, removed, now playing …), if any." },
   },
   async run({ fields: f, ctx }) {
-    const music = ctx.discord.music;
+    const music = ctx?.discord?.music;
+    if (!music) throw new Error("The music player isn't ready yet");
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
     const queue = await music.needQueue(f.server);
     const at = (n) => {
-      const t = queue.tracks.at(Math.max(0, Math.floor(Number(n) || 1) - 1));
+      const pos = clampInt(n, 1, 1000000, 1);
+      const t = queue.tracks.at(pos - 1);
       if (!t) throw new Error(`The queue has no track ${n} (it has ${queue.tracks.size})`);
       return t;
     };
@@ -115,12 +122,13 @@ module.exports = {
         queue.tracks.clear();
         return done("Cleared the queue", current);
       case "volume": {
-        const v = Math.max(0, Math.min(200, Number(f.volume) || 0));
+        const v = clampInt(f.volume, 0, 200, 80);
         queue.node.setVolume(v);
         return done(`Volume ${v}%`, current);
       }
       case "seek": {
-        const ms = Math.max(0, Number(f.seconds) || 0) * 1000;
+        const secs = clampInt(f.seconds, 0, 86400 * 7, 0);
+        const ms = secs * 1000;
         if (!(await queue.node.seek(ms))) throw new Error("This track can't jump to a time");
         return done(`Jumped to ${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`, current);
       }
@@ -139,8 +147,9 @@ module.exports = {
       }
       case "move": {
         const t = at(f.position);
-        queue.node.move(t, Math.max(0, Math.floor(Number(f.to) || 1) - 1));
-        return done(`Moved ${t.title} to ${f.to}`, t);
+        const dest = clampInt(f.to, 1, Math.max(1, queue.tracks.size), 1);
+        queue.node.move(t, dest - 1);
+        return done(`Moved ${t.title} to ${dest}`, t);
       }
       case "selfMute":
         await queue.setSelfMute(Boolean(f.mute));

@@ -113,17 +113,22 @@ module.exports = {
   outputs: {
     role: { type: "discord.role", description: "The new role." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
+    if (!f.server?.roles?.create) throw new Error("Connect a server");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
     const primary = hexColor(f.color);
     const secondary = hexColor(f.color2);
+    const name = String(f.name ?? "").trim() || "New role";
+    const pos = f.position === "" || f.position == null || typeof f.position === "boolean" ? NaN : Number(f.position);
     const opts = {
-      name: String(f.name || "New role").slice(0, 100),
+      name: [...name].slice(0, 100).join(""),
       hoist: Boolean(f.hoist),
       mentionable: Boolean(f.mentionable),
       permissions: permissionList(f.permissions),
-      unicodeEmoji: f.emoji || undefined,
-      position: f.position > 0 ? Math.floor(f.position) : undefined,
-      reason: f.reason || undefined,
+      unicodeEmoji: String(f.emoji ?? "").trim() || undefined,
+      position: Number.isFinite(pos) && pos > 0 ? Math.floor(pos) : undefined,
+      reason,
     };
     if (f.holographic) {
       opts.colors = { primaryColor: 11127295, secondaryColor: 16759788, tertiaryColor: 16761760 };

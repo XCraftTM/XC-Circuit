@@ -26,6 +26,7 @@ module.exports = {
     count: { type: "number", description: "How many." },
   },
   async run({ fields }) {
+    if (typeof fields.server?.invites?.fetch !== "function") throw new Error("Connect a server");
     const all = await fields.server.invites.fetch();
     const invites = [...all.values()].map((i) => ({ code: i.code, url: i.url, uses: i.uses ?? 0, inviterId: i.inviterId ?? "", channelId: i.channelId ?? "" }));
     return { invites, count: invites.length };

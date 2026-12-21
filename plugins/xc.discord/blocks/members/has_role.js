@@ -23,7 +23,13 @@ module.exports = {
     result: { type: "boolean", description: "True when the member has the role." },
   },
   run({ fields }) {
-    const r = String(fields.role?.id ?? fields.role);
-    return { result: fields.member.roles.cache.some((role) => role.id === r || role.name === r) };
+    if (!fields.member?.roles?.cache) {
+      throw new Error("Connect a server member (a plain User from a DM has no server roles — use Find Member first)");
+    }
+    const raw = fields.role && typeof fields.role === "object" ? fields.role.id : fields.role;
+    const r = String(raw ?? "").trim().replace(/^<@&(\d+)>$/, "$1").replace(/^@/, "");
+    if (!r) throw new Error("Give a role, role id or role name to check");
+    const lower = r.toLowerCase();
+    return { result: fields.member.roles.cache.some((role) => role.id === r || role.name === r || role.name?.toLowerCase() === lower) };
   },
 };

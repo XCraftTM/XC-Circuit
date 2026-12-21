@@ -26,7 +26,8 @@ module.exports = {
     const raw = fields.server;
     const key = String(typeof raw === "object" && raw !== null ? (raw.guild?.id ?? raw.id ?? "") : (raw ?? "")).trim();
     if (!key) throw new Error("Type the server's id or name");
-    const guilds = ctx.discord.client.guilds;
+    const guilds = ctx?.discord?.client?.guilds;
+    if (!guilds) throw new Error("The bot isn't logged in yet");
     const found = /^\d{15,}$/.test(key)
       ? (guilds.cache?.get?.(key) ?? (await guilds.fetch({ guild: key, withCounts: true }).catch(() => guilds.fetch(key).catch(() => null))))
       : [...(guilds.cache?.values?.() ?? [])].find((g) => g.name?.toLowerCase() === key.toLowerCase());

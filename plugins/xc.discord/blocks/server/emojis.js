@@ -18,6 +18,7 @@ module.exports = {
     icon: "message",
   },
   requires: {
+    intents: ["Guilds", "GuildExpressions"],
     permissions: {
       action: {
         create: ["ManageGuildExpressions"],
@@ -37,20 +38,36 @@ module.exports = {
   },
   async run({ fields: f }) {
     const s = f.server;
+    if (!s || typeof s !== "object") throw new Error("Connect a server");
     if (f.action === "create") {
-      const e = await s.emojis.create({ attachment: f.image, name: String(f.name).replace(/[^\w]/g, "_").slice(0, 32) });
+      if (!s.emojis?.create) throw new Error("Connect a server");
+      const cleanName = String(f.name ?? "").replace(/:/g, "").trim().replace(/[^\w]/g, "_").slice(0, 32);
+      if (cleanName.length < 2) throw new Error("Emoji names must be 2 to 32 characters (letters, numbers and _)");
+      const image = String(f.image ?? "").trim();
+      if (!image) throw new Error("Give an image URL for the emoji");
+      const e = await s.emojis.create({ attachment: image, name: cleanName });
       return { emoji: e.toString(), list: [] };
     }
     if (f.action === "delete") {
-      const e = s.emojis.cache.find((x) => x.name === String(f.name).replace(/:/g, ""));
-      if (!e) throw new Error(`No emoji named ${f.name}`);
+      if (!s.emojis) throw new Error("Connect a server");
+      const raw = String(f.name ?? "").trim();
+      const custom = /^<a?:([^:>]+):(\d+)>$/.exec(raw);
+      const key = (custom ? custom[2] : raw.replace(/:/g, "")).trim();
+      if (!key) throw new Error("Give the emoji's name or id");
+      const lower = key.toLowerCase();
+      const findIn = (col) => col?.find?.((x) => x.id === key || x.name === key) ?? col?.find?.((x) => x.name?.toLowerCase() === lower);
+      let e = findIn(s.emojis.cache);
+      if (!e && typeof s.emojis.fetch === "function") e = findIn(await s.emojis.fetch());
+      if (!e) throw new Error(`No emoji named ${raw}`);
       await e.delete();
       return { emoji: "", list: [] };
     }
     if (f.action === "stickers") {
+      if (!s.stickers?.fetch) throw new Error("Connect a server");
       const all = await s.stickers.fetch();
       return { emoji: "", list: [...all.values()].map((x) => ({ name: x.name, id: x.id, url: x.url })) };
     }
+    if (!s.emojis?.fetch) throw new Error("Connect a server");
     const all = await s.emojis.fetch();
     return { emoji: "", list: [...all.values()].map((x) => ({ name: x.name, id: x.id, text: x.toString() })) };
   },

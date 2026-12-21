@@ -45,7 +45,7 @@ const INFO = {
   secondaryColor: ["Second color (gradient)", "text", (r) => toHex(r.colors?.secondaryColor)],
   tertiaryColor: ["Third color (holographic)", "text", (r) => toHex(r.colors?.tertiaryColor)],
   colors: ["Role colors", "object", (r) => ({ primary: toHex(r.colors?.primaryColor ?? r.color), secondary: toHex(r.colors?.secondaryColor), tertiary: toHex(r.colors?.tertiaryColor) })],
-  members: ["Member count (cached)", "number", (r) => r.members.size],
+  members: ["Member count (cached)", "number", (r) => r.members?.size ?? 0],
   exactMembers: [
     "Member count (from Discord)",
     "number",
@@ -62,15 +62,15 @@ const INFO = {
     "list<discord.member>",
     async (r, ctx) => {
       await ensureGuildMembers(r.guild, ctx);
-      return [...r.members.values()];
+      return r.members ? [...r.members.values()] : [];
     },
   ],
-  position: ["Position", "number", (r) => r.position],
-  hoist: ["Shown separately", "boolean", (r) => r.hoist],
-  mentionable: ["Mentionable", "boolean", (r) => r.mentionable],
-  managed: ["Managed by an app", "boolean", (r) => r.managed],
-  permissions: ["Permissions", "list<text>", (r) => r.permissions.toArray()],
-  createdAt: ["Created at", "date", (r) => r.createdAt],
+  position: ["Position", "number", (r) => r.position ?? 0],
+  hoist: ["Shown separately", "boolean", (r) => Boolean(r.hoist)],
+  mentionable: ["Mentionable", "boolean", (r) => Boolean(r.mentionable)],
+  managed: ["Managed by an app", "boolean", (r) => Boolean(r.managed)],
+  permissions: ["Permissions", "list<text>", (r) => r.permissions?.toArray?.() ?? []],
+  createdAt: ["Created at", "date", (r) => r.createdAt ?? null],
 };
 const CHOICES = Object.fromEntries(Object.entries(INFO).map(([k, [label]]) => [k, label]));
 
@@ -102,6 +102,7 @@ module.exports = {
     return { outputs: { result: { type, label, description: `The role's ${label.toLowerCase()}.` } } };
   },
   async run({ fields, ctx }) {
+    if (!fields.role || typeof fields.role !== "object" || !fields.role.id) throw new Error("Connect a role");
     const [, , read] = INFO[fields.info] || INFO.name;
     return { result: await read(fields.role, ctx) };
   },

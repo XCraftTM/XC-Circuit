@@ -71,7 +71,7 @@ module.exports = {
     return { outputs: { targetUser: { type: "discord.user", label: "Target user", description: "The user it was used on." }, targetMember: { type: "discord.member?", label: "Target member", description: "The same, as a server member. Empty in DMs." } } };
   },
   listen(ctx, emit) {
-    const name = String(ctx.fields.name || "").trim();
+    const name = String(ctx.fields.name || "").trim().slice(0, 32);
     const onMessage = ctx.fields.target === "message";
     ctx.discord.client.on("interactionCreate", (interaction) => {
       if (!interaction.isContextMenuCommand() || interaction.commandName !== name) return;

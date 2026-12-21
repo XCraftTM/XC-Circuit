@@ -25,8 +25,9 @@ module.exports = {
     server: { type: "discord.guild", description: "The server they left." },
   },
   listen(ctx, emit) {
+    const only = String(ctx.fields.serverId || "").trim();
     ctx.discord.client.on("guildMemberRemove", (member) => {
-      if (ctx.fields.serverId && member.guild.id !== ctx.fields.serverId) return;
+      if (only && member.guild?.id !== only) return;
       emit({ member, server: member.guild });
     });
   },

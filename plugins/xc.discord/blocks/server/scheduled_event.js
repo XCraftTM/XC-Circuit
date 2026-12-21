@@ -49,43 +49,70 @@ module.exports = {
   },
   async run({ fields: f }) {
     const d = require("discord.js");
-    const date = (v) => (v === "" || v == null ? undefined : new Date(v));
+    const date = (v, label) => {
+      if (v === "" || v == null) return undefined;
+      if (typeof v === "boolean") throw new Error(`${label} isn't a valid date: "${v}"`);
+      const parsed = v instanceof Date ? v : new Date(typeof v === "bigint" ? Number(v) : v);
+      if (Number.isNaN(parsed.getTime())) throw new Error(`${label} isn't a valid date: "${v}"`);
+      return parsed;
+    };
     if (f.action === "list") {
+      if (!f.server?.scheduledEvents?.fetch) throw new Error("Connect a server");
       const all = [...(await f.server.scheduledEvents.fetch()).values()];
       return { events: all, event: all[0] ?? null, url: all[0]?.url ?? "" };
     }
     if (f.action === "delete") {
+      if (typeof f.event?.delete !== "function") throw new Error("Connect a scheduled event to delete");
       await f.event.delete();
       return { event: f.event, events: [], url: "" };
     }
     if (f.action === "start" || f.action === "end") {
+      if (typeof f.event?.setStatus !== "function") throw new Error("Connect a scheduled event");
       const status = f.action === "start" ? d.GuildScheduledEventStatus.Active : d.GuildScheduledEventStatus.Completed;
       const e = await f.event.setStatus(status);
-      return { event: e, events: [], url: e.url };
+      return { event: e, events: [], url: e.url ?? "" };
     }
     const data = {};
-    if (f.name) data.name = String(f.name).slice(0, 100);
-    if (f.description) data.description = String(f.description).slice(0, 1000);
-    if (date(f.start)) data.scheduledStartTime = date(f.start);
-    if (date(f.end)) data.scheduledEndTime = date(f.end);
-    if (f.image) data.image = f.image;
+    const name = String(f.name ?? "").trim();
+    if (name) data.name = [...name].slice(0, 100).join("");
+    if (String(f.description ?? "").trim()) data.description = [...String(f.description)].slice(0, 1000).join("");
+    const startTime = date(f.start, "Start time");
+    const endTime = date(f.end, "End time");
+    if (startTime) data.scheduledStartTime = startTime;
+    if (endTime) data.scheduledEndTime = endTime;
+    if (String(f.image ?? "").trim()) data.image = String(f.image).trim();
     if (f.action === "edit") {
-      if (f.location) data.entityMetadata = { location: f.location };
-      if (f.channel) data.channel = f.channel;
+      if (typeof f.event?.edit !== "function") throw new Error("Connect a scheduled event to edit");
+      const loc = String(f.location ?? "").trim();
+      if (loc) data.entityMetadata = { location: [...loc].slice(0, 100).join("") };
+      if (f.channel) {
+        if (f.channel.type !== undefined && ![2, 13].includes(f.channel.type)) {
+          throw new Error("Scheduled events can only use a voice or stage channel");
+        }
+        data.channel = f.channel;
+      }
       const e = await f.event.edit(data);
-      return { event: e, events: [], url: e.url };
+      return { event: e, events: [], url: e.url ?? "" };
     }
+    if (f.action !== "create") throw new Error(`Unknown scheduled event action "${f.action}"`);
+    if (!f.server?.scheduledEvents?.create) throw new Error("Connect a server");
+    if (!data.name) throw new Error("Give the event a name");
     data.privacyLevel = d.GuildScheduledEventPrivacyLevel.GuildOnly;
     if (f.where === "external") {
       data.entityType = d.GuildScheduledEventEntityType.External;
-      data.entityMetadata = { location: f.location || "Online" };
+      const loc = String(f.location ?? "").trim() || "Online";
+      data.entityMetadata = { location: [...loc].slice(0, 100).join("") };
       if (!data.scheduledEndTime) throw new Error("Events somewhere else need an end time");
     } else {
+      const wantType = f.where === "stage" ? 13 : 2;
+      if (!f.channel || typeof f.channel !== "object" || (f.channel.type !== undefined && f.channel.type !== wantType)) {
+        throw new Error(f.where === "stage" ? "Connect a stage channel for a stage event" : "Connect a voice channel for a voice event");
+      }
       data.entityType = f.where === "stage" ? d.GuildScheduledEventEntityType.StageInstance : d.GuildScheduledEventEntityType.Voice;
       data.channel = f.channel;
     }
     if (!data.scheduledStartTime) throw new Error("Give the event a start time");
     const e = await f.server.scheduledEvents.create(data);
-    return { event: e, events: [], url: e.url };
+    return { event: e, events: [], url: e.url ?? "" };
   },
 };

@@ -29,22 +29,41 @@ module.exports = {
     transcript: { type: "text", description: "One line per message: [time] name: text." },
     count: { type: "number", description: "How many." },
   },
-  async run({ fields: f }) {
-    const want = Math.max(1, Math.min(1000, Math.floor(f.count || 50)));
+  async run({ fields: f, ctx }) {
+    if (ctx?.discord?.helpers?.needChannel) {
+      ctx.discord.helpers.needChannel(f.channel, { messages: true });
+    } else if (!f.channel || typeof f.channel.messages?.fetch !== "function") {
+      throw new Error("That channel doesn't hold messages (connect a text, announcement, thread or DM channel)");
+    }
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
+    const want = clamp(f.count, 1, 1000, 50);
     const all = [];
-    let before = f.before || undefined;
+    const rawBefore = String(f.before ?? "").trim();
+    if (rawBefore && !/^\d+$/.test(rawBefore)) {
+      throw new Error(`"Before message id" must be a message id, not "${rawBefore}"`);
+    }
+    let before = rawBefore || undefined;
     while (all.length < want) {
       const page = await f.channel.messages.fetch({ limit: Math.min(100, want - all.length), before });
-      if (!page.size) break;
+      if (!page?.size) break;
       all.push(...page.values());
-      before = page.last().id;
-      if (page.size < 100) break;
+      const last = typeof page.last === "function" ? page.last() : all[all.length - 1];
+      before = last?.id;
+      if (!before || page.size < 100) break;
     }
-    const messages = all.filter((m) => !f.user || m.author.id === f.user.id).reverse();
+    const userId = f.user?.id ?? f.user?.user?.id;
+    const messages = all.filter((m) => !userId || m.author?.id === userId).reverse();
     const transcript = messages
       .map((m) => {
-        const extra = [m.embeds.length ? `${m.embeds.length} embed(s)` : "", m.attachments.size ? [...m.attachments.values()].map((a) => a.url).join(" ") : ""].filter(Boolean).join(" ");
-        return `[${m.createdAt.toISOString().replace("T", " ").slice(0, 16)}] ${m.author.tag}: ${m.content}${extra ? " " + extra : ""}`;
+        const embedsLen = m.embeds?.length || 0;
+        const attSize = m.attachments?.size || 0;
+        const extra = [embedsLen ? `${embedsLen} embed(s)` : "", attSize ? [...m.attachments.values()].map((a) => a.url).join(" ") : ""].filter(Boolean).join(" ");
+        const when = m.createdAt instanceof Date && !Number.isNaN(m.createdAt.getTime()) ? m.createdAt.toISOString().replace("T", " ").slice(0, 16) : "";
+        const who = m.author?.tag ?? m.author?.username ?? "Unknown";
+        return `[${when}] ${who}: ${m.content ?? ""}${extra ? " " + extra : ""}`;
       })
       .join("\n");
     return { messages, transcript, count: messages.length };

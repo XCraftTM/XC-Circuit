@@ -55,6 +55,130 @@ function accentColors(list) {
   }
 }
 
+/** Clamps & removes empty media/text entries in a Components V2 tree so Discord accepts it. */
+function cleanLayout(list) {
+  const out = [];
+  for (const c of Array.isArray(list) ? list : []) {
+    if (!c || typeof c !== "object") continue;
+    if (c.type === 10) {
+      const content = String(c.content ?? "");
+      if (!content.trim()) continue;
+      c.content = [...content].slice(0, 4000).join("");
+      out.push(c);
+      continue;
+    }
+    if (c.type === 11) {
+      const url = String(c.media?.url ?? "").trim();
+      if (!url) continue;
+      c.media.url = url;
+      if (typeof c.description === "string") {
+        if (!c.description.trim()) delete c.description;
+        else c.description = [...c.description].slice(0, 1024).join("");
+      }
+      out.push(c);
+      continue;
+    }
+    if (c.type === 12) {
+      const items = (Array.isArray(c.items) ? c.items : []).filter((item) => {
+        const url = String(item?.media?.url ?? "").trim();
+        if (!url) return false;
+        item.media.url = url;
+        if (typeof item.description === "string") {
+          if (!item.description.trim()) delete item.description;
+          else item.description = [...item.description].slice(0, 1024).join("");
+        }
+        return true;
+      });
+      if (!items.length) continue;
+      c.items = items.slice(0, 10);
+      out.push(c);
+      continue;
+    }
+    if (c.type === 13) {
+      const url = String(c.file?.url ?? "").trim();
+      if (!url) continue;
+      c.file.url = url;
+      out.push(c);
+      continue;
+    }
+    if (c.type === 9) {
+      const inner = cleanLayout(c.components);
+      const acc = c.accessory ? cleanLayout([c.accessory])[0] : null;
+      if (!inner.length) continue;
+      if (!acc) {
+        // Discord requires an accessory on every Section; unwrap its texts if a thumbnail URL was empty.
+        out.push(...inner);
+        continue;
+      }
+      c.components = inner.slice(0, 3);
+      c.accessory = acc;
+      out.push(c);
+      continue;
+    }
+    if (c.type === 2) {
+      if (typeof c.label === "string") {
+        const trimmed = c.label.trim();
+        if (!trimmed && c.emoji) delete c.label;
+        else if (trimmed) c.label = [...trimmed].slice(0, 80).join("");
+      }
+      if (typeof c.custom_id === "string") c.custom_id = [...c.custom_id].slice(0, 100).join("");
+      if (c.style === 5 && typeof c.url === "string") {
+        const u = c.url.trim();
+        if (u) c.url = u;
+      }
+      out.push(c);
+      continue;
+    }
+    if ([3, 5, 6, 7, 8].includes(c.type)) {
+      if (typeof c.custom_id === "string") c.custom_id = [...c.custom_id].slice(0, 100).join("");
+      if (typeof c.placeholder === "string") {
+        if (!c.placeholder.trim()) delete c.placeholder;
+        else c.placeholder = [...c.placeholder].slice(0, 150).join("");
+      }
+      if (c.type === 3 && Array.isArray(c.options)) {
+        const seen = new Set();
+        const opts = [];
+        for (const o of c.options) {
+          if (!o || typeof o !== "object") continue;
+          const label = String(o.label ?? "").trim();
+          const value = String(o.value ?? label).trim();
+          if (!label || !value || seen.has(value)) continue;
+          seen.add(value);
+          const clean = { ...o, label: [...label].slice(0, 100).join(""), value: [...value].slice(0, 100).join("") };
+          if (typeof clean.description === "string") {
+            if (!clean.description.trim()) delete clean.description;
+            else clean.description = [...clean.description].slice(0, 100).join("");
+          }
+          opts.push(clean);
+          if (opts.length >= 25) break;
+        }
+        c.options = opts;
+      }
+      const cap = c.type === 3 && Array.isArray(c.options) ? Math.max(1, c.options.length) : 25;
+      if (c.max_values != null) c.max_values = Math.min(cap, Math.max(1, Math.floor(Number(c.max_values)) || 1));
+      if (c.min_values != null) {
+        const maxV = c.max_values ?? cap;
+        c.min_values = Math.min(maxV, Math.max(0, Math.floor(Number(c.min_values)) || 0));
+      }
+      out.push(c);
+      continue;
+    }
+    if (c.type === 1) {
+      c.components = cleanLayout(c.components);
+      if (!c.components.length) continue;
+      out.push(c);
+      continue;
+    }
+    if (c.type === 17) {
+      c.components = cleanLayout(c.components);
+      out.push(c);
+      continue;
+    }
+    out.push(c);
+  }
+  return out;
+}
+
 module.exports = {
   id: "discord.build_layout",
   description:
@@ -121,7 +245,8 @@ module.exports = {
         base = path.basename(raw) || "file";
       }
       let name = base;
-      while (files.some((f) => f.name === name) || remoteFiles.some((f) => f.name === name)) name = `${files.length + remoteFiles.length}-${base}`;
+      let n = 1;
+      while (files.some((f) => f.name === name) || remoteFiles.some((f) => f.name === name)) name = `${n++}-${base}`;
       return name;
     };
     const safeLocal = (url, fromPeople) => {
@@ -135,9 +260,20 @@ module.exports = {
       try {
         realRoot = fs.realpathSync(root);
       } catch {}
-      const realFull = fs.realpathSync(full);
+      let realFull;
+      try {
+        realFull = fs.realpathSync(full);
+      } catch (e) {
+        if (e && e.code === "ENOENT") {
+          throw new Error(`File "${url}" wasn't found in the bot's files folder (data/files).`);
+        }
+        throw new Error(`Couldn't open file "${url}": ${e.message}`);
+      }
       if (realFull !== realRoot && !realFull.startsWith(realRoot + path.sep)) {
         throw new Error("A file filled in from ${…} in a layout must be a web address or inside the bot's files folder (data/files)");
+      }
+      if (!fs.statSync(realFull).isFile()) {
+        throw new Error(`"${url}" is a folder, not a file.`);
       }
       return realFull;
     };
@@ -157,7 +293,8 @@ module.exports = {
       files.push({ attachment, name });
       m.url = `attachment://${name}`;
     });
-    if (!remoteFiles.length) return { layout: { components, files } };
+    const cleaned = cleanLayout(components);
+    if (!remoteFiles.length) return { layout: { components: cleaned, files } };
     return (async () => {
       for (const rf of remoteFiles) {
         if (ctx.util && ctx.util.fetch) {
@@ -169,7 +306,7 @@ module.exports = {
         }
         rf.holder.url = `attachment://${rf.name}`;
       }
-      return { layout: { components, files } };
+      return { layout: { components: cleaned, files } };
     })();
   },
 };

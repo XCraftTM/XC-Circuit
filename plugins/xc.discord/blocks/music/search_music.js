@@ -18,6 +18,24 @@ const MUSIC = {
 };
 const SOURCES = { auto: "Find it anywhere", youtube: "YouTube", spotify: "Spotify", soundcloud: "SoundCloud", deezer: "Deezer", appleMusic: "Apple Music" };
 
+function choiceValue(t) {
+  const url = String(t.url || "").trim();
+  if (url && url.length <= 100) return url;
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase().replace(/^www\.|^m\./, "");
+      if (host === "youtube.com" && parsed.searchParams.get("v")) {
+        const short = `https://youtu.be/${parsed.searchParams.get("v")}`;
+        if (short.length <= 100) return short;
+      }
+      const clean = `${parsed.origin}${parsed.pathname}`;
+      if (parsed.pathname && parsed.pathname !== "/" && parsed.pathname !== "/watch" && clean.length <= 100) return clean;
+    } catch {}
+  }
+  return `${t.title || ""} ${t.author || ""}`.trim().slice(0, 100);
+}
+
 module.exports = {
   id: "discord.search_music",
   kind: "action",
@@ -51,15 +69,21 @@ module.exports = {
     count: { type: "number", description: "How many were found." },
   },
   async run({ fields: f, ctx }) {
-    const music = ctx.discord.music;
+    const music = ctx?.discord?.music;
+    if (!music) throw new Error("The music player isn't ready yet");
     if (!String(f.query || "").trim()) return { results: [], choices: [], first: null, count: 0 };
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
     const query = music.query(f.query);
     const player = await music.get();
     const result = await player.search(query, { searchEngine: music.engine(f.source) });
-    const results = result.tracks.slice(0, Math.max(1, Math.min(25, Number(f.limit) || 10))).map(music.info);
+    const results = result.tracks.slice(0, clampInt(f.limit, 1, 25, 10)).map(music.info);
     return {
       results,
-      choices: results.map((t) => ({ name: `${t.title} · ${t.duration}`.slice(0, 100), value: t.url.slice(0, 100) })),
+      choices: results.map((t) => ({ name: `${t.title} · ${t.duration}`.slice(0, 100), value: choiceValue(t) })),
       first: results[0] ?? null,
       count: results.length,
     };

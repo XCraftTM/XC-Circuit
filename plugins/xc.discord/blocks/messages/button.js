@@ -29,17 +29,40 @@ module.exports = {
   outputs: {
     button: { type: "discord.component", description: "Connect to Send Message › Components." },
   },
-  run({ fields }) {
+  run({ fields, ctx }) {
     const { ButtonBuilder, ButtonStyle } = require("discord.js");
-    if (fields.style === "premium") return { button: new ButtonBuilder().setStyle(ButtonStyle.Premium).setSKUId(String(fields.sku).trim()).setDisabled(Boolean(fields.disabled)) };
-    const style = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger, link: ButtonStyle.Link }[fields.style];
-    const b = new ButtonBuilder().setStyle(style).setDisabled(Boolean(fields.disabled));
-    // A button needs a text or an emoji: with an emoji, an empty text is left out.
+    if (fields.style === "premium") {
+      const sku = String(fields.sku ?? "").trim();
+      if (!/^\d+$/.test(sku)) throw new Error("A Premium button needs a valid SKU id (from Premium › List SKUs)");
+      return { button: new ButtonBuilder().setStyle(ButtonStyle.Premium).setSKUId(sku).setDisabled(Boolean(fields.disabled)) };
+    }
+    const styleMap = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger, link: ButtonStyle.Link };
+    const style = styleMap[fields.style] ?? ButtonStyle.Primary;
     const label = String(fields.label ?? "").trim();
-    if (label || !fields.emoji) b.setLabel((label || " ").slice(0, 80));
-    if (fields.style === "link") b.setURL(fields.url);
-    else b.setCustomId(String(fields.customId || "button").slice(0, 100));
-    if (fields.emoji) b.setEmoji(fields.emoji);
+    const emoji = String(fields.emoji ?? "").trim();
+    if (!label && !emoji) throw new Error("A button needs a label or an emoji");
+    const b = new ButtonBuilder().setStyle(style).setDisabled(Boolean(fields.disabled));
+    if (label) b.setLabel([...label].slice(0, 80).join(""));
+    if (fields.style === "link") {
+      const rawUrl = String(fields.url ?? "").trim();
+      let validUrl;
+      if (ctx?.discord?.helpers?.safeUrl) {
+        validUrl = ctx.discord.helpers.safeUrl(rawUrl, { label: "Button URL", required: true });
+      } else {
+        if (/^https?:\/\/[^\s]+$/i.test(rawUrl)) {
+          try {
+            const parsed = new URL(rawUrl);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") validUrl = rawUrl;
+          } catch {}
+        }
+        if (!validUrl) throw new Error(`Button URL isn't a valid web address: "${rawUrl}"`);
+      }
+      b.setURL(validUrl);
+    } else {
+      const customId = String(fields.customId ?? "").trim() || "button";
+      b.setCustomId([...customId].slice(0, 100).join(""));
+    }
+    if (emoji) b.setEmoji(emoji);
     return { button: b };
   },
 };

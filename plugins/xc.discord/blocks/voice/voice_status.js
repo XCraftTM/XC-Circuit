@@ -27,8 +27,11 @@ module.exports = {
   },
   async run({ fields: f, ctx }) {
     const channel = f.channel;
-    if (!channel?.id) throw new Error("Connect a voice channel");
-    const status = String(f.status ?? "").trim().slice(0, 500);
+    if (!channel || typeof channel !== "object" || !channel.id) throw new Error("Connect a voice channel");
+    if (channel.type !== undefined && channel.type !== 2) {
+      throw new Error("Connect a voice channel (only voice channels support a voice channel status)");
+    }
+    const status = [...String(f.status ?? "").trim()].slice(0, 500).join("");
     if (typeof channel.setStatus === "function") {
       await channel.setStatus(status);
     } else {

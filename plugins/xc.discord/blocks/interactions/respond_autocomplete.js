@@ -21,15 +21,66 @@ module.exports = {
     items: { type: "list<any>", pin: "only", multi: true, description: "More suggestions from a list: texts, or objects with name (or label) and value." },
     filter: { type: "boolean", default: true, label: "Only matching", description: "Keep only suggestions containing what was typed." },
   },
-  async run({ fields: f }) {
-    const typed = String(f.interaction.options.getFocused() ?? "").toLowerCase();
-    const lines = String(f.suggestions || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
-      const [value, label] = l.split("|").map((s) => s.trim());
-      return { name: label || value, value };
-    });
-    const extra = (f.items || []).flat().filter((x) => x != null).map((x) => (typeof x === "object" ? { name: String(x.name ?? x.label ?? x.value), value: String(x.value ?? x.name ?? x.label) } : { name: String(x), value: String(x) }));
+  async run({ fields: f, ctx }) {
+    const interaction = f.interaction;
+    if (!interaction || typeof interaction !== "object") throw new Error("Connect an interaction from the Autocomplete event");
+    if ((typeof interaction.isAutocomplete === "function" && !interaction.isAutocomplete()) || typeof interaction.respond !== "function") {
+      throw new Error("Respond to Autocomplete only works with an interaction from the Autocomplete event");
+    }
+    if (interaction.responded) return;
+    const rawFocused = typeof interaction.options?.getFocused === "function" ? interaction.options.getFocused(true) : "";
+    const focusedObj = rawFocused && typeof rawFocused === "object" ? rawFocused : { value: rawFocused, type: 3 };
+    const typed = String(focusedObj.value ?? "").toLowerCase();
+    const isInteger = focusedObj.type === 4;
+    const isNumber = isInteger || focusedObj.type === 10;
+
+    const lines = String(f.suggestions || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const parts = l.split("|").map((s) => s.trim());
+        const value = parts[0] || parts[1] || "";
+        const name = parts[1] || parts[0] || "";
+        return { name, value };
+      })
+      .filter((c) => c.name && c.value !== "");
+
+    const extra = (f.items || [])
+      .flat(2)
+      .filter((x) => x != null)
+      .map((x) => {
+        if (typeof x === "object") {
+          const rawName = x.name ?? x.label ?? x.value;
+          const rawValue = x.value ?? x.name ?? x.label;
+          if (rawName == null || rawValue == null) return null;
+          return { name: String(rawName).trim(), value: rawValue };
+        }
+        const s = String(x).trim();
+        return s ? { name: s, value: x } : null;
+      })
+      .filter((c) => c && c.name && String(c.value).trim() !== "");
+
     let all = [...lines, ...extra];
-    if (f.filter && typed) all = all.filter((c) => c.name.toLowerCase().includes(typed) || c.value.toLowerCase().includes(typed));
-    await f.interaction.respond(all.slice(0, 25).map((c) => ({ name: c.name.slice(0, 100), value: c.value.slice(0, 100) })));
+    if (f.filter && typed) {
+      all = all.filter((c) => c.name.toLowerCase().includes(typed) || String(c.value).toLowerCase().includes(typed));
+    }
+
+    const choices = [];
+    for (const c of all) {
+      const name = [...c.name].slice(0, 100).join("");
+      if (!name) continue;
+      if (isNumber) {
+        const n = Number(c.value);
+        if (!Number.isFinite(n)) continue;
+        choices.push({ name, value: isInteger ? Math.trunc(n) : n });
+      } else {
+        const val = [...String(c.value)].slice(0, 100).join("");
+        if (!val) continue;
+        choices.push({ name, value: val });
+      }
+      if (choices.length >= 25) break;
+    }
+    await interaction.respond(choices);
   },
 };

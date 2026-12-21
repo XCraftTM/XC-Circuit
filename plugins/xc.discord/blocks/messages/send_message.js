@@ -52,6 +52,76 @@ async function channelOf(value, ctx) {
   return channel;
 }
 
+/** Modes that allow Ephemeral (Private reply). */
+const EPHEMERAL_MODES = ["reply", "followup", "defer", "deferDelete"];
+/** Modes that allow IsVoiceMessage and SuppressNotifications. */
+const SEND_LIKE_MODES = ["send", "msgReply", "dm", "reply", "followup"];
+/** Modes that allow stickers (Discord rejects stickers on interaction replies/edits). */
+const STICKER_MODES = ["send", "msgReply", "dm"];
+const MAX_TIMEOUT_MS = 0x7fffffff;
+const MODAL_ONLY_BUILDERS = new Set(["TextInputBuilder", "FileUploadBuilder", "LabelBuilder", "TextDisplayBuilder", "RadioGroupBuilder", "CheckboxGroupBuilder", "CheckboxBuilder"]);
+const MODAL_ONLY_TYPES = new Set([4, 18, 19, 21, 22, 23]);
+
+/** Splits long message text into <= 2000-character chunks on newlines or spaces. */
+function splitMessage(text, max = 2000) {
+  if (text.length <= max) return [text];
+  const chunks = [];
+  let rest = text;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf("\n", max);
+    if (cut < Math.floor(max * 0.3)) cut = rest.lastIndexOf(" ", max);
+    if (cut <= 0) {
+      cut = max;
+      // Don't split a UTF-16 surrogate pair in half.
+      const code = rest.charCodeAt(cut - 1);
+      if (code >= 0xd800 && code <= 0xdbff) cut--;
+    }
+    const piece = rest.slice(0, cut).trimEnd();
+    if (piece) chunks.push(piece);
+    rest = rest.slice(cut).replace(/^\r?\n/, "");
+  }
+  if (rest.trim()) chunks.push(rest);
+  return chunks.length ? chunks : [text.slice(0, max)];
+}
+
+/** 32-bit safe sleep fallback when ctx.discord.helpers is absent in unit tests. */
+function sleepChunked(ms) {
+  const total = Number(ms);
+  if (!Number.isFinite(total) || total <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let remaining = total;
+    const step = () => {
+      const chunk = Math.min(remaining, MAX_TIMEOUT_MS);
+      remaining -= chunk;
+      setTimeout(() => (remaining > 0 ? step() : resolve()), chunk);
+    };
+    step();
+  });
+}
+
+/** Packs components into ActionRowBuilders without mutating explicit rows; rejects modal-only builders. */
+function packRows(parts, ctx) {
+  if (ctx?.discord?.helpers?.buildActionRows) return ctx.discord.helpers.buildActionRows(parts, { maxRows: 5 });
+  const { ActionRowBuilder } = require("discord.js");
+  const rows = [];
+  for (const c of parts) {
+    const ctor = c?.constructor?.name;
+    const rawType = c?.data?.type ?? c?.type;
+    if (MODAL_ONLY_BUILDERS.has(ctor) || MODAL_ONLY_TYPES.has(rawType)) {
+      throw new Error(`${ctor || "That component"} can only be used inside a form (Show Modal), not as a message component`);
+    }
+    if (c instanceof ActionRowBuilder || ctor === "ActionRowBuilder" || rawType === 1) {
+      rows.push({ row: c });
+      continue;
+    }
+    const isSelect = typeof c.setMinValues === "function" || [3, 5, 6, 7, 8].includes(rawType);
+    const last = rows[rows.length - 1];
+    if (!isSelect && last && !last.row && !last.isSelect && last.items.length < 5) last.items.push(c);
+    else rows.push({ isSelect, items: [c] });
+  }
+  return rows.slice(0, 5).map((r) => r.row || new ActionRowBuilder().addComponents(...r.items));
+}
+
 function normalizeFile(f) {
   if (typeof f === "string") {
     const s = f.trim();
@@ -95,7 +165,9 @@ module.exports = {
   requires: {
     permissions: {
       mode: {
-        Message: ["ViewChannel", "SendMessages", "EmbedLinks", "AttachFiles"],
+        send: ["ViewChannel", "SendMessages", "EmbedLinks", "AttachFiles"],
+        msgReply: ["ViewChannel", "SendMessages", "ReadMessageHistory", "EmbedLinks", "AttachFiles"],
+        msgEdit: ["ViewChannel", "SendMessages", "EmbedLinks", "AttachFiles"],
       },
     },
   },
@@ -188,14 +260,19 @@ module.exports = {
     return { add, hide, set };
   },
   async run({ fields, ctx }) {
-    const layout = fields.format === "layout" && !DEFERS.includes(fields.mode) ? fields.layout || { components: [] } : null;
-    const voiceMessage = Boolean(fields.voiceMessage) && !layout && !DEFERS.includes(fields.mode);
-    const flagList = [fields.private && "Ephemeral", fields.silent && "SuppressNotifications", !layout && !voiceMessage && fields.noEmbeds && "SuppressEmbeds", layout && "IsComponentsV2", voiceMessage && "IsVoiceMessage"].filter(
-      Boolean,
-    );
+    const mode = fields.mode || "reply";
+    const isDefer = DEFERS.includes(mode);
+    const layout = fields.format === "layout" && !isDefer ? fields.layout || { components: [] } : null;
+    const voiceMessage = Boolean(fields.voiceMessage) && !layout && SEND_LIKE_MODES.includes(mode);
+    const isPrivate = Boolean(fields.private) && EPHEMERAL_MODES.includes(mode);
+    const isSilent = Boolean(fields.silent) && SEND_LIKE_MODES.includes(mode);
+    const noEmbeds = Boolean(fields.noEmbeds) && !layout && !voiceMessage && !isDefer;
+    const flagList = [isPrivate && "Ephemeral", isSilent && "SuppressNotifications", noEmbeds && "SuppressEmbeds", layout && "IsComponentsV2", voiceMessage && "IsVoiceMessage"].filter(Boolean);
     const flags = flagList.length ? flagList : undefined;
+
     // A drawn picture ({ attachment: <bytes>, name }) goes as it is, keeping its name.
-    const files = (fields.files || []).flat(3).filter((f) => f != null && f !== "").map(normalizeFile).filter(Boolean);
+    const rawFiles = Array.isArray(fields.files) ? fields.files : fields.files == null ? [] : [fields.files];
+    const files = rawFiles.flat(3).filter((f) => f != null && f !== "").map(normalizeFile).filter(Boolean);
     if (voiceMessage) {
       if (!files.length) throw new Error("Voice message needs an .ogg audio file connected to Files");
       const first = files[0];
@@ -203,45 +280,56 @@ module.exports = {
       const name = typeof first === "object" && first !== null && first.name ? first.name : "voice-message.ogg";
       const waveform = String(fields.waveform || "").trim() || Buffer.alloc(32, 128).toString("base64");
       const durationSecs = Math.max(0.1, Number(fields.durationSecs) || 5);
-      files[0] = { attachment, name, duration_secs: durationSecs, waveform };
+      files.splice(0, files.length, { attachment, name, duration_secs: durationSecs, waveform });
     }
-    const textContent = typeof fields.text === "string" && fields.text.trim() ? fields.text : undefined;
-    const payload = { content: voiceMessage ? undefined : textContent, embeds: !voiceMessage && fields.embeds?.length ? fields.embeds : undefined, flags, files: files.length ? files : undefined };
-    if (fields.tts) payload.tts = true;
-    const stickers = String(fields.stickers || "").split(",").map((s) => s.trim()).filter(Boolean);
+
+    const rawText = typeof fields.text === "string" && fields.text.trim() ? fields.text : undefined;
+    const textContent = voiceMessage || layout || isDefer ? undefined : rawText;
+    if (textContent && textContent.length > 2000 && !fields.split) {
+      throw new Error(`The message text is ${textContent.length} characters long, which is over Discord's 2000-character limit. Shorten it, or turn on "Split long text".`);
+    }
+    const chunks = textContent && textContent.length > 2000 ? splitMessage(textContent, 2000) : textContent ? [textContent] : [];
+
+    const rawEmbeds = Array.isArray(fields.embeds) ? fields.embeds : fields.embeds == null ? [] : [fields.embeds];
+    const validEmbeds = rawEmbeds.flat(2).filter((e) => e && typeof e === "object");
+    const payload = {
+      content: chunks[0],
+      embeds: !voiceMessage && !layout && validEmbeds.length ? validEmbeds : undefined,
+      flags,
+      files: files.length ? files : undefined,
+    };
+    if (fields.tts && !layout && !voiceMessage && SEND_LIKE_MODES.includes(mode)) payload.tts = true;
+    const stickers = !layout && !voiceMessage && STICKER_MODES.includes(mode)
+      ? String(fields.stickers || "").split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
     if (stickers.length) payload.stickers = stickers.slice(0, 3);
     const parse = { users: ["users"], usersRoles: ["users", "roles"], none: [] }[fields.mentions];
-    if (parse || fields.replyPing === false) payload.allowedMentions = { ...(parse ? { parse } : {}), repliedUser: fields.replyPing !== false };
-    const parts = (fields.components || []).filter(Boolean);
-    if (parts.length) {
-      // Buttons share a row (up to 5); a select menu takes a row of its own;
-      // a row from Action Row stays as it is, and the next buttons start a new one.
-      const { ActionRowBuilder } = require("discord.js");
-      const rows = [];
-      for (const c of parts) {
-        if (c instanceof ActionRowBuilder) {
-          rows.push({ row: c });
-          continue;
-        }
-        const isSelect = typeof c.setMinValues === "function";
-        const last = rows[rows.length - 1];
-        if (!isSelect && last && !last.row && !last.isSelect && last.items.length < 5) last.items.push(c);
-        else rows.push({ isSelect, items: [c] });
-      }
-      payload.components = rows.slice(0, 5).map((r) => r.row || new ActionRowBuilder().addComponents(...r.items));
+    if (parse || (mode === "msgReply" && fields.replyPing === false)) {
+      payload.allowedMentions = { ...(parse ? { parse } : {}), repliedUser: fields.replyPing !== false };
+    }
+    const rawParts = Array.isArray(fields.components) ? fields.components : fields.components == null ? [] : [fields.components];
+    const parts = rawParts.flat(2).filter(Boolean);
+    if (parts.length && !voiceMessage) {
+      payload.components = packRows(parts, ctx);
     }
     if (layout) {
       // Components V2: the layout is the whole message; buttons and menus from
       // the Components input follow it in rows of their own.
-      Object.assign(payload, { content: undefined, embeds: undefined, tts: undefined });
+      Object.assign(payload, { content: undefined, embeds: undefined, tts: undefined, stickers: undefined });
       payload.components = [...(layout.components || []), ...(payload.components || [])];
+      if (!payload.components.length) {
+        throw new Error("The layout is empty — add at least one piece in Build Layout before sending it.");
+      }
       const all = [...(layout.files || []), ...(payload.files || [])];
       payload.files = all.length ? all : undefined;
     }
+    if (voiceMessage) {
+      Object.assign(payload, { content: undefined, embeds: undefined, components: undefined, stickers: undefined, tts: undefined });
+    }
+
     // What the mode sends with, and nothing else: a wire left from another
     // mode (an interaction from when it replied) is not used.
-    const mode = fields.mode || "reply";
-    if (!DEFERS.includes(mode) && !layout && mode !== "edit" && mode !== "msgEdit" && mode !== "update") {
+    if (!isDefer && !layout && mode !== "edit" && mode !== "msgEdit" && mode !== "update") {
       const hasContent = Boolean(payload.content || payload.embeds?.length || payload.components?.length || payload.files?.length || payload.stickers?.length);
       if (!hasContent) {
         throw new Error(
@@ -256,69 +344,149 @@ module.exports = {
     const given = fields[wanted.key];
     const target = wanted.key === "channel" ? await channelOf(given, ctx) : wanted.key === "user" ? (given?.user ?? given) : given;
     if (!target) throw new Error(wanted.missing);
-    // A channel that takes no messages (a category, a forum: messages go in its posts).
+
+    // Wait for any in-flight automatic defer before checking deferred/replied state.
+    if (interaction) {
+      if (ctx.discord?.awaitAutoDefer) await ctx.discord.awaitAutoDefer(interaction);
+      else if (interaction.xcAutoDeferPromise) await interaction.xcAutoDeferPromise.catch(() => {});
+    }
+
+    // Verify the target supports what the chosen mode needs.
     if ((mode === "send" || mode === "dm") && typeof target.send !== "function") {
       const name = target.name ? ` "${target.name}"` : "";
       throw new Error(mode === "dm" ? `User${name}: can't send a DM to this` : `Channel${name}: messages can't be sent to it (a category or forum channel takes none; for a forum, send to one of its posts)`);
     }
+    if (mode === "msgReply" && typeof target.reply !== "function") throw new Error("Connect a message to reply to");
+    if (mode === "msgEdit" && typeof target.edit !== "function") throw new Error("Connect a message to edit");
+    if (INTERACTION_MODES.includes(mode)) {
+      if (typeof target.isRepliable === "function" && !target.isRepliable()) {
+        throw new Error("This interaction can't be replied to (use Respond to Autocomplete for autocomplete events)");
+      }
+      if (mode === "update") {
+        if ((typeof target.isMessageComponent === "function" && !target.isMessageComponent()) || (typeof target.update !== "function" && typeof target.editReply !== "function")) {
+          throw new Error("Update only works on a button or select menu interaction");
+        }
+      } else if (mode === "reply" && typeof target.reply !== "function" && typeof target.editReply !== "function" && typeof target.followUp !== "function") {
+        throw new Error("Connect an interaction to reply to");
+      } else if (mode === "edit" && typeof target.editReply !== "function") {
+        throw new Error("Connect an interaction whose reply can be edited");
+      } else if (mode === "followup" && typeof target.followUp !== "function") {
+        throw new Error("Connect an interaction to send a follow-up to");
+      } else if (isDefer && typeof target.deferReply !== "function") {
+        throw new Error("Connect an interaction to defer");
+      }
+    }
+
+    // For split messages on send/reply/followup/dm/msgReply, keep embeds/components/files/stickers on the last chunk.
+    const hasSplit = chunks.length > 1;
+    const isEditLike = mode === "edit" || mode === "msgEdit" || mode === "update";
+    const firstPayload = hasSplit && !isEditLike
+      ? { content: chunks[0], flags, tts: payload.tts, allowedMentions: payload.allowedMentions }
+      : payload;
+
     // Answered for us because the run took long (see the Discord runtime's autoDefer):
     // "update" after a button or menu, "reply" ("thinking…") after a command or form.
     const auto = interaction ? interaction.xcAutoDeferred : undefined;
     if (interaction) interaction.xcAnswering = true;
+
+    const sleepFn = ctx.discord?.helpers?.sleep || sleepChunked;
     // Sent as a follow-up (a message of its own), not the interaction's answer.
     let followedUp = false;
-    const followUp = () => {
+    const followUp = (p = firstPayload) => {
       followedUp = true;
-      return target.followUp(payload);
+      return target.followUp(p);
     };
     const reply = async () => {
-      // The answer was taken away (Defer, then delete): a new message instead.
-      if (auto === "update" || target.xcReplyGone) return followUp();
-      if (!target.deferred) return target.reply({ ...payload, withResponse: true });
+      // Already answered, or taken away (Defer, then delete): send a follow-up instead of crashing with 40060.
+      if (auto === "update" || target.xcReplyGone || target.replied) return followUp(firstPayload);
+      if (!target.deferred) return target.reply({ ...firstPayload, withResponse: true });
       // "thinking…" can't turn private: answer privately and take it away.
-      if (auto === "reply" && fields.private) {
-        const sent = await followUp();
+      if (auto === "reply" && isPrivate) {
+        const sent = await followUp(firstPayload);
         await target.deleteReply().catch(() => {});
         return sent;
       }
-      return target.editReply(payload);
+      return target.editReply(firstPayload);
     };
+    const updateFlags = [layout && "IsComponentsV2", noEmbeds && "SuppressEmbeds"].filter(Boolean);
+    const updatePayload = { ...firstPayload, flags: updateFlags.length ? updateFlags : undefined };
     const send = {
       reply,
-      edit: () => (target.xcReplyGone ? followUp() : target.editReply(payload)),
-      followup: followUp,
+      edit: () => (target.xcReplyGone ? followUp(firstPayload) : target.editReply(firstPayload)),
+      followup: () => followUp(firstPayload),
       defer: () => (target.deferred || target.replied ? null : target.deferReply({ flags })),
       // "thinking…", then taken away: answered, with nothing left to see.
       deferDelete: async () => {
         if (!target.deferred && !target.replied) await target.deferReply({ flags });
         target.xcReplyGone = true;
         const gone = () => target.deleteReply().catch((e) => ctx.log?.warn?.(`Couldn't take the thinking… away: ${e.message}`));
-        if (fields.deleteAfter > 0) setTimeout(gone, Math.min(fields.deleteAfter * 1000, TOKEN_MS - 5000));
-        else await gone();
+        const delaySecs = Number(fields.deleteAfter);
+        if (Number.isFinite(delaySecs) && delaySecs > 0) {
+          sleepFn(Math.min(delaySecs * 1000, TOKEN_MS - 5000)).then(gone);
+        } else {
+          await gone();
+        }
         return null;
       },
       update: () =>
-        auto === "update"
-          ? target.editReply({ ...payload, flags: layout ? ["IsComponentsV2"] : undefined })
-          : target.update({ ...payload, flags: layout ? ["IsComponentsV2"] : undefined, withResponse: true }),
-      dm: () => target.send(payload),
-      send: () => target.send(payload),
-      msgReply: () => target.reply(payload),
-      msgEdit: () => target.edit(payload),
+        auto === "update" || target.deferred || target.replied
+          ? target.editReply(updatePayload)
+          : target.update({ ...updatePayload, withResponse: true }),
+      dm: () => target.send(firstPayload),
+      send: () => target.send(firstPayload),
+      msgReply: () => target.reply(firstPayload),
+      msgEdit: () => target.edit(firstPayload),
     }[mode];
+
     const result = await send();
     const message = result?.resource?.message ?? (typeof result?.delete === "function" ? result : null);
-    if (fields.deleteAfter > 0 && mode !== "deferDelete" && (message || interaction)) {
-      const ms = fields.deleteAfter * 1000;
+    const extraMessages = [];
+    if (hasSplit) {
+      const contFlags = [isPrivate && "Ephemeral", isSilent && "SuppressNotifications", noEmbeds && "SuppressEmbeds"].filter(Boolean);
+      for (let i = 1; i < chunks.length; i++) {
+        const isLast = i === chunks.length - 1;
+        const chunkPayload = isLast && !isEditLike
+          ? { ...payload, content: chunks[i], flags: contFlags.length ? contFlags : undefined }
+          : { content: chunks[i], flags: contFlags.length ? contFlags : undefined, allowedMentions: payload.allowedMentions };
+        let extra;
+        if (INTERACTION_MODES.includes(mode)) {
+          if (typeof target.followUp === "function") extra = await target.followUp(chunkPayload);
+        } else if (mode === "send" || mode === "dm") {
+          extra = await target.send(chunkPayload);
+        } else if (typeof target.channel?.send === "function") {
+          extra = await target.channel.send(chunkPayload);
+        } else if (mode === "msgReply" && typeof target.reply === "function") {
+          extra = await target.reply(chunkPayload);
+        }
+        if (extra) extraMessages.push(extra);
+      }
+    }
+
+    const deleteSecs = Number(fields.deleteAfter);
+    if (Number.isFinite(deleteSecs) && deleteSecs > 0 && mode !== "deferDelete" && (message || interaction)) {
+      let ms = deleteSecs * 1000;
+      const ephemeralSent = isPrivate && (mode === "reply" || mode === "followup");
+      if (ephemeralSent && ms >= TOKEN_MS - 5000) {
+        ms = TOKEN_MS - 5000;
+        ctx.log?.warn?.("Private replies can only be auto-deleted within 15 minutes (clamped to 895 s).");
+      }
       // An answer to an interaction goes through the interaction: that works
       // for private replies and where the bot can't see the channel, but only
       // for 15 minutes. Later, or for other messages, the message itself.
-      const viaInteraction = interaction && ms < TOKEN_MS - 5000;
-      const remove = () => {
-        if (!viaInteraction) return message ? message.delete() : Promise.resolve();
-        return followedUp && message ? interaction.deleteReply(message) : interaction.deleteReply();
+      const viaInteraction = Boolean(interaction) && (ephemeralSent || ms < TOKEN_MS - 5000);
+      const remove = async () => {
+        if (!viaInteraction) {
+          if (message) await message.delete();
+          for (const em of extraMessages) if (typeof em.delete === "function") await em.delete().catch(() => {});
+          return;
+        }
+        if (followedUp && message) await interaction.deleteReply(message);
+        else await interaction.deleteReply();
+        for (const em of extraMessages) {
+          if (typeof interaction.deleteReply === "function") await interaction.deleteReply(em).catch(() => {});
+        }
       };
-      setTimeout(() => remove().catch((e) => ctx.log?.warn?.(`Couldn't delete the message after ${fields.deleteAfter} s: ${e.message}`)), ms);
+      sleepFn(ms).then(() => remove().catch((e) => ctx.log?.warn?.(`Couldn't delete the message after ${deleteSecs} s: ${e.message}`)));
     }
     return { message };
   },

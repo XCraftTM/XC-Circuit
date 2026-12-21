@@ -102,16 +102,29 @@ module.exports = {
   outputs: {
     channel: { type: "discord.channel", description: "The same channel." },
   },
-  async run({ fields: f }) {
-    const id = f.who === "everyone" ? f.channel.guild.roles.everyone.id : f.target?.id ?? String(f.target);
+  async run({ fields: f, ctx }) {
+    const c = f.channel;
+    if (!c?.guild || typeof c.permissionOverwrites?.edit !== "function" || c.isThread?.() || [10, 11, 12].includes(c.type)) {
+      throw new Error("Connect a regular server channel (DMs and threads don't have channel permission overrides)");
+    }
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    let id;
+    if (f.who === "everyone") {
+      id = c.guild.roles?.everyone?.id ?? c.guild.id;
+    } else {
+      const raw = f.target && typeof f.target === "object" ? (f.target.id ?? f.target.user?.id) : f.target;
+      id = String(raw ?? "").trim().replace(/^<[@&!]*(\d+)>$/, "$1");
+      if (!id || !/^\d{1,22}$/.test(id)) throw new Error("Connect a role, member or user (or give a valid id)");
+    }
     if (f.mode === "reset") {
-      await f.channel.permissionOverwrites.delete(id, f.reason || undefined);
-      return { channel: f.channel };
+      await c.permissionOverwrites.delete(id, reason);
+      return { channel: c };
     }
     const changes = {};
     for (const p of permissionList(f.allow)) changes[p] = true;
     for (const p of permissionList(f.deny)) changes[p] = false;
-    await f.channel.permissionOverwrites.edit(id, changes, { reason: f.reason || undefined });
-    return { channel: f.channel };
+    await c.permissionOverwrites.edit(id, changes, { reason });
+    return { channel: c };
   },
 };

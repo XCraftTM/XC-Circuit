@@ -28,9 +28,15 @@ module.exports = {
   listen(ctx, emit) {
     const c = ctx.discord.client;
     const TYPES = { 1: "role", 2: "user", 3: "channel" };
-    c.on("applicationCommandPermissionsUpdate", (data) => {
-      const server = c.guilds.cache.get(data.guildId) ?? null;
-      const command = c.application?.commands.cache.get(data.id)?.name ?? server?.commands.cache.get(data.id)?.name ?? "";
+    c.on("applicationCommandPermissionsUpdate", async (data) => {
+      const server = c.guilds?.cache?.get(data.guildId) ?? null;
+      let command = c.application?.commands?.cache?.get(data.id)?.name ?? server?.commands?.cache?.get(data.id)?.name ?? "";
+      if (!command && data.id && data.id !== c.application?.id) {
+        const fetched =
+          (typeof server?.commands?.fetch === "function" ? await server.commands.fetch(data.id).catch(() => null) : null) ??
+          (typeof c.application?.commands?.fetch === "function" ? await c.application.commands.fetch(data.id).catch(() => null) : null);
+        command = fetched?.name ?? "";
+      }
       emit({ commandId: data.id, command, permissions: (data.permissions || []).map((p) => ({ id: p.id, type: TYPES[p.type] ?? String(p.type), allowed: Boolean(p.permission) })), server });
     });
   },

@@ -17,6 +17,9 @@ module.exports = {
   look: {
     icon: "clock",
   },
+  requires: {
+    intents: ["Guilds", "GuildMessages", "DirectMessages", "GuildMessageReactions", "DirectMessageReactions"],
+  },
   flows: ["received", "timedOut"],
   fields: {
     kind: { type: "select", pin: false, default: "message", label: "Wait for", choices: KINDS, description: "What counts as an answer." },
@@ -36,30 +39,133 @@ module.exports = {
     user: { type: "discord.user?", description: "Who answered." },
   },
   async run({ fields: f, ctx }) {
-    const time = Math.max(1, Math.min(3600, Number(f.seconds) || 60)) * 1000;
-    const who = f.user?.id;
-    const okUser = (u) => (who ? u.id === who : !u.bot);
-    try {
-      if (f.kind === "button") {
-        const i = await f.message.awaitMessageComponent({ time, filter: (i) => okUser(i.user) });
-        await ctx.next("received", { interaction: i, customId: i.customId, user: i.user, content: "", emoji: "", message: null });
-      } else if (f.kind === "reaction") {
-        const want = String(f.emoji || "");
-        const got = await f.message.awaitReactions({ max: 1, time, errors: ["time"], filter: (r, u) => okUser(u) && (!want || r.emoji.name === want || r.emoji.toString() === want) });
-        const r = got.first();
-        const u = r.users.cache.filter(okUser).last();
-        await ctx.next("received", { emoji: r.emoji.toString(), user: u ?? null, interaction: null, customId: "", content: "", message: null });
-      } else {
-        const text = String(f.contains || "").toLowerCase();
-        const got = await f.channel.awaitMessages({ max: 1, time, errors: ["time"], filter: (m) => okUser(m.author) && (!text || m.content.toLowerCase().includes(text)) });
-        const m = got.first();
-        await ctx.next("received", { message: m, content: m.content, user: m.author, interaction: null, customId: "", emoji: "" });
+    const emptyOut = { message: null, content: "", interaction: null, customId: "", emoji: "", user: null };
+    const clamp = ctx.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
+    const time = clamp(f.seconds, 1, 3600, 60) * 1000;
+    const who = f.user?.id ?? f.user?.user?.id;
+    const okUser = (u) => Boolean(u) && (who ? u.id === who : !u.bot);
+    const signal = ctx.abortSignal;
+    if (signal?.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+
+    // Helper: run a discord.js collector with AbortSignal cleanup.
+    const collectOne = (collector) =>
+      new Promise((resolve, reject) => {
+        let got = null;
+        let settled = false;
+        const onAbort = () => {
+          if (!settled) collector.stop("abort");
+        };
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        collector.on("collect", (...args) => {
+          got = args;
+        });
+        collector.on("end", (_collected, reason) => {
+          if (signal) signal.removeEventListener("abort", onAbort);
+          settled = true;
+          if (reason === "abort") return reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+          resolve(got);
+        });
+      });
+
+    let received = null;
+    if (f.kind === "button") {
+      if (!f.message || (typeof f.message.createMessageComponentCollector !== "function" && typeof f.message.awaitMessageComponent !== "function")) {
+        throw new Error("Connect a message with buttons or a select menu");
       }
-    } catch (e) {
-      // Collectors end with "time" when nothing came.
-      const timedOut = e?.code === "InteractionCollectorError" || /time/i.test(String(e?.message ?? e)) || (e && typeof e.size === "number");
-      if (!timedOut) throw e;
-      await ctx.next("timedOut");
+      let i = null;
+      if (typeof f.message.createMessageComponentCollector === "function") {
+        const res = await collectOne(f.message.createMessageComponentCollector({ max: 1, time, filter: (x) => okUser(x.user) }));
+        i = res ? res[0] : null;
+      } else {
+        try {
+          i = await f.message.awaitMessageComponent({ time, filter: (x) => okUser(x.user) });
+        } catch (e) {
+          const timedOut = e?.code === "InteractionCollectorError" || /time/i.test(String(e?.message ?? e));
+          if (!timedOut) throw e;
+        }
+      }
+      if (i) {
+        received = { ...emptyOut, interaction: i, customId: i.customId ?? "", user: i.user ?? null };
+      }
+    } else if (f.kind === "reaction") {
+      if (!f.message || (typeof f.message.createReactionCollector !== "function" && typeof f.message.awaitReactions !== "function")) {
+        throw new Error("Connect a message to watch for reactions");
+      }
+      const want = String(f.emoji || "").trim();
+      const wantId = /^<a?:\w*:(\d+)>$/.exec(want)?.[1] ?? null;
+      const emojiMatch = (e) => !want || e.name === want || e.id === want || (wantId && e.id === wantId) || e.toString() === want;
+      let pair = null;
+      if (typeof f.message.createReactionCollector === "function") {
+        pair = await collectOne(f.message.createReactionCollector({ max: 1, time, filter: (r, u) => okUser(u) && emojiMatch(r.emoji) }));
+      } else {
+        let reactedUser = null;
+        try {
+          const got = await f.message.awaitReactions({
+            max: 1,
+            time,
+            errors: ["time"],
+            filter: (r, u) => {
+              const ok = okUser(u) && emojiMatch(r.emoji);
+              if (ok) reactedUser = u;
+              return ok;
+            },
+          });
+          const r = got.first();
+          if (r) pair = [r, reactedUser ?? r.users?.cache?.filter(okUser).last() ?? null];
+        } catch (e) {
+          const timedOut = /time/i.test(String(e?.message ?? e)) || (e && typeof e.size === "number");
+          if (!timedOut) throw e;
+        }
+      }
+      if (pair) {
+        const [r, u] = pair;
+        const e = r.emoji;
+        const emojiStr = e?.id ? `<${e.animated ? "a" : ""}:${e.name ?? "emoji"}:${e.id}>` : (e?.name ?? e?.toString?.() ?? "");
+        received = { ...emptyOut, emoji: emojiStr, user: u ?? null };
+      }
+    } else {
+      if (!f.channel || (typeof f.channel.createMessageCollector !== "function" && typeof f.channel.awaitMessages !== "function")) {
+        throw new Error("Connect a text channel to listen in");
+      }
+      const text = String(f.contains || "").toLowerCase();
+      let m = null;
+      if (typeof f.channel.createMessageCollector === "function") {
+        const res = await collectOne(
+          f.channel.createMessageCollector({ max: 1, time, filter: (msg) => okUser(msg.author) && (!text || String(msg.content || "").toLowerCase().includes(text)) }),
+        );
+        m = res ? res[0] : null;
+      } else {
+        try {
+          const got = await f.channel.awaitMessages({
+            max: 1,
+            time,
+            errors: ["time"],
+            filter: (msg) => okUser(msg.author) && (!text || String(msg.content || "").toLowerCase().includes(text)),
+          });
+          m = got.first() ?? null;
+        } catch (e) {
+          const timedOut = /time/i.test(String(e?.message ?? e)) || (e && typeof e.size === "number");
+          if (!timedOut) throw e;
+        }
+      }
+      if (m) {
+        received = { ...emptyOut, message: m, content: m.content ?? "", user: m.author ?? null };
+      }
+    }
+
+    // Call ctx.next OUTSIDE collector try/catch so downstream errors propagate instead of triggering timedOut.
+    if (received) {
+      const stopDefer = received.interaction ? ctx.discord?.autoDefer?.(received.interaction) : undefined;
+      try {
+        await ctx.next("received", received);
+      } finally {
+        stopDefer?.();
+      }
+    } else {
+      await ctx.next("timedOut", emptyOut);
     }
   },
 };

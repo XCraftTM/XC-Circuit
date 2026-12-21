@@ -28,9 +28,20 @@ module.exports = {
     members: { type: "list<discord.member>", description: "The members." },
     count: { type: "number", description: "How many." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
+    if (typeof f.server?.members?.fetch !== "function") throw new Error("Connect a server");
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
+    const limit = clampInt(f.limit, 1, 1000000, 1000);
+    const rawRole = f.role && typeof f.role === "object" ? f.role.id : f.role;
+    const roleId = rawRole ? String(rawRole).trim().replace(/^<@&(\d+)>$/, "$1") : "";
     const all = await f.server.members.fetch();
-    const list = [...all.values()].filter((m) => (f.bots || !m.user.bot) && (!f.role || m.roles.cache.has(f.role.id))).slice(0, Math.max(1, Math.floor(f.limit || 1000)));
+    const list = [...all.values()]
+      .filter((m) => (f.bots || !m.user?.bot) && (!roleId || m.roles?.cache?.has(roleId)))
+      .slice(0, limit);
     return { members: list, count: list.length };
   },
 };

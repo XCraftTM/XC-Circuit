@@ -848,6 +848,96 @@ assert.deepStrictEqual(
     await assert.rejects(send({ files: [] }), /Files input received no files/);
     await assert.rejects(send({}), /Nothing to send: add Text/);
   }
+
+  // explainError: @sapphire/shapeshift, Discord 50035, 10062, 40060, 50007.
+  {
+    const { explainError } = require("../../plugins/xc.discord/runtime/discord.js");
+    const shapeErr = Object.assign(new Error("Received one or more errors"), {
+      errors: [
+        ["image", { errors: [["url", { constraint: "s.string.url", message: "Invalid URL", given: "bad-url" }]] }],
+        ["title", { expected: "expected.length <= 256", given: "x".repeat(300), message: "too long" }],
+      ],
+    });
+    const explainedShape = explainError(shapeErr, {}, {});
+    assert.ok(explainedShape && !explainedShape.includes("Received one or more errors"), explainedShape);
+    assert.match(explainedShape, /image\.url.*valid web URL/i);
+    assert.match(explainedShape, /title.*at most 256/);
+
+    const err50035 = {
+      code: 50035,
+      message: "Invalid Form Body",
+      rawError: { errors: { embeds: { 0: { title: { _errors: [{ message: "Must be 256 or fewer in length." }] } } } } },
+    };
+    assert.match(explainError(err50035, {}, {}), /embeds\.0\.title.*256/);
+    assert.match(explainError({ code: 10062 }, {}, {}), /expired/i);
+    assert.match(explainError({ code: 40060 }, {}, {}), /already replied/i);
+    assert.match(explainError({ code: 50007 }, {}, {}), /DM/i);
+  }
+
+  // Send Message: split: true (>2000 chars), flag gating across modes, autoDefer promise race.
+  {
+    const sentChunks = [];
+    const ch = { id: "c-split", send: async (p) => (sentChunks.push(p), { id: `m${sentChunks.length}` }) };
+    const longText = `${"a".repeat(1500)}\n${"b".repeat(1500)}`;
+    await assert.rejects(
+      all["discord.send_message"].run({ fields: { ...defaults("discord.send_message"), mode: "send", channel: ch, text: longText, split: false }, ctx: {} }),
+      /2000-character limit/,
+    );
+    await all["discord.send_message"].run({ fields: { ...defaults("discord.send_message"), mode: "send", channel: ch, text: longText, split: true, private: true }, ctx: {} });
+    assert.strictEqual(sentChunks.length, 2, "splits long text into 2 chunks");
+    assert.ok(sentChunks.every((p) => p.content.length <= 2000));
+    assert.strictEqual(sentChunks[0].flags, undefined, "private flag is gated off in send mode");
+
+    // Stale voiceMessage flag is gated off on edit mode.
+    let editPayload = null;
+    const editInt = { deferred: true, replied: false, editReply: async (p) => ((editPayload = p), { id: "e1" }) };
+    await all["discord.send_message"].run({ fields: { ...defaults("discord.send_message"), mode: "edit", interaction: editInt, text: "updated", voiceMessage: true }, ctx: {} });
+    assert.strictEqual(editPayload.flags, undefined, "IsVoiceMessage is gated off in edit mode");
+
+    // autoDefer promise race: awaits in-flight xcAutoDeferPromise before replying.
+    const { awaitAutoDefer } = require("../../plugins/xc.discord/runtime/discord.js");
+    const logRace = [];
+    let finishDefer;
+    const racing = {
+      deferred: false,
+      replied: false,
+      xcAutoDeferred: "reply",
+      xcAutoDeferPromise: new Promise((r) => {
+        finishDefer = () => {
+          racing.deferred = true;
+          logRace.push("deferDone");
+          r();
+        };
+      }),
+      reply: async () => assert.fail("must wait for in-flight autoDefer instead of calling reply()"),
+      editReply: async (p) => (logRace.push(`editReply:${p.content}`), { id: "r1" }),
+    };
+    const sendPromise = all["discord.send_message"].run({
+      fields: { ...defaults("discord.send_message"), mode: "reply", interaction: racing, text: "after-defer" },
+      ctx: { discord: { awaitAutoDefer } },
+    });
+    setTimeout(finishDefer, 15);
+    await sendPromise;
+    assert.deepStrictEqual(logRace, ["deferDone", "editReply:after-defer"]);
+  }
+
+  // Build Layout: uniqueName() collision terminates cleanly (no infinite loop).
+  {
+    const layout = {
+      components: [
+        {
+          type: 12,
+          items: [
+            { media: { url: "/a/cat.png" } },
+            { media: { url: "/b/1-cat.png" } },
+            { media: { url: "/c/cat.png" } },
+          ],
+        },
+      ],
+    };
+    const out = all["discord.build_layout"].run({ fields: { layout }, ctx: { fill: (s) => s } }).layout;
+    assert.deepStrictEqual(out.files.map((f) => f.name), ["cat.png", "1-cat.png", "2-cat.png"]);
+  }
 }
 
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);

@@ -25,12 +25,19 @@ module.exports = {
     memberCounts: { type: "object", label: "Member counts", description: "Map of role id to member count (when Fetch member counts is on)." },
   },
   async run({ fields }) {
-    const roles = [...fields.server.roles.cache.values()]
-      .filter((r) => fields.everyone || r.id !== fields.server.id)
-      .sort((a, b) => b.position - a.position);
+    const s = fields.server;
+    if (!s?.roles) throw new Error("Connect a server");
+    let rawRoles = s.roles.cache?.size ? [...s.roles.cache.values()] : [];
+    if (!rawRoles.length && typeof s.roles.fetch === "function") {
+      const fetched = await s.roles.fetch();
+      rawRoles = fetched && typeof fetched.values === "function" ? [...fetched.values()].filter(Boolean) : [];
+    }
+    const roles = rawRoles
+      .filter((r) => fields.everyone || r.id !== s.id)
+      .sort((a, b) => (b.position ?? 0) - (a.position ?? 0));
     let memberCounts = {};
-    if (fields.fetchCounts && typeof fields.server.roles.fetchMemberCounts === "function") {
-      const raw = await fields.server.roles.fetchMemberCounts();
+    if (fields.fetchCounts && typeof s.roles.fetchMemberCounts === "function") {
+      const raw = await s.roles.fetchMemberCounts();
       memberCounts = raw instanceof Map ? Object.fromEntries(raw.entries()) : { ...raw };
     }
     return { roles, count: roles.length, memberCounts };

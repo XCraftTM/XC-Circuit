@@ -43,8 +43,11 @@ module.exports = {
     const fromSound = (sound) => ({ user: sound.user ?? null, channel: null, name: sound.name ?? "", soundId: sound.soundId ?? "", emoji: sound.emoji?.toString() ?? "", sound, server: sound.guild ?? null });
     if (kind === "played") {
       c.on("voiceChannelEffectSend", async (effect) => {
-        const sound = effect.soundId ? (effect.soundboardSound ?? effect.guild?.soundboardSounds?.cache.get(effect.soundId) ?? null) : null;
-        const user = await c.users.fetch(effect.userId).catch(() => null);
+        let sound = effect.soundId ? (effect.soundboardSound ?? effect.guild?.soundboardSounds?.cache?.get(effect.soundId) ?? null) : null;
+        if (!sound && effect.soundId && typeof effect.guild?.soundboardSounds?.fetch === "function") {
+          sound = await effect.guild.soundboardSounds.fetch(effect.soundId).catch(() => null);
+        }
+        const user = effect.userId ? await c.users.fetch(effect.userId).catch(() => null) : null;
         emit({ user, channel: effect.channel ?? null, name: sound?.name ?? "", soundId: effect.soundId ? String(effect.soundId) : "", emoji: effect.emoji?.toString() ?? "", sound, server: effect.guild ?? null });
       });
     } else if (kind === "updated") {

@@ -5,19 +5,19 @@ const snapshotList = (m) => {
 };
 
 const INFO = {
-  content: ["Text", "text", (m) => m.content],
-  id: ["Id", "text", (m) => m.id],
-  author: ["Author", "discord.user", (m) => m.author],
-  member: ["Author as member", "discord.member?", (m) => m.member],
-  channel: ["Channel", "discord.channel", (m) => m.channel],
-  url: ["Link", "text", (m) => m.url],
-  createdAt: ["Sent at", "date", (m) => m.createdAt],
-  mentions: ["Mentioned users", "list<discord.user>", (m) => [...m.mentions.users.values()]],
-  attachments: ["Attachment URLs", "list<text>", (m) => [...m.attachments.values()].map((a) => a.url)],
-  isBot: ["Sent by a bot", "boolean", (m) => m.author.bot],
-  server: ["Server", "discord.guild?", (m) => m.guild],
-  editedAt: ["Edited at", "date", (m) => m.editedAt],
-  pinned: ["Is pinned", "boolean", (m) => m.pinned],
+  content: ["Text", "text", (m) => m.content ?? ""],
+  id: ["Id", "text", (m) => m.id ?? ""],
+  author: ["Author", "discord.user", (m) => m.author ?? null],
+  member: ["Author as member", "discord.member?", (m) => m.member ?? null],
+  channel: ["Channel", "discord.channel", (m) => m.channel ?? null],
+  url: ["Link", "text", (m) => m.url ?? ""],
+  createdAt: ["Sent at", "date", (m) => m.createdAt ?? null],
+  mentions: ["Mentioned users", "list<discord.user>", (m) => (m.mentions?.users ? [...m.mentions.users.values()] : [])],
+  attachments: ["Attachment URLs", "list<text>", (m) => (m.attachments ? [...m.attachments.values()].map((a) => a.url) : [])],
+  isBot: ["Sent by a bot", "boolean", (m) => Boolean(m.author?.bot)],
+  server: ["Server", "discord.guild?", (m) => m.guild ?? null],
+  editedAt: ["Edited at", "date", (m) => m.editedAt ?? null],
+  pinned: ["Is pinned", "boolean", (m) => Boolean(m.pinned)],
   isReply: ["Is a reply", "boolean", (m) => Boolean(m.reference?.messageId) && snapshotList(m).length === 0],
   isForwarded: ["Is forwarded", "boolean", (m) => snapshotList(m).length > 0],
   forwardedText: ["Forwarded text", "text", (m) => snapshotList(m).map((s) => s.content || "").filter(Boolean).join("\n")],
@@ -34,14 +34,14 @@ const INFO = {
         createdAt: s.createdAt ?? null,
       })),
   ],
-  replyTo: ["Replied-to message", "discord.message?", (m) => (m.reference?.messageId ? m.fetchReference().catch(() => null) : null)],
-  roleMentions: ["Mentioned roles", "list<discord.role>", (m) => [...m.mentions.roles.values()]],
-  channelMentions: ["Mentioned channels", "list<discord.channel>", (m) => [...m.mentions.channels.values()]],
-  mentionsEveryone: ["Mentions @everyone", "boolean", (m) => m.mentions.everyone],
-  embeds: ["Embeds", "list<object>", (m) => m.embeds.map((e) => e.toJSON())],
-  reactions: ["Reactions", "list<object>", (m) => [...m.reactions.cache.values()].map((r) => ({ emoji: r.emoji.toString(), count: r.count }))],
-  stickers: ["Sticker names", "list<text>", (m) => [...m.stickers.values()].map((s) => s.name)],
-  thread: ["Its thread", "discord.channel?", (m) => m.thread],
+  replyTo: ["Replied-to message", "discord.message?", (m) => (m.reference?.messageId && typeof m.fetchReference === "function" ? m.fetchReference().catch(() => null) : null)],
+  roleMentions: ["Mentioned roles", "list<discord.role>", (m) => (m.mentions?.roles ? [...m.mentions.roles.values()] : [])],
+  channelMentions: ["Mentioned channels", "list<discord.channel>", (m) => (m.mentions?.channels ? [...m.mentions.channels.values()] : [])],
+  mentionsEveryone: ["Mentions @everyone", "boolean", (m) => Boolean(m.mentions?.everyone)],
+  embeds: ["Embeds", "list<object>", (m) => (m.embeds || []).map((e) => (typeof e.toJSON === "function" ? e.toJSON() : e))],
+  reactions: ["Reactions", "list<object>", (m) => (m.reactions?.cache ? [...m.reactions.cache.values()].map((r) => ({ emoji: r.emoji.toString(), count: r.count })) : [])],
+  stickers: ["Sticker names", "list<text>", (m) => (m.stickers ? [...m.stickers.values()].map((s) => s.name) : [])],
+  thread: ["Its thread", "discord.channel?", (m) => m.thread ?? null],
 };
 
 module.exports = {
@@ -71,8 +71,15 @@ module.exports = {
     const [label, type] = INFO[values.info] || INFO.content;
     return { outputs: { result: { type, label, description: `The message's ${label.toLowerCase()}.` } } };
   },
-  async run({ fields }) {
+  async run({ fields, ctx }) {
+    let message;
+    if (ctx?.discord?.helpers?.ensureMessage) {
+      message = await ctx.discord.helpers.ensureMessage(fields.message);
+    } else {
+      if (!fields.message || typeof fields.message !== "object") throw new Error("Connect a message");
+      message = fields.message.partial && typeof fields.message.fetch === "function" ? await fields.message.fetch() : fields.message;
+    }
     const [, , read] = INFO[fields.info] || INFO.content;
-    return { result: await read(fields.message) };
+    return { result: await read(message) };
   },
 };

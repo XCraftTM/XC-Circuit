@@ -29,10 +29,21 @@ module.exports = {
     thread: { type: "discord.thread", description: "The post (a thread)." },
   },
   async run({ fields: f }) {
-    const wanted = String(f.tags || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-    const appliedTags = (f.forum.availableTags || []).filter((t) => wanted.includes(t.name.toLowerCase())).map((t) => t.id);
+    if (!f.forum || typeof f.forum !== "object" || ![15, 16].includes(f.forum.type) || typeof f.forum.threads?.create !== "function") {
+      throw new Error("Connect a forum or media channel");
+    }
+    const title = String(f.title ?? "").trim();
+    if (!title) throw new Error("Give the forum post a title");
+    const text = typeof f.text === "string" && f.text.trim() ? f.text : undefined;
     const embeds = (f.embeds || []).flat().filter(Boolean);
-    const thread = await f.forum.threads.create({ name: String(f.title).slice(0, 100), message: { content: f.text || undefined, embeds: embeds.length ? embeds : undefined }, appliedTags });
+    if (!text && !embeds.length) throw new Error("Give the forum post some text or an embed for its first message");
+    const wanted = new Set(String(f.tags || "").split(/[,\n]/).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const appliedTags = [...new Set(
+      (f.forum.availableTags || [])
+        .filter((t) => wanted.has(t.name.toLowerCase()) || wanted.has(String(t.id)))
+        .map((t) => t.id),
+    )].slice(0, 5);
+    const thread = await f.forum.threads.create({ name: [...title].slice(0, 100).join(""), message: { content: text, embeds: embeds.length ? embeds : undefined }, appliedTags });
     return { thread };
   },
 };

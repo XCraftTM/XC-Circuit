@@ -43,22 +43,33 @@ module.exports = {
   },
   async run({ fields: f }) {
     const s = f.server;
-    if (!s?.fetchWidgetSettings) throw new Error("Connect a server");
+    if (!s || typeof s !== "object" || !s.id) throw new Error("Connect a server");
     const image = `https://discord.com/api/guilds/${s.id}/widget.png?style=${f.style || "banner2"}`;
     const base = { enabled: false, online: 0, members: [], invite: "", image, channel: null };
     if (f.action === "set") {
+      if (typeof s.setWidgetSettings !== "function") throw new Error("Connect a server");
       await s.setWidgetSettings({ enabled: Boolean(f.enabled), channel: f.channel ?? null });
       return { ...base, enabled: Boolean(f.enabled), channel: f.channel ?? null };
     }
-    const settings = await s.fetchWidgetSettings();
-    base.enabled = Boolean(settings.enabled);
-    base.channel = settings.channel ?? null;
-    if (f.action === "settings" || !settings.enabled) return base;
-    const w = await s.fetchWidget();
+    if (f.action === "settings") {
+      if (typeof s.fetchWidgetSettings !== "function") throw new Error("Connect a server");
+      const settings = await s.fetchWidgetSettings();
+      return { ...base, enabled: Boolean(settings.enabled), channel: settings.channel ?? null };
+    }
+    if (f.action !== "info") throw new Error(`Unknown widget action "${f.action}"`);
+    if (typeof s.fetchWidget !== "function") throw new Error("Connect a server");
+    let w;
+    try {
+      w = await s.fetchWidget();
+    } catch (e) {
+      if (Number(e?.code ?? e?.rawError?.code) === 50004) return base;
+      throw e;
+    }
     return {
       ...base,
+      enabled: true,
       online: w.presenceCount ?? 0,
-      members: [...w.members.values()].map((m) => ({ username: m.username, status: m.status, avatar: m.avatarURL ?? "" })),
+      members: [...(w.members?.values?.() ?? [])].map((m) => ({ username: m.username, status: m.status, avatar: m.avatarURL ?? "" })),
       invite: w.instantInvite ?? "",
       image: w.imageURL?.(f.style) ?? image,
     };

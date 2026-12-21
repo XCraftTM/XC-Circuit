@@ -105,6 +105,46 @@ const named = (name, extra = {}) => ({ name, guild, ...extra });
   [o] = await fire("on_voice_state.js", { change: ["join"], ignoreBots: true }, "voiceStateUpdate", ...join);
   assert.strictEqual(o.after, lounge);
 
+  // Message Sent: channelTypes (including Forum/Media parent check) & channelIds filters.
+  {
+    const msg = (channel, extra = {}) => ({ content: "hello", author: { bot: false }, channel, channelId: channel.id, guild, ...extra });
+    const textCh = { id: "100", type: 0 };
+    const voiceCh = { id: "101", type: 2 };
+    const forumPost = { id: "200", type: 11, parent: { id: "150", type: 15 } };
+    const mediaPost = { id: "201", type: 11, parent: { id: "160", type: 16 } };
+    const regularThread = { id: "202", type: 11, parent: { id: "100", type: 0 } };
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelTypes: ["text"] }, "messageCreate", msg(textCh))).length, 1);
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelTypes: ["text"] }, "messageCreate", msg(voiceCh))).length, 0);
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelTypes: ["forum"] }, "messageCreate", msg(forumPost))).length, 1, "forum matches threads inside forum parent");
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelTypes: ["forum"] }, "messageCreate", msg(regularThread))).length, 0, "forum skips threads inside text parent");
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelTypes: ["media"] }, "messageCreate", msg(mediaPost))).length, 1, "media matches threads inside media parent");
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelIds: "<#100>, 200" }, "messageCreate", msg(textCh))).length, 1);
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelIds: "<#100>, 200" }, "messageCreate", msg(forumPost))).length, 1);
+    assert.strictEqual((await fire("on_message.js", { ignoreBots: true, channelIds: "<#100>, 200" }, "messageCreate", msg(voiceCh))).length, 0);
+  }
+
+  // Autocomplete: matches subcommands and subcommand groups (not only top-level commands).
+  {
+    const mkAutoInt = (commandName, group, sub, focusedName = "topic", focusedVal = "help") => ({
+      isAutocomplete: () => true,
+      commandName,
+      user: { id: "u1" },
+      member: null,
+      channel: { id: "c1" },
+      guild,
+      options: {
+        getSubcommandGroup: () => group,
+        getSubcommand: () => sub,
+        getFocused: () => ({ name: focusedName, value: focusedVal }),
+      },
+    });
+    [o] = await fire("on_autocomplete.js", { command: "ticket open", option: "topic" }, "interactionCreate", mkAutoInt("ticket", null, "open"));
+    assert.deepStrictEqual([o.option, o.typed], ["topic", "help"]);
+    assert.strictEqual((await fire("on_autocomplete.js", { command: "ticket close", option: "" }, "interactionCreate", mkAutoInt("ticket", null, "open"))).length, 0);
+    [o] = await fire("on_autocomplete.js", { command: "admin config set", option: "" }, "interactionCreate", mkAutoInt("admin", "config", "set", "key", "lang"));
+    assert.deepStrictEqual([o.option, o.typed], ["key", "lang"]);
+  }
+
   console.log("discord events test passed");
 })().catch((e) => {
   console.error(e);

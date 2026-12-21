@@ -35,18 +35,26 @@ module.exports = {
     dmsDisabledUntil: { type: "date?", label: "DMs paused until", description: "When DMs turn back on (empty if active)." },
   },
   async run({ fields: f }) {
-    if (!f.server) throw new Error("Connect a server");
-    const mins = Math.min(1440, Math.max(1, Number(f.minutes) || 60));
+    if (!f.server || typeof f.server !== "object") throw new Error("Connect a server");
+    if (typeof f.server.setIncidentActions !== "function") {
+      throw new Error("Connect a server that supports security pause actions");
+    }
+    const curInvites = f.server.incidentsData?.invitesDisabledUntil ?? null;
+    const curDms = f.server.incidentsData?.dmsDisabledUntil ?? null;
+    if (f.invites === "keep" && f.dms === "keep") {
+      return { invitesDisabledUntil: curInvites, dmsDisabledUntil: curDms };
+    }
+    const rawMins = f.minutes === "" || f.minutes == null || typeof f.minutes === "boolean" ? 60 : Number(f.minutes);
+    const mins = Number.isFinite(rawMins) ? Math.min(1440, Math.max(1, Math.floor(rawMins))) : 60;
     const until = new Date(Date.now() + mins * 60_000);
-    const body = {};
-    if (f.invites === "pause") body.invitesDisabledUntil = until;
-    else if (f.invites === "resume") body.invitesDisabledUntil = null;
-    if (f.dms === "pause") body.dmsDisabledUntil = until;
-    else if (f.dms === "resume") body.dmsDisabledUntil = null;
-    const res = typeof f.server.setIncidentActions === "function" ? await f.server.setIncidentActions(body) : null;
+    const body = {
+      invitesDisabledUntil: f.invites === "pause" ? until : f.invites === "resume" ? null : curInvites,
+      dmsDisabledUntil: f.dms === "pause" ? until : f.dms === "resume" ? null : curDms,
+    };
+    const res = await f.server.setIncidentActions(body);
     return {
-      invitesDisabledUntil: res?.invitesDisabledUntil ?? (f.invites === "pause" ? until : null),
-      dmsDisabledUntil: res?.dmsDisabledUntil ?? (f.dms === "pause" ? until : null),
+      invitesDisabledUntil: res?.invitesDisabledUntil !== undefined ? res.invitesDisabledUntil : body.invitesDisabledUntil,
+      dmsDisabledUntil: res?.dmsDisabledUntil !== undefined ? res.dmsDisabledUntil : body.dmsDisabledUntil,
     };
   },
 };

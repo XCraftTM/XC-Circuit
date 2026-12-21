@@ -32,21 +32,39 @@ module.exports = {
     member: { type: "discord.member?", description: "The bot's server member (when changing one server)." },
   },
   async run({ fields: f, ctx }) {
-    const me = ctx.discord.client.user;
+    const me = ctx?.discord?.client?.user;
+    if (!me) throw new Error("The bot isn't logged in yet");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    const mediaVal = (v) => {
+      const s = String(v ?? "").trim();
+      if (!s) return undefined;
+      return s.toLowerCase() === "null" ? null : s;
+    };
     if (f.scope === "server") {
       if (!f.server?.members?.editMe) throw new Error("Connect the server whose bot profile to change");
-      const edit = { reason: f.reason || undefined };
-      if (f.nick) edit.nick = String(f.nick).slice(0, 32);
-      if (f.avatar) edit.avatar = f.avatar === "null" ? null : f.avatar;
-      if (f.banner) edit.banner = f.banner === "null" ? null : f.banner;
-      if (f.bio) edit.bio = String(f.bio).slice(0, 190);
-      const member = Object.keys(edit).some((k) => k !== "reason") ? await f.server.members.editMe(edit) : f.server.members.me;
+      const edit = { reason };
+      const nick = String(f.nick ?? "").trim();
+      if (nick) edit.nick = nick.toLowerCase() === "null" ? null : [...nick].slice(0, 32).join("");
+      const avatar = mediaVal(f.avatar);
+      if (avatar !== undefined) edit.avatar = avatar;
+      const banner = mediaVal(f.banner);
+      if (banner !== undefined) edit.banner = banner;
+      const bio = String(f.bio ?? "").trim();
+      if (bio) edit.bio = [...bio].slice(0, 190).join("");
+      const member = Object.keys(edit).some((k) => k !== "reason") ? await f.server.members.editMe(edit) : (f.server.members.me ?? null);
       return { user: me, member };
     }
     const edit = {};
-    if (f.username) edit.username = String(f.username).slice(0, 32);
-    if (f.avatar) edit.avatar = f.avatar;
-    if (f.banner) edit.banner = f.banner;
+    const username = String(f.username ?? "").trim();
+    if (username) {
+      if ([...username].length < 2) throw new Error("Bot username must be between 2 and 32 characters");
+      edit.username = [...username].slice(0, 32).join("");
+    }
+    const avatar = mediaVal(f.avatar);
+    if (avatar !== undefined) edit.avatar = avatar;
+    const banner = mediaVal(f.banner);
+    if (banner !== undefined) edit.banner = banner;
     return { user: Object.keys(edit).length ? await me.edit(edit) : me, member: null };
   },
 };

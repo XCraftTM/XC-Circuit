@@ -32,11 +32,18 @@ module.exports = {
     targetId: { type: "text", label: "Latest target id", description: "Who or what the latest one was done to." },
     reason: { type: "text", label: "Latest reason", description: "The latest one's reason." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
+    if (typeof f.server?.fetchAuditLogs !== "function") throw new Error("Connect a server");
     const { AuditLogEvent } = require("discord.js");
-    const options = { limit: Math.max(1, Math.min(100, Math.floor(f.limit || 10))) };
-    if (f.type !== "any") options.type = AuditLogEvent[f.type];
-    if (f.user) options.user = f.user.id;
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
+    const options = { limit: clampInt(f.limit, 1, 100, 10) };
+    if (f.type !== "any" && f.type in AuditLogEvent) options.type = AuditLogEvent[f.type];
+    const userId = f.user?.id ?? (typeof f.user === "string" ? f.user.trim().replace(/^<@!?(\d+)>$/, "$1") : undefined);
+    if (userId) options.user = userId;
     const log = await f.server.fetchAuditLogs(options);
     const list = [...log.entries.values()];
     const entries = list.map((e) => ({ action: AuditLogEvent[e.action] ?? String(e.action), executorId: e.executorId ?? "", targetId: e.targetId ?? "", reason: e.reason ?? "", createdAt: e.createdAt }));

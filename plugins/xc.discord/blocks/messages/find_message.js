@@ -26,10 +26,21 @@ module.exports = {
     message: { type: "discord.message", description: "The message. Fails when it isn't found." },
   },
   async run({ fields, ctx }) {
-    const text = String(fields.message).trim();
-    const link = /channels\/(?:\d+|@me)\/(\d+)\/(\d+)/.exec(text);
-    const channel = link ? await ctx.discord.client.channels.fetch(link[1]) : fields.channel;
+    const text = String(fields.message ?? "").trim();
+    if (!text) throw new Error("Give a message id or a Discord message link");
+    const link = /channels\/(?:\d+|@me)\/(\d{17,20})\/(\d{17,20})/.exec(text);
+    if (!link && !/^\d{17,20}$/.test(text)) {
+      throw new Error(`"${text}" isn't a valid message id or Discord message link`);
+    }
+    let channel = fields.channel;
+    if (link) {
+      if (!ctx?.discord?.client?.channels?.fetch) throw new Error("Couldn't reach Discord to look up that message's channel");
+      channel = await ctx.discord.client.channels.fetch(link[1]);
+    }
     if (!channel) throw new Error("Connect the channel the message is in, or use its link");
+    if (typeof channel.messages?.fetch !== "function") {
+      throw new Error("That channel doesn't hold messages (connect a text, announcement, thread or DM channel)");
+    }
     return { message: await channel.messages.fetch(link ? link[2] : text) };
   },
 };

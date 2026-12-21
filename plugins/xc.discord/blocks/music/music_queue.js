@@ -61,13 +61,19 @@ module.exports = {
     voiceChannel: { type: "discord.voice_channel?", label: "Voice channel", description: "Where the bot plays." },
   },
   async run({ fields: f, ctx }) {
-    const music = ctx.discord.music;
-    const queue = await music.queue(f.server);
+    const music = ctx?.discord?.music;
     const empty = { playing: false, paused: false, current: null, title: "", url: "", progress: "", bar: "", upcoming: [], list: "", size: 0, length: "0:00", volume: 0, repeat: "off", voiceChannel: null };
+    if (!music || !f.server) return empty;
+    const queue = await music.queue(f.server);
     if (!queue) return empty;
+    const h = ctx?.discord?.helpers;
+    const clampInt = h?.clampInt || ((v, min, max, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb;
+    });
     const current = queue.currentTrack;
     const stamp = current ? queue.node.getTimestamp() : null;
-    const upcoming = queue.tracks.toArray().slice(0, Math.max(1, Number(f.limit) || 10));
+    const upcoming = queue.tracks.toArray().slice(0, clampInt(f.limit, 1, 100, 10));
     return {
       playing: Boolean(current),
       paused: queue.node.isPaused(),

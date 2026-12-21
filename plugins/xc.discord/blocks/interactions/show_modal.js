@@ -18,31 +18,91 @@ function mapStrings(v, fn) {
  * refusing the whole form; one too long is cut. Says so through `warn`.
  */
 function fitTexts(list, warn = () => {}) {
+  const len = (s) => [...s].length;
+  const cut = (s, n) => [...s].slice(0, n).join("");
+  const out = [];
   for (const c of Array.isArray(list) ? list : []) {
-    const input = c && (c.component || c);
-    if (input && input.type === 4) {
-      const len = (s) => [...s].length;
-      if (typeof input.value === "string") {
-        const min = Number(input.min_length) || 0;
-        const max = Math.min(Number(input.max_length) || 4000, 4000);
-        if (!input.value) delete input.value;
-        else if (len(input.value) < min) {
-          warn(`The box "${c.label || input.custom_id}" starts empty: its text "${input.value}" is shorter than its least ${min} characters`);
-          delete input.value;
-        } else if (len(input.value) > max) input.value = [...input.value].slice(0, max).join("");
-      }
-      if (input.placeholder === "") delete input.placeholder;
-      else if (typeof input.placeholder === "string" && len(input.placeholder) > 100) input.placeholder = [...input.placeholder].slice(0, 100).join("");
+    if (!c || typeof c !== "object") continue;
+    if (c.type === 10 && typeof c.content === "string") {
+      if (!c.content.trim()) continue;
+      if (len(c.content) > 4000) c.content = cut(c.content, 4000);
     }
-    if (c && Array.isArray(c.components)) fitTexts(c.components, warn);
+    if (c.type === 18) {
+      const lbl = String(c.label ?? "").trim();
+      c.label = lbl ? cut(lbl, 45) : "Answer";
+      if (typeof c.description === "string") {
+        if (!c.description.trim()) delete c.description;
+        else if (len(c.description) > 100) c.description = cut(c.description, 100);
+      }
+    }
+    const input = c.component || c;
+    if (input && typeof input === "object") {
+      if (typeof input.custom_id === "string" && len(input.custom_id) > 100) {
+        input.custom_id = cut(input.custom_id, 100);
+      }
+      if (input.type === 4) {
+        if (typeof input.value === "string") {
+          const min = Number(input.min_length) || 0;
+          const max = Math.min(Number(input.max_length) || 4000, 4000);
+          if (!input.value) delete input.value;
+          else if (len(input.value) < min) {
+            warn(`The box "${c.label || input.custom_id}" starts empty: its text "${input.value}" is shorter than its least ${min} characters`);
+            delete input.value;
+          } else if (len(input.value) > max) input.value = cut(input.value, max);
+        }
+        if (input.placeholder === "") delete input.placeholder;
+        else if (typeof input.placeholder === "string" && len(input.placeholder) > 100) input.placeholder = cut(input.placeholder, 100);
+      } else if ([3, 21, 22].includes(input.type)) {
+        if (typeof input.placeholder === "string") {
+          if (!input.placeholder) delete input.placeholder;
+          else if (len(input.placeholder) > 150) input.placeholder = cut(input.placeholder, 150);
+        }
+        if (Array.isArray(input.options)) {
+          const maxOpts = input.type === 3 ? 25 : 10;
+          const seen = new Set();
+          const cleaned = [];
+          for (const opt of input.options) {
+            if (!opt || typeof opt !== "object") continue;
+            const oLabel = String(opt.label ?? "").trim();
+            const oVal = String(opt.value ?? oLabel).trim();
+            if (!oLabel || !oVal || seen.has(oVal)) continue;
+            seen.add(oVal);
+            const item = { ...opt, label: cut(oLabel, 100), value: cut(oVal, 100) };
+            if (typeof item.description === "string") {
+              if (!item.description.trim()) delete item.description;
+              else if (len(item.description) > 100) item.description = cut(item.description, 100);
+            }
+            cleaned.push(item);
+            if (cleaned.length >= maxOpts) break;
+          }
+          input.options = cleaned;
+        }
+      } else if (input.type === 19) {
+        if (input.max_values != null) {
+          const mx = Number(input.max_values);
+          input.max_values = Number.isFinite(mx) ? Math.min(10, Math.max(1, Math.floor(mx))) : 1;
+        }
+        if (input.min_values != null) {
+          const mx = input.max_values ?? 10;
+          const mn = Number(input.min_values);
+          let clamped = Number.isFinite(mn) ? Math.min(mx, Math.max(0, Math.floor(mn))) : 1;
+          if (input.required && clamped === 0) clamped = 1;
+          input.min_values = clamped;
+        }
+      }
+    }
+    if (Array.isArray(c.components)) c.components = fitTexts(c.components, warn);
+    out.push(c);
   }
-  return list;
+  return out;
 }
 
 /** The older way: builders from the blocks wired into Inputs. */
 function fromBlocks(inputs, f) {
   const { ModalBuilder, ActionRowBuilder, LabelBuilder } = require("discord.js");
-  const modal = new ModalBuilder().setCustomId(String(f.customId || "form").slice(0, 100)).setTitle(String(f.title || "Form").slice(0, 45));
+  const cid = String(f.customId ?? "").trim() || "form";
+  const title = String(f.title ?? "").trim() || "Form";
+  const modal = new ModalBuilder().setCustomId([...cid].slice(0, 100).join("")).setTitle([...title].slice(0, 45).join(""));
   for (const input of inputs) {
     const kind = input?.constructor?.name;
     if (kind === "LabelBuilder") modal.addLabelComponents(input);
@@ -120,21 +180,41 @@ module.exports = {
     return connected.inputs ? { hide: ["form"] } : { hide: ["customId", "title"] };
   },
   async run({ fields: f, ctx }) {
-    // A form has to be the first answer, within Discord's 3 seconds.
-    if (f.interaction?.xcAutoDeferred) throw new Error("Show Modal came too late: a form must be the first answer, within 3 seconds of the command or button. Put it before the slow blocks.");
-    if (f.interaction) f.interaction.xcAnswering = true;
-    const inputs = (f.inputs || []).flat().filter(Boolean).slice(0, 5);
-    if (inputs.length) {
-      await f.interaction.showModal(fromBlocks(inputs, f));
-      return;
+    const interaction = f.interaction;
+    if (!interaction || typeof interaction !== "object") throw new Error("Connect an interaction to open the form on");
+    if (ctx?.discord?.awaitAutoDefer) await ctx.discord.awaitAutoDefer(interaction);
+    else if (interaction.xcAutoDeferPromise) await interaction.xcAutoDeferPromise.catch(() => {});
+    if (typeof interaction.showModal !== "function") {
+      throw new Error("Can't show a form for this interaction (only slash commands, buttons, menus and context menus can open a form — not another form or autocomplete)");
     }
-    const { ModalBuilder } = require("discord.js");
-    const form = mapStrings(f.form || {}, (s) => (ctx.fill ? ctx.fill(s, f) : s));
-    if (!Array.isArray(form.components) || !form.components.length) throw new Error("The form has no questions: open the Modal Builder to add some");
-    form.title = String(form.title || "Form").slice(0, 45);
-    form.custom_id = String(form.custom_id || "form").slice(0, 100);
-    fitTexts(form.components, (text) => ctx.log?.warn?.(text));
-    await f.interaction.showModal(new ModalBuilder(form));
+    // A form has to be the first answer, within Discord's 3 seconds.
+    if (interaction.xcAutoDeferred) {
+      throw new Error("Show Modal came too late: a form must be the first answer, within 3 seconds of the command or button. Put it before the slow blocks.");
+    }
+    if (interaction.replied || interaction.deferred) {
+      throw new Error("Show Modal must be the first answer to a command, button or menu (this interaction was already replied to or deferred).");
+    }
+    interaction.xcAnswering = true;
+    try {
+      const inputs = (f.inputs || []).flat().filter(Boolean).slice(0, 5);
+      if (inputs.length) {
+        await interaction.showModal(fromBlocks(inputs, f));
+        return;
+      }
+      const { ModalBuilder } = require("discord.js");
+      const form = mapStrings(f.form || {}, (s) => (ctx?.fill ? ctx.fill(s, f) : s));
+      if (!Array.isArray(form.components) || !form.components.length) throw new Error("The form has no questions: open the Modal Builder to add some");
+      const title = String(form.title ?? "").trim() || "Form";
+      const cid = String(form.custom_id ?? "").trim() || "form";
+      form.title = [...title].slice(0, 45).join("");
+      form.custom_id = [...cid].slice(0, 100).join("");
+      form.components = fitTexts(form.components, (text) => ctx?.log?.warn?.(text)).slice(0, 5);
+      if (!form.components.length) throw new Error("The form has no questions: open the Modal Builder to add some");
+      await interaction.showModal(new ModalBuilder(form));
+    } catch (e) {
+      if (!interaction.replied && !interaction.deferred) interaction.xcAnswering = false;
+      throw e;
+    }
   },
 
   // For tests.

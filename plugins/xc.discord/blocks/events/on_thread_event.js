@@ -36,12 +36,25 @@ module.exports = {
     const c = ctx.discord.client;
     const out = (thread, extra = {}) =>
       emit({ thread, beforeName: thread.name ?? "", archived: Boolean(thread.archived), locked: Boolean(thread.locked), joined: [], left: [], server: thread.guild, ...extra });
+    const usersOf = async (collection) => {
+      const list = [];
+      for (const [id, m] of collection) {
+        let u = m?.user ?? m?.guildMember?.user ?? null;
+        if (!u && (m?.id || id) && typeof c.users?.fetch === "function") {
+          u = await c.users.fetch(m?.id || id).catch(() => null);
+        }
+        if (u) list.push(u);
+      }
+      return list;
+    };
     const kind = ctx.fields.kind;
     if (kind === "updated") c.on("threadUpdate", (old, now) => out(now, { beforeName: old.name ?? "" }));
     else if (kind === "deleted") c.on("threadDelete", (thread) => out(thread));
-    else
-      c.on("threadMembersUpdate", (added, removed, thread) =>
-        out(thread, { joined: [...added.values()].map((m) => m.user).filter(Boolean), left: [...removed.values()].map((m) => m.user).filter(Boolean) }),
-      );
+    else {
+      c.on("threadMembersUpdate", async (added, removed, thread) => {
+        const [joined, left] = await Promise.all([usersOf(added), usersOf(removed)]);
+        out(thread, { joined, left });
+      });
+    }
   },
 };

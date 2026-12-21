@@ -18,6 +18,7 @@ module.exports = {
     icon: "bolt",
   },
   requires: {
+    intents: ["Guilds", "GuildVoiceStates"],
     permissions: {
       action: {
         move: ["MoveMembers"],
@@ -38,19 +39,44 @@ module.exports = {
   outputs: {
     member: { type: "discord.member", description: "The same member." },
   },
-  async run({ fields: f }) {
-    const v = f.member.voice;
-    const reason = f.reason || undefined;
-    if (!v.channelId && f.action !== "unmute" && f.action !== "undeafen") throw new Error(`${f.member.displayName} isn't in a voice channel`);
-    const act = {
-      move: () => v.setChannel(f.channel, reason),
-      disconnect: () => v.disconnect(reason),
-      mute: () => v.setMute(true, reason),
-      unmute: () => v.setMute(false, reason),
-      deafen: () => v.setDeaf(true, reason),
-      undeafen: () => v.setDeaf(false, reason),
-    }[f.action];
-    await act();
-    return { member: f.member };
+  async run({ fields: f, ctx }) {
+    const m = f.member;
+    if (!m || typeof m !== "object" || !m.voice) {
+      throw new Error("Connect a server member (a plain User has no voice state — use Find Member first)");
+    }
+    const v = m.voice;
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    if (!v.channelId && f.action !== "unmute" && f.action !== "undeafen") {
+      throw new Error(`${m.displayName || m.user?.username || "That member"} isn't in a voice channel`);
+    }
+    switch (f.action) {
+      case "move": {
+        const ch = f.channel;
+        if (!ch || typeof ch !== "object" || (!ch.isVoiceBased?.() && ch.type !== 2 && ch.type !== 13)) {
+          throw new Error("Connect a voice or stage channel to move the member to (use Disconnect to remove them from voice)");
+        }
+        await v.setChannel(ch, reason);
+        break;
+      }
+      case "disconnect":
+        await v.disconnect(reason);
+        break;
+      case "mute":
+        await v.setMute(true, reason);
+        break;
+      case "unmute":
+        await v.setMute(false, reason);
+        break;
+      case "deafen":
+        await v.setDeaf(true, reason);
+        break;
+      case "undeafen":
+        await v.setDeaf(false, reason);
+        break;
+      default:
+        throw new Error(`Unknown voice action "${f.action}"`);
+    }
+    return { member: m };
   },
 };

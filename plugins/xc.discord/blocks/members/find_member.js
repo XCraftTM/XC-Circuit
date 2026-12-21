@@ -26,22 +26,35 @@ module.exports = {
     member: { type: "discord.member", description: "The member. When they aren't in the server, Missing runs instead (or, with nothing connected to Missing, the block fails)." },
   },
   async run({ fields, ctx }) {
+    const server = fields.server;
+    if (!server?.members) throw new Error("Connect a server");
     let member = null;
     let why;
     if (fields.by === "name") {
-      const found = await fields.server.members.search({ query: String(fields.name), limit: 1 });
-      member = found.size ? found.first() : null;
-      why = `Nobody named "${fields.name}" in ${fields.server.name}`;
+      const q = String(fields.name ?? "").trim();
+      if (!q) {
+        why = "Give a name to search for";
+      } else {
+        const found = await server.members.search({ query: q, limit: 1 });
+        member = found?.size ? found.first() : null;
+        why = `Nobody named "${q}" in ${server.name || "that server"}`;
+      }
     } else {
-      const id = String(fields.user?.id ?? fields.user).trim().replace(/^<@!?(\d+)>$/, "$1");
-      member = await fields.server.members.fetch(id).catch((e) => {
-        why = `${id} isn't in ${fields.server.name} (${e.message})`;
-        return null;
-      });
+      const raw = fields.user && typeof fields.user === "object" ? (fields.user.id ?? fields.user.user?.id) : fields.user;
+      const id = String(raw ?? "").trim().replace(/^<@!?(\d+)>$/, "$1");
+      if (!/^\d{15,21}$/.test(id)) {
+        why = id ? `"${id}" isn't a valid Discord user id` : "Give a user or user id to look up";
+      } else {
+        member = await server.members.fetch(id).catch((e) => {
+          why = `${id} isn't in ${server.name || "that server"} (${e.message})`;
+          return null;
+        });
+        if (member instanceof Map) member = null;
+      }
     }
     if (!member) {
       if (ctx.wired?.("missing")) return ctx.next("missing", { member: null });
-      throw new Error(why);
+      throw new Error(why || "Member not found");
     }
     await ctx.next("next", { member });
   },

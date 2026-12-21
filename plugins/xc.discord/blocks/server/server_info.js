@@ -56,7 +56,7 @@ module.exports = {
     return { outputs: { result: { type, label, description: `The server's ${label.toLowerCase()}.` } } };
   },
   async run({ fields }) {
-    if (!fields.server) throw new Error("Connect a server.");
+    if (!fields.server || typeof fields.server !== "object") throw new Error("Connect a server.");
     const [, , read] = INFO[fields.info] || INFO.name;
     return { result: await read(fields.server) };
   },

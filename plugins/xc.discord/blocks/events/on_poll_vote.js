@@ -18,7 +18,7 @@ module.exports = {
     icon: "scale",
   },
   requires: {
-    intents: ["Guilds", "GuildMessagePolls"],
+    intents: ["Guilds", "GuildMessagePolls", "DirectMessagePolls"],
   },
   fields: {
     kind: { type: "select", pin: false, default: "add", label: "When", choices: KINDS, description: "Votes added or removed." },
@@ -33,6 +33,29 @@ module.exports = {
   },
   listen(ctx, emit) {
     const event = ctx.fields.kind === "remove" ? "messagePollVoteRemove" : "messagePollVoteAdd";
-    ctx.discord.client.on(event, (answer, userId) => emit({ answer: answer.text ?? "", userId, message: answer.poll?.message, poll: answer.poll ?? null, channel: answer.poll?.message?.channel ?? null, server: answer.poll?.message?.guild ?? null }));
+    ctx.discord.client.on(event, async (answer, userId) => {
+      let poll = answer.poll ?? null;
+      let message = poll?.message ?? null;
+      if (answer.partial || poll?.partial || message?.partial) {
+        if (typeof message?.fetch === "function") {
+          const fetched = await message.fetch().catch(() => null);
+          if (fetched) {
+            message = fetched;
+            poll = fetched.poll ?? poll;
+          }
+        }
+        if (poll && answer.id != null && typeof poll.answers?.get === "function") {
+          answer = poll.answers.get(answer.id) ?? answer;
+        }
+      }
+      emit({
+        answer: answer.text ?? "",
+        userId,
+        message,
+        poll,
+        channel: message?.channel ?? null,
+        server: message?.guild ?? null,
+      });
+    });
   },
 };

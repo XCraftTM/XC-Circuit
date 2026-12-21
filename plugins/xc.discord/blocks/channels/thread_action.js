@@ -40,23 +40,49 @@ module.exports = {
   outputs: {
     thread: { type: "discord.thread", description: "The same thread." },
   },
-  async run({ fields: f }) {
+  async run({ fields: f, ctx }) {
     const t = f.thread;
-    if (typeof t.isThread !== "function" || !t.isThread()) throw new Error("That channel isn't a thread");
-    const reason = f.reason || undefined;
-    const id = f.user?.id ?? String(f.user ?? "");
-    const act = {
-      archive: () => t.setArchived(true, reason),
-      unarchive: () => t.setArchived(false, reason),
-      lock: () => t.setLocked(true, reason),
-      unlock: () => t.setLocked(false, reason),
-      add: () => t.members.add(id),
-      remove: () => t.members.remove(id),
-      join: () => t.join(),
-      leave: () => t.leave(),
-      rename: () => t.setName(String(f.name || t.name).slice(0, 100), reason),
-    }[f.action];
-    await act();
+    if (!t || typeof t.isThread !== "function" || !t.isThread()) throw new Error("That channel isn't a thread");
+    const h = ctx?.discord?.helpers;
+    const reason = h?.cleanReason ? h.cleanReason(f.reason) : ([...String(f.reason ?? "").trim()].slice(0, 512).join("") || undefined);
+    const rawUser = f.user && typeof f.user === "object" ? (f.user.id ?? f.user.user?.id) : f.user;
+    const id = String(rawUser ?? "").trim().replace(/^<@!?(\d+)>$/, "$1");
+    switch (f.action) {
+      case "archive":
+        await t.setArchived(true, reason);
+        break;
+      case "unarchive":
+        await t.setArchived(false, reason);
+        break;
+      case "lock":
+        await t.setLocked(true, reason);
+        break;
+      case "unlock":
+        await t.setLocked(false, reason);
+        break;
+      case "add":
+        if (!id || !/^\d{1,22}$/.test(id)) throw new Error("Connect a member or user (or give a valid user id)");
+        await t.members.add(id);
+        break;
+      case "remove":
+        if (!id || !/^\d{1,22}$/.test(id)) throw new Error("Connect a member or user (or give a valid user id)");
+        await t.members.remove(id);
+        break;
+      case "join":
+        await t.join();
+        break;
+      case "leave":
+        await t.leave();
+        break;
+      case "rename": {
+        const name = String(f.name ?? "").trim();
+        if (!name) throw new Error("Give the thread a new name");
+        await t.setName([...name].slice(0, 100).join(""), reason);
+        break;
+      }
+      default:
+        throw new Error(`Unknown thread action "${f.action}"`);
+    }
     return { thread: t };
   },
 };

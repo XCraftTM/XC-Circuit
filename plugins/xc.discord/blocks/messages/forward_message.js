@@ -26,8 +26,20 @@ module.exports = {
     forwarded: { type: "discord.message", description: "The forwarded message." },
   },
   async run({ fields: f }) {
-    if (!f.message?.forward) throw new Error("Connect a message");
-    if (!f.channel) throw new Error("Connect a channel");
+    if (!f.message || typeof f.message.forward !== "function") throw new Error("Connect a message");
+    if (!f.channel || typeof f.channel !== "object") throw new Error("Connect a channel");
+    const ctor = f.channel.constructor?.name;
+    const badType = [4, 15, 16].includes(f.channel.type);
+    const notSendable =
+      badType ||
+      (typeof f.channel.isSendable === "function" && !f.channel.isSendable()) ||
+      (typeof f.channel.isTextBased === "function" && !f.channel.isTextBased()) ||
+      (ctor && ctor !== "Object" && typeof f.channel.send !== "function") ||
+      (!("id" in f.channel) && typeof f.channel.send !== "function");
+    if (notSendable) {
+      const name = f.channel.name ? ` "${f.channel.name}"` : "";
+      throw new Error(`Channel${name}: messages can't be forwarded to it (connect a text, announcement, thread or DM channel)`);
+    }
     return { forwarded: await f.message.forward(f.channel) };
   },
 };

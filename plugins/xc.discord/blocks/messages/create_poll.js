@@ -29,14 +29,32 @@ module.exports = {
     message: { type: "discord.message", description: "The poll's message." },
     poll: { type: "discord.poll?", description: "The poll: its question, answers and votes." },
   },
-  async run({ fields: f }) {
-    const answers = String(f.answers || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 10).map((line) => {
-      const m = /^(\p{Extended_Pictographic}\uFE0F?|<a?:\w+:\d+>)\s+(.+)$/u.exec(line);
-      return m ? { text: m[2].slice(0, 55), emoji: m[1] } : { text: line.slice(0, 55) };
-    });
+  async run({ fields: f, ctx }) {
+    if (ctx?.discord?.helpers?.needChannel) {
+      ctx.discord.helpers.needChannel(f.channel, { sendable: true });
+    } else if (!f.channel || typeof f.channel.send !== "function" || [4, 15, 16].includes(f.channel.type)) {
+      throw new Error("Connect a text channel to post the poll in (not a category or forum)");
+    }
+    const question = String(f.question ?? "").trim();
+    if (!question) throw new Error("A poll needs a question");
+    const answers = String(f.answers || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 10)
+      .map((line) => {
+        const m = /^(\p{Extended_Pictographic}\uFE0F?|<a?:\w+:\d+>)\s+(.+)$/u.exec(line);
+        return m ? { text: [...m[2]].slice(0, 55).join(""), emoji: m[1] } : { text: [...line].slice(0, 55).join("") };
+      })
+      .filter((a) => a.text.trim());
     if (answers.length < 1) throw new Error("A poll needs at least one answer");
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
+    const duration = clamp(f.hours, 1, 768, 24);
     const message = await f.channel.send({
-      poll: { question: { text: String(f.question).slice(0, 300) }, answers, duration: Math.max(1, Math.min(768, Math.floor(f.hours || 24))), allowMultiselect: Boolean(f.multiple) },
+      poll: { question: { text: [...question].slice(0, 300).join("") }, answers, duration, allowMultiselect: Boolean(f.multiple) },
     });
     return { message, poll: message.poll ?? null };
   },

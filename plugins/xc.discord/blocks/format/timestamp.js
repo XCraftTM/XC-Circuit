@@ -35,7 +35,16 @@ module.exports = {
     text: { type: "text", description: "The timestamp, such as <t:1767225600:R>." },
   },
   run({ fields: f }) {
-    const d = f.date == null || f.date === "" ? new Date() : new Date(f.date);
+    let raw = f.date;
+    if (typeof raw === "bigint") raw = Number(raw);
+    else if (typeof raw === "boolean") raw = NaN;
+    else if (typeof raw === "string") {
+      const s = raw.trim();
+      if (!s) raw = null;
+      else if (/^-?\d+$/.test(s)) raw = Number(s);
+      else raw = s;
+    }
+    const d = raw == null ? new Date() : new Date(raw);
     if (Number.isNaN(d.getTime())) throw new Error(`"${f.date}" isn't a date`);
     return { text: `<t:${Math.floor(d.getTime() / 1000)}:${f.style || "R"}>` };
   },

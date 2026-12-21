@@ -38,10 +38,12 @@ module.exports = {
       if (old.partial) return;
       const added = [...now.roles.cache.filter((r) => !old.roles.cache.has(r.id)).values()];
       const removed = [...old.roles.cache.filter((r) => !now.roles.cache.has(r.id)).values()];
+      const oldTimedOut = Boolean(old.isCommunicationDisabled?.());
+      const nowTimedOut = Boolean(now.isCommunicationDisabled?.());
       const changed = {
         roles: added.length + removed.length > 0,
         nickname: old.nickname !== now.nickname,
-        timeout: old.isCommunicationDisabled() !== now.isCommunicationDisabled(),
+        timeout: oldTimedOut !== nowTimedOut || (nowTimedOut && old.communicationDisabledUntilTimestamp !== now.communicationDisabledUntilTimestamp),
         boost: Boolean(old.premiumSince) !== Boolean(now.premiumSince),
       };
       const which = ctx.fields.change;

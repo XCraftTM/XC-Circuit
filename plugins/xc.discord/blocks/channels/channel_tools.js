@@ -49,7 +49,7 @@ module.exports = {
   async run({ fields: f }) {
     const none = { channel: null, channels: [], list: [] };
     if (f.action === "list") {
-      if (!f.server?.channels) throw new Error("Connect a server");
+      if (!f.server?.channels?.fetch) throw new Error("Connect a server");
       const all =
         f.type === "thread" && typeof f.server.channels.fetchActiveThreads === "function"
           ? [...(await f.server.channels.fetchActiveThreads()).threads.values()].filter(Boolean)
@@ -59,15 +59,31 @@ module.exports = {
       return { ...none, channels, list: channels.map((c) => ({ id: c.id, name: c.name, type: c.type, categoryId: c.parentId ?? "" })) };
     }
     const c = f.channel;
-    if (!c) throw new Error("Connect a channel");
-    if (f.action === "clone") return { ...none, channel: await c.clone(f.name ? { name: String(f.name).slice(0, 100) } : {}) };
-    if (f.action === "sync") {
-      if (!c.parentId) throw new Error("The channel isn't in a category");
-      return { ...none, channel: await c.lockPermissions() };
+    if (!c || typeof c !== "object") throw new Error("Connect a channel");
+    switch (f.action) {
+      case "clone": {
+        if (typeof c.clone !== "function") throw new Error("This channel can't be copied (threads and DMs can't be cloned)");
+        const name = String(f.name ?? "").trim();
+        return { ...none, channel: await c.clone(name ? { name: [...name].slice(0, 100).join("") } : {}) };
+      }
+      case "sync": {
+        if (c.isThread?.() || [10, 11, 12].includes(c.type)) throw new Error("Threads can't sync permissions with a category");
+        if (!c.parentId) throw new Error("The channel isn't in a category");
+        if (typeof c.lockPermissions !== "function") throw new Error("This channel doesn't support syncing permissions with a category");
+        return { ...none, channel: await c.lockPermissions() };
+      }
+      case "follow": {
+        if (typeof c.addFollower !== "function") throw new Error("Connect an announcement channel");
+        const target = f.target;
+        if (!target || typeof target !== "object") throw new Error("Connect the channel to post into");
+        if (target.isDMBased?.() || target.isThread?.() || (target.type !== undefined && target.type !== 0 && target.type !== 5)) {
+          throw new Error("Announcements can only be followed into a server text channel");
+        }
+        await c.addFollower(target);
+        return { ...none, channel: target };
+      }
+      default:
+        throw new Error(`Unknown channel action "${f.action}"`);
     }
-    if (!c.addFollower) throw new Error("Connect an announcement channel");
-    if (!f.target) throw new Error("Connect the channel to post into");
-    await c.addFollower(f.target);
-    return { ...none, channel: f.target };
   },
 };

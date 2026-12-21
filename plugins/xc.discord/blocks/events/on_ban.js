@@ -29,7 +29,13 @@ module.exports = {
     reason: { type: "text", description: "The reason, when one was given." },
   },
   listen(ctx, emit) {
-    const event = ctx.fields.kind === "unban" ? "guildBanRemove" : "guildBanAdd";
-    ctx.discord.client.on(event, (ban) => emit({ user: ban.user, server: ban.guild, reason: ban.reason ?? "" }));
+    const isUnban = ctx.fields.kind === "unban";
+    const event = isUnban ? "guildBanRemove" : "guildBanAdd";
+    ctx.discord.client.on(event, async (ban) => {
+      if (!isUnban && ban.partial && typeof ban.fetch === "function") {
+        ban = await ban.fetch().catch(() => ban);
+      }
+      emit({ user: ban.user, server: ban.guild, reason: ban.reason ?? "" });
+    });
   },
 };

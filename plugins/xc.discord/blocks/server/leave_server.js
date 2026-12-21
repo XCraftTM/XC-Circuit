@@ -19,6 +19,7 @@ module.exports = {
     server: { type: "discord.guild", pin: "only", required: true, description: "The server to leave." },
   },
   async run({ fields }) {
+    if (typeof fields.server?.leave !== "function") throw new Error("Connect a server to leave");
     await fields.server.leave();
   },
 };

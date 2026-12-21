@@ -45,10 +45,16 @@ module.exports = {
     if (!channel?.messages || typeof channel.isTextBased !== "function" || !channel.isTextBased()) throw new Error("Connect a text channel or thread");
     const t = ctx.require("better-discord-transcripts");
     let counted = 0;
-    const limit = Math.max(0, Number(fields.limit) || 0);
-    const name = String(fields.name || "transcript.html").replace(/[\\/:*?"<>|]/g, "_").replace(/(\.html?)?$/i, ".html");
+    const rawLimit = fields.limit;
+    const parsedLimit = rawLimit === "" || rawLimit == null || typeof rawLimit === "boolean" ? 1000 : Number(rawLimit);
+    if (Number.isFinite(parsedLimit) && parsedLimit < 0) {
+      throw new Error("Message limit can't be negative (use 0 for all messages, or a positive number)");
+    }
+    const limit = Number.isFinite(parsedLimit) ? Math.min(100000, Math.floor(parsedLimit)) : 1000;
+    const rawName = String(fields.name ?? "").trim() || "transcript.html";
+    const name = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/(\.html?)?$/i, ".html");
     const html = await t.createTranscript(channel, {
-      limit: limit || -1,
+      limit: limit === 0 ? -1 : limit,
       filter: (m) => (fields.bots === false && m.author?.bot ? false : (counted++, true)),
       returnType: t.ExportReturnType.Buffer,
       filename: name,

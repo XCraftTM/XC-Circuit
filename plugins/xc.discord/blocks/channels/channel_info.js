@@ -144,7 +144,7 @@ const INFO = {
   pinned: ["Pinned messages", "list<discord.message>", pinned],
   bitrate: ["Bitrate", "number", (c) => c.bitrate ?? 0],
   userLimit: ["User limit (0 = none)", "number", (c) => c.userLimit ?? 0],
-  owner: ["Thread starter", "discord.user?", async (c) => (THREADS.includes(c.type) && c.ownerId ? await c.client.users.fetch(c.ownerId).catch(() => null) : null)],
+  owner: ["Thread starter", "discord.user?", async (c) => (THREADS.includes(c.type) && c.ownerId && c.client?.users?.fetch ? await c.client.users.fetch(c.ownerId).catch(() => null) : null)],
   archived: ["Archived", "boolean", (c) => Boolean(c.archived)],
   locked: ["Locked", "boolean", (c) => Boolean(c.locked)],
   tags: ["Forum tags", "list<text>", (c) => (c.availableTags ?? []).map((t) => t.name)],
@@ -183,7 +183,7 @@ module.exports = {
     return { outputs: { result: { type, label, description: `The channel's ${label.toLowerCase()}.` } } };
   },
   async run({ fields, ctx }) {
-    if (!fields.channel) throw new Error("Connect the channel");
+    if (!fields.channel || typeof fields.channel !== "object") throw new Error("Connect the channel");
     const [, , read] = INFO[fields.info] || INFO.name;
     return { result: await read(fields.channel, ctx) };
   },

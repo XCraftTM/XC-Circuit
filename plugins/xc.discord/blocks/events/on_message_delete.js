@@ -16,7 +16,7 @@ module.exports = {
     icon: "trash",
   },
   requires: {
-    intents: ["Guilds", "GuildMessages", "MessageContent"],
+    intents: ["Guilds", "GuildMessages", "DirectMessages", "MessageContent"],
   },
   fields: {
     ignoreBots: { type: "boolean", pin: false, default: true, label: "Ignore bots", description: "Skip messages written by bots (when known)." },

@@ -26,15 +26,22 @@ module.exports = {
   outputs: {
     input: { type: "discord.component", description: "Connect to Form Field › Input, or Show Modal › Inputs." },
   },
-  run({ fields: f }) {
+  run({ fields: f, ctx }) {
     const { FileUploadBuilder } = require("discord.js");
-    const max = Math.min(10, Math.max(1, Math.floor(f.max || 1)));
-    const min = Math.min(max, Math.max(0, Math.floor(f.min ?? 1)));
+    const clamp = ctx?.discord?.helpers?.clampInt || ((v, lo, hi, fb) => {
+      const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
+    });
+    const required = Boolean(f.required);
+    const max = clamp(f.max, 1, 10, 1);
+    let min = clamp(f.min, 0, max, 1);
+    if (required && min === 0) min = 1;
+    const inputId = String(f.inputId ?? "").trim() || "files";
     const upload = new FileUploadBuilder()
-      .setCustomId(String(f.inputId || "files").slice(0, 100))
+      .setCustomId([...inputId].slice(0, 100).join(""))
       .setMinValues(min)
       .setMaxValues(max)
-      .setRequired(Boolean(f.required));
+      .setRequired(required);
     const types = String(f.fileTypes || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 10);
     if (types.length) {
       if (typeof upload.setFileTypes === "function") upload.setFileTypes(types);

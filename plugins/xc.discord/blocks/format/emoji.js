@@ -23,10 +23,25 @@ module.exports = {
     text: { type: "text", description: "The emoji, such as <:wave:123…>. Empty when not found." },
     found: { type: "boolean", description: "Whether it was found." },
   },
-  run({ fields, ctx }) {
-    const name = String(fields.name).replace(/:/g, "");
-    const pool = fields.server ? fields.server.emojis.cache : ctx.discord.client.emojis.cache;
-    const e = pool.find((x) => x.name === name);
+  async run({ fields, ctx }) {
+    if (fields.server != null && (typeof fields.server !== "object" || !fields.server.emojis)) {
+      throw new Error("Connect a server (or leave Server empty to search every server the bot is in)");
+    }
+    const raw = String(fields.name ?? "").trim().replace(/:/g, "");
+    if (!raw) return { text: "", found: false };
+    const lower = raw.toLowerCase();
+    const match = (x) => Boolean(x) && (x.name?.toLowerCase() === lower || x.id === raw);
+    let e = null;
+    if (fields.server) {
+      e = fields.server.emojis.cache?.find?.(match) ?? null;
+      if (!e && typeof fields.server.emojis.fetch === "function") {
+        const fetched = await fields.server.emojis.fetch().catch(() => null);
+        e = fetched?.find?.(match) ?? null;
+      }
+    } else {
+      const pool = ctx?.discord?.client?.emojis?.cache;
+      e = pool?.find?.(match) ?? null;
+    }
     return { text: e ? e.toString() : "", found: Boolean(e) };
   },
 };
