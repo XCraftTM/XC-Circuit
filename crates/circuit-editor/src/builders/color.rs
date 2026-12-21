@@ -146,7 +146,7 @@ fn remember(ctx: &egui::Context, c: Color32) {
 /// open and the color picked this frame.
 fn panel(ctx: &egui::Context, id: Id, button: Rect, state: &mut Open, theme: &Theme) -> (bool, Option<Color32>) {
     let screen = ctx.content_rect();
-    let height = 330.0;
+    let height = 364.0;
     let below = button.bottom() + 4.0 + height < screen.bottom();
     let pos = pos2(button.left().min(screen.right() - PANEL_W - 24.0), if below { button.bottom() + 4.0 } else { button.top() - 4.0 - height });
     let mut picked: Option<Color32> = None;
@@ -195,15 +195,21 @@ fn panel(ctx: &egui::Context, id: Id, button: Rect, state: &mut Open, theme: &Th
                 if picked.is_some() {
                     state.hex = to_hex(current);
                 }
-                // One height for the whole row, set before anything is placed, so
-                // the swatch, boxes and labels share a center line: the number
-                // boxes' own height (text and button padding), which they keep.
+                // One height for both input rows, set before anything is placed, so
+                // the swatch, boxes and labels share a center line.
                 let h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                // Row 1: live swatch + full-width HEX input so all 7 characters stay clearly readable.
+                ui.allocate_ui_with_layout(vec2(PANEL_W, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let (sw, _) = ui.allocate_exact_size(vec2(h, h), Sense::hover());
                     ui.painter().rect(sw, 5.0, current, Stroke::new(1.0, theme.line), StrokeKind::Inside);
-                    let hex = ui.add_sized([66.0, h], egui::TextEdit::singleline(&mut state.hex).font(egui::TextStyle::Monospace).char_limit(7).align(egui::Align2::LEFT_CENTER)).accessible_name(t!("Hex code"));
+                    let hex_lbl = ui.label(egui::RichText::new("HEX").size(10.5).color(theme.text_muted)).id;
+                    let hex_w = ui.available_width().max(96.0);
+                    let hex = ui
+                        .add_sized([hex_w, h], egui::TextEdit::singleline(&mut state.hex).font(egui::TextStyle::Monospace).char_limit(7).align(egui::Align2::LEFT_CENTER))
+                        .labelled_by(hex_lbl)
+                        .accessible_name(t!("Hex code"));
                     if hex.changed()
                         && let Some(c) = parse_hex(&state.hex)
                     {
@@ -213,11 +219,24 @@ fn panel(ctx: &egui::Context, id: Id, button: Rect, state: &mut Open, theme: &Th
                     if hex.lost_focus() {
                         state.hex = to_hex(picked.unwrap_or(Color32::from(state.hsva)));
                     }
+                });
+
+                // Row 2: R, G, B evenly distributed across the exact panel width.
+                ui.allocate_ui_with_layout(vec2(PANEL_W, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     let mut rgb = [current.r(), current.g(), current.b()];
                     let mut edited = false;
+                    let group_gap = 8.0;
+                    let label_w = 12.0;
+                    let label_gap = 4.0;
+                    let field_w = ((PANEL_W - 2.0 * group_gap) / 3.0 - label_w - label_gap).floor();
                     for (i, label) in ["R", "G", "B"].into_iter().enumerate() {
-                        let label = ui.label(egui::RichText::new(label).size(10.5).color(theme.text_muted)).id;
-                        edited |= ui.add_sized([34.0, h], egui::DragValue::new(&mut rgb[i]).speed(1.0)).labelled_by(label).changed();
+                        if i > 0 {
+                            ui.add_space(group_gap);
+                        }
+                        let lbl_resp = ui.add_sized([label_w, h], egui::Label::new(egui::RichText::new(label).size(10.5).color(theme.text_muted)));
+                        ui.add_space(label_gap);
+                        edited |= ui.add_sized([field_w, h], egui::DragValue::new(&mut rgb[i]).speed(1.0)).labelled_by(lbl_resp.id).changed();
                     }
                     if edited {
                         let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
@@ -354,6 +373,30 @@ mod tests {
         run(vec![], &mut other);
         assert!(ctx.data(|d| d.get_temp::<Open>(Id::unique("c").with("open"))).is_none());
         assert_eq!(recent(&ctx).first(), Some(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn hex_and_rgb_rows_fit_without_clipping() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 460.0)).build_ui(|ui| {
+            let theme = Theme::fallback();
+            let mut color = Color32::from_rgb(0x00, 0xD8, 0xF0);
+            color_button(ui, Id::unique("layout-check"), &mut color, &theme, Some(120.0));
+        });
+        h.run_steps(2);
+        h.query_all_by_role(egui::accesskit::Role::ColorWell).next().expect("color button").click();
+        h.run_steps(3);
+
+        let hex = h.get_by_label("Hex code").rect();
+        let widest = |name: &str| h.query_all_by_label(name).map(|n| n.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).expect(name);
+        let r = widest("R");
+        let g = widest("G");
+        let b = widest("B");
+
+        assert!(hex.width() >= 120.0, "HEX box must have plenty of width for #RRGGBB, got {}", hex.width());
+        assert!(r.top() >= hex.bottom(), "RGB row must sit below the HEX row (hex bottom {}, R top {})", hex.bottom(), r.top());
+        assert!((r.top() - g.top()).abs() < 2.0 && (g.top() - b.top()).abs() < 2.0, "R, G, B must sit on one row");
+        assert!(b.right() <= hex.right() + 4.0, "RGB row must stay flush within the panel width (B right {}, hex right {})", b.right(), hex.right());
     }
 
     #[test]

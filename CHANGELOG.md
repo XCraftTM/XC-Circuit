@@ -2,6 +2,11 @@
 
 All notable changes to XC™ Circuit. Versions follow [semantic versioning](https://semver.org); while in Early Access (0.x), a new minor version may change how things work. Projects are upgraded automatically when they open.
 
+## Unreleased
+
+### Fixed
+- **Color picker HEX input no longer clips**: moved the `R`, `G` and `B` inputs onto their own evenly spaced row below the swatch and `HEX` field so the full `#RRGGBB` value stays clearly readable inside the picker width.
+
 ## 0.4.0
 
 A major upgrade across the editor, Discord & Fluxer blocks, live multiplayer, security and performance:
