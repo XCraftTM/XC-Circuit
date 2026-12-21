@@ -567,6 +567,8 @@ class Graph {
       try {
         const work = this.execute(run, entryId, { zones: [...path.zones, zoneId], signal });
         if (zone.timeoutMs) {
+          // Attach a no-op rejection handler so an abandoned timed-out run never triggers unhandledRejection.
+          work.catch(() => {});
           const timeout = new Promise((_, reject) => {
             timer = setTimeout(() => {
               controller.abort();
@@ -620,9 +622,18 @@ class Graph {
           // Value blocks report their runs too, so the editor shows them glow and how long they took.
           this.rt.emit("node", { ws: this.key, node: node.id, phase: "enter", run: run.id });
           const t0 = performance.now();
-          const out = listsForCollections((await node.def.run({ fields, ctx: this.rt.ctxFor(run, node, path), node: { id: node.id, workspace: this.key } })) || {});
-          this.rt.emit("node", { ws: this.key, node: node.id, phase: "exit", run: run.id, ms: +(performance.now() - t0).toFixed(1), outputs: this.rt.showsValues() ? previews(out) : undefined });
-          return out;
+          try {
+            const out = listsForCollections((await node.def.run({ fields, ctx: this.rt.ctxFor(run, node, path), node: { id: node.id, workspace: this.key } })) || {});
+            this.rt.emit("node", { ws: this.key, node: node.id, phase: "exit", run: run.id, ms: +(performance.now() - t0).toFixed(1), outputs: this.rt.showsValues() ? previews(out) : undefined });
+            return out;
+          } catch (e) {
+            if (e && !e.__xcReported) {
+              e.__xcReported = true;
+              e.__xcNode = e.__xcNode || node;
+              this.rt.emit("node", { ws: this.key, node: node.id, phase: "error", run: run.id, error: String(e.message || e) });
+            }
+            throw e;
+          }
         })(),
       );
     }
@@ -934,22 +945,23 @@ function blockReferences(expr) {
   return out;
 }
 
-// Each expression is compiled once.
+// Each expression is compiled once (bounded so dynamic templates can't leak memory).
 const compiled = new Map();
 
 function evaluate(expr, run, fields, placed) {
   const code = blockReferences(expr);
   let fn = compiled.get(code);
   if (!fn) {
+    if (compiled.size >= 2000) compiled.clear();
     // Not strict mode, for `with`: names resolve through the scope below first.
     fn = new Function("__scope", "__blocks", `with (__scope) { return (${code}\n); }`);
     compiled.set(code, fn);
   }
   const lookup = (name) => {
-    if (name in placed) return placed[name];
-    if (run && run.event && name in run.event) return run.event[name];
+    if (owns(placed, name)) return placed[name];
+    if (run && run.event && owns(run.event, name)) return run.event[name];
     if (run && run.vars.has(name)) return run.vars.get(name);
-    if (name in fields) return fields[name];
+    if (owns(fields, name)) return fields[name];
     return run ? lastOutput(run, name) : NOT_FOUND;
   };
   const scope = new Proxy(Object.create(null), {
@@ -1321,12 +1333,38 @@ class Store {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     if (this.readOnly) return;
+    const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = this.file + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-      fs.renameSync(tmp, this.file);
+      const fd = fs.openSync(tmp, "w");
+      try {
+        fs.writeFileSync(fd, JSON.stringify(this.data, null, 2));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      // Retry brief EPERM/EBUSY sharing locks on Windows (AV/search indexer).
+      let lastErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          fs.renameSync(tmp, this.file);
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.code === "EPERM" || err.code === "EBUSY") && attempt < 3) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * (attempt + 1));
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (lastErr) throw lastErr;
     } catch (e) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {}
+      this.save();
       if (this.rt.log) this.rt.log.error(`Could not save stored data: ${e.message}`);
       else console.error(`Could not save stored data: ${e.message}`);
     }
@@ -1390,7 +1428,13 @@ class Store {
       .filter(([k]) => k.startsWith(prefix))
       .map(([k, values]) => {
         const id = k.slice(prefix.length);
-        return { id: member ? decodeURIComponent(id) : id, values };
+        let decoded = id;
+        if (member) {
+          try {
+            decoded = decodeURIComponent(id);
+          } catch {}
+        }
+        return { id: decoded, values };
       });
   }
 
@@ -1587,7 +1631,13 @@ class Database {
         break;
       }
       case "sqlite": {
-        const file = path.resolve(this.rt.opts.dataDir || process.cwd(), s.file || "bot.sqlite");
+        const base = path.resolve(this.rt.opts.dataDir || process.cwd());
+        const raw = String(s.file || "bot.sqlite");
+        const file = path.resolve(base, raw);
+        // Relative SQLite paths must stay inside dataDir (explicit absolute paths remain allowed for user-chosen local files).
+        if (!path.isAbsolute(raw) && file !== base && !file.startsWith(base + path.sep)) {
+          throw new Error(`SQLite file "${raw}" leaves the bot's data folder.`);
+        }
         fs.mkdirSync(path.dirname(file), { recursive: true });
         let sqlite;
         // node:sqlite says it's experimental on every start; that's no news for bot makers.
@@ -1601,6 +1651,7 @@ class Database {
           process.emitWarning = warn;
         }
         this.client = new sqlite.DatabaseSync(file);
+        this.client.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
         this.file = file;
         break;
       }
@@ -1676,7 +1727,12 @@ class Database {
         }
         case "sqlite": {
           const st = this.client.prepare(sql);
-          if (/^\s*(select|with|pragma|explain|values)\b/i.test(sql) || /\breturning\b/i.test(sql)) return { rows: st.all(...params).map(plain), affected: 0 };
+          // Strip SQL comments and quoted literals before deciding whether the query returns rows.
+          const stripped = String(sql)
+            .replace(/\/\*[\s\S]*?\*\//g, " ")
+            .replace(/--[^\r\n]*/g, " ")
+            .replace(/'(?:''|[^'])*'/g, "''");
+          if (/^\s*(select|with|pragma|explain|values)\b/i.test(stripped) || /\breturning\b/i.test(stripped)) return { rows: st.all(...params).map(plain), affected: 0 };
           const r = st.run(...params);
           return { rows: [], affected: Number(r.changes) || 0, id: r.lastInsertRowid ? Number(r.lastInsertRowid) : undefined };
         }
@@ -1981,12 +2037,18 @@ class DbStore extends Store {
     const batch = [...this.dirty.values()];
     this.dirty.clear();
     this.writing = (async () => {
-      for (const [bucket, name] of batch) {
+      for (let i = 0; i < batch.length; i++) {
+        const [bucket, name] = batch[i];
         const values = this.data[bucket];
         try {
           await this.db.writeStore(bucket, name, values && owns(values, name) ? readOwn(values, name) : undefined);
         } catch (e) {
-          if (!this.dirty.has(`${bucket}\u0000${name}`)) this.dirty.set(`${bucket}\u0000${name}`, [bucket, name]);
+          // Put this item AND all remaining unflushed items back so nothing is lost.
+          for (let j = i; j < batch.length; j++) {
+            const [b, n] = batch[j];
+            const k = `${b}\u0000${n}`;
+            if (!this.dirty.has(k)) this.dirty.set(k, [b, n]);
+          }
           this.rt.log.error(`Could not save stored data: ${e.message}`);
           this.save();
           break;
@@ -2308,7 +2370,11 @@ class Timers {
     }
     for (const l of all) {
       if (late > MISSED_AFTER_MS && !l.catchUp) continue;
-      l.fn({ id: t.id, name: t.name, key: t.key ?? null, data: t.data, due: new Date(t.due), late });
+      try {
+        l.fn({ id: t.id, name: t.name, key: t.key ?? null, data: t.data, due: new Date(t.due), late });
+      } catch (e) {
+        this.rt.log.error(`Timer "${t.name}" failed: ${e && e.message ? e.message : e}`);
+      }
     }
   }
 
@@ -2415,51 +2481,156 @@ function ipv6Groups(text) {
   return groups.every((x) => /^[0-9a-f]{1,4}$/.test(x)) ? groups.map((x) => parseInt(x, 16)) : null;
 }
 
-/** Throws unless every address `url`'s host has is public. */
+/** Throws unless every address `url`'s host has is public; returns the validated addresses. */
 async function checkPublic(url) {
   const u = new URL(url);
   if (!/^https?:$/.test(u.protocol)) throw new Error(`Only web addresses (https://…), not ${u.protocol}`);
   const host = u.hostname.replace(/^\[|\]$/g, "");
   const net = require("net");
-  const addresses = net.isIP(host) ? [host] : (await require("dns").promises.lookup(host, { all: true, verbatim: true })).map((r) => r.address);
-  if (!addresses.length || addresses.some(isPrivateAddress)) {
+  const records = net.isIP(host)
+    ? [{ address: host, family: net.isIP(host) }]
+    : await require("dns").promises.lookup(host, { all: true, verbatim: true });
+  if (!records.length || records.some((r) => isPrivateAddress(r.address))) {
     throw new Error(`${u.host} is this computer or a private network; an address from what people type may only go to the public web. (Allow it with the block's Private addresses too.)`);
   }
+  return records;
+}
+
+/** Strips sensitive headers when a redirect crosses origins. */
+function stripAuthHeaders(headers) {
+  if (!headers) return headers;
+  const out = {};
+  const entries = headers instanceof Headers ? [...headers.entries()] : Array.isArray(headers) ? headers : Object.entries(headers);
+  for (const [k, v] of entries) {
+    if (!/^(authorization|cookie|proxy-authorization)$/i.test(k)) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Performs one HTTP(S) request pinned to a validated DNS lookup (eliminating
+ * DNS-rebinding TOCTOU between checkPublic and the actual TCP connect).
+ */
+function pinnedPublicRequest(url, init, records, maxBytes) {
+  const u = new URL(url);
+  const mod = u.protocol === "https:" ? require("https") : require("http");
+  const mb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
+  const tooBig = () => new Error(`${u.host} sent more than ${mb} MB`);
+  return new Promise((resolve, reject) => {
+    const picked = records[0];
+    const reqHeaders = {};
+    if (init.headers) {
+      const entries = init.headers instanceof Headers ? [...init.headers.entries()] : Array.isArray(init.headers) ? init.headers : Object.entries(init.headers);
+      for (const [k, v] of entries) reqHeaders[k] = v;
+    }
+    const req = mod.request(
+      u,
+      {
+        method: init.method || "GET",
+        headers: reqHeaders,
+        signal: init.signal,
+        servername: u.protocol === "https:" ? u.hostname : undefined,
+        lookup: (_hostname, opts, cb) => {
+          if (typeof opts === "function") return opts(null, picked.address, picked.family);
+          if (opts && opts.all) return cb(null, records);
+          cb(null, picked.address, picked.family);
+        },
+      },
+      (res) => {
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers || {})) {
+          if (Array.isArray(v)) {
+            for (const one of v) headers.append(k, one);
+          } else if (v !== undefined) headers.set(k, String(v));
+        }
+        const status = res.statusCode || 0;
+        const wrapped = { status, statusText: res.statusMessage || "", ok: status >= 200 && status < 300, headers, url };
+        if (status >= 300 && status < 400 && headers.get("location")) {
+          res.resume();
+          return resolve({ res: wrapped, body: Buffer.alloc(0) });
+        }
+        if (Number(headers.get("content-length")) > maxBytes) {
+          res.destroy();
+          return reject(tooBig());
+        }
+        const chunks = [];
+        let size = 0;
+        res.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > maxBytes) {
+            res.destroy();
+            return reject(tooBig());
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => resolve({ res: wrapped, body: Buffer.concat(chunks) }));
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    if (init.body !== undefined && init.body !== null) {
+      req.write(typeof init.body === "string" || Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body));
+    }
+    req.end();
+  });
 }
 
 /**
  * fetch(), guarded: with `publicOnly`, the address and every redirect must
- * be public; the body is read up to `maxBytes` (then it fails). Resolves to
- * { res, body } with the body as a Buffer.
+ * be public (connected directly to the validated IP to prevent DNS rebinding);
+ * the body is read up to `maxBytes` (then it fails). Resolves to { res, body }.
  */
 async function guardedFetch(url, init = {}, { publicOnly = false, maxBytes = 10 * 1024 * 1024, redirects = 5 } = {}) {
   let current = String(url);
+  let reqInit = init.signal ? { ...init } : { ...init, signal: AbortSignal.timeout(30_000) };
   for (let hop = 0; ; hop++) {
-    if (publicOnly) await checkPublic(current);
-    const res = await fetch(current, { ...init, redirect: publicOnly ? "manual" : "follow" });
+    let res, body;
+    if (publicOnly) {
+      const records = await checkPublic(current);
+      const out = await pinnedPublicRequest(current, reqInit, records, maxBytes);
+      res = out.res;
+      body = out.body;
+    } else {
+      res = await fetch(current, { ...reqInit, redirect: "follow" });
+    }
     const to = res.headers.get("location");
     if (publicOnly && res.status >= 300 && res.status < 400 && to) {
+      await res.body?.cancel?.().catch(() => {});
       if (hop >= redirects) throw new Error(`${new URL(current).host}: too many redirects`);
-      current = new URL(to, current).href;
+      const prevOrigin = new URL(current).origin;
+      const nextUrl = new URL(to, current);
+      current = nextUrl.href;
+      if (nextUrl.origin !== prevOrigin && reqInit.headers) {
+        reqInit = { ...reqInit, headers: stripAuthHeaders(reqInit.headers) };
+      }
       // A redirect turns a POST into a GET, as browsers do.
-      if (res.status === 303 || ((res.status === 301 || res.status === 302) && init.method && init.method !== "GET")) init = { ...init, method: "GET", body: undefined };
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && reqInit.method && reqInit.method !== "GET")) {
+        reqInit = { ...reqInit, method: "GET", body: undefined };
+      }
       continue;
     }
+    if (publicOnly) return { res, body };
     const mb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
-    if (Number(res.headers.get("content-length")) > maxBytes) throw new Error(`${new URL(current).host} sent more than ${mb} MB`);
     const tooBig = () => new Error(`${new URL(current).host} sent more than ${mb} MB`);
+    if (Number(res.headers.get("content-length")) > maxBytes) {
+      await res.body?.cancel?.().catch(() => {});
+      throw tooBig();
+    }
     // Read in pieces, stopping past the limit (a body without a stream, as
     // some stand-ins give: whole, then checked).
     if (!res.body || typeof res.body[Symbol.asyncIterator] !== "function") {
-      const body = Buffer.from(await res.arrayBuffer());
-      if (body.length > maxBytes) throw tooBig();
-      return { res, body };
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > maxBytes) throw tooBig();
+      return { res, body: buf };
     }
     const chunks = [];
     let size = 0;
     for await (const chunk of res.body) {
       size += chunk.length;
-      if (size > maxBytes) throw tooBig();
+      if (size > maxBytes) {
+        await res.body?.cancel?.().catch(() => {});
+        throw tooBig();
+      }
       chunks.push(chunk);
     }
     return { res, body: Buffer.concat(chunks) };
@@ -2636,7 +2807,7 @@ function makeLogger(rt, node) {
     } else {
       const colors = { info: 36, success: 32, warn: 33, error: 31, debug: 90 };
       const time = new Date().toLocaleTimeString();
-      (level === "error" ? console.error : console.log)(`\x1b[90m${time}\x1b[0m \x1b[${colors[level] || 0}m${level.toUpperCase().padEnd(7)}\x1b[0m ${text}`);
+      (level === "error" ? console.error : console.log)(`\x1b[90m${time}\x1b[0m \x1b[${colors[level] || 0}m${level.toUpperCase().padEnd(7)}\x1b[0m ${hideSecrets(text)}`);
     }
   };
   return { info: write("info"), success: write("success"), warn: write("warn"), error: write("error"), debug: write("debug") };
@@ -2804,8 +2975,9 @@ function cli() {
 }
 
 function reportFatal(text) {
-  if (process.argv.includes("--debug")) process.stdout.write(PROTOCOL + JSON.stringify({ t: "log", level: "error", text }) + "\n");
-  else console.error(text);
+  const safe = hideSecrets(String(text));
+  if (process.argv.includes("--debug")) process.stdout.write(PROTOCOL + JSON.stringify({ t: "log", level: "error", text: safe }) + "\n");
+  else console.error(safe);
 }
 
 process.on("unhandledRejection", (e) => {
@@ -2880,20 +3052,51 @@ function watchBot() {
   run();
 }
 
-let knownSecrets = null;
+const SECRET_PREFIX = 12;
+
+function hideOneSecret(text, secret) {
+  if (!secret || secret.length < 6) return text;
+  const prefix = secret.length > SECRET_PREFIX ? secret.slice(0, SECRET_PREFIX) : secret;
+  let from = 0;
+  while (true) {
+    const at = text.indexOf(prefix, from);
+    if (at < 0) return text;
+    let end = at + prefix.length;
+    while (end < text.length && end - at < secret.length && text[end] === secret[end - at]) end++;
+    text = text.slice(0, at) + "[hidden secret]" + text.slice(end);
+    from = at + "[hidden secret]".length;
+  }
+}
 
 /**
- * `text` (JSON) with the bot's secrets taken out: the token and everything
- * else it got as a secret, as they are and as JSON writes them.
+ * `text` with the bot's secrets taken out: plain, JSON-escaped, URL-encoded,
+ * and truncated prefixes (>=12 chars, matching the editor's redaction).
  */
 function hideSecrets(text) {
-  if (!knownSecrets) {
-    const names = Object.keys(process.env).filter((n) => /^XC_SECRET_/.test(n) || /(^|_)(TOKEN|SECRET|PASSWORD|API_KEY)$/.test(n));
-    const values = names.map((n) => process.env[n]).filter((v) => typeof v === "string" && v.length >= 6);
-    knownSecrets = [...new Set(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1)]))].sort((a, b) => b.length - a.length);
+  const names = Object.keys(process.env).filter((n) => /^XC_SECRET_/.test(n) || /(^|_)(TOKEN|SECRET|PASSWORD|API_KEY)$/.test(n));
+  const values = names.map((n) => process.env[n]).filter((v) => typeof v === "string" && v.length >= 6);
+  const forms = new Set();
+  for (const v of values) {
+    forms.add(v);
+    forms.add(JSON.stringify(v).slice(1, -1));
+    try {
+      const enc = encodeURIComponent(v);
+      if (enc !== v) {
+        forms.add(enc);
+        forms.add(enc.toLowerCase());
+      }
+    } catch {}
   }
-  for (const secret of knownSecrets) text = text.split(secret).join("[hidden secret]");
-  return text;
+  const sorted = [...forms].sort((a, b) => b.length - a.length);
+  let out = String(text);
+  // Pass 1: replace full exact matches first (longest first) so an encoded
+  // variant sharing a 12-char prefix cannot partially clip a raw secret.
+  for (const secret of sorted) {
+    if (secret.length >= 6 && out.includes(secret)) out = out.split(secret).join("[hidden secret]");
+  }
+  // Pass 2: redact truncated (>=12-char) prefixes.
+  for (const secret of sorted) out = hideOneSecret(out, secret);
+  return out;
 }
 
 /**

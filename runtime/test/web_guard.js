@@ -125,6 +125,21 @@ const n = (block, values = {}) => ({ block: block + "@1", at: [0, 0], values });
   assert.ok(seen.some((s) => s.startsWith("error:") && s.includes("private network")), all);
   assert.ok(seen.some((s) => s.startsWith("error:") && s.includes("more than 1 MB")), all);
 
+  // Secret redaction: plain, truncated prefix (>=12 chars), JSON-escaped, and URL-encoded (upper/lower).
+  const { hideSecrets } = require("../circuit-runtime.js");
+  process.env.XC_SECRET_TEST_TOK = "tok+val/secret\"987654321";
+  try {
+    const raw = process.env.XC_SECRET_TEST_TOK;
+    assert.strictEqual(hideSecrets(`err: ${raw}`), "err: [hidden secret]");
+    assert.strictEqual(hideSecrets(`cut: ${raw.slice(0, 14)}`), "cut: [hidden secret]");
+    assert.strictEqual(hideSecrets(`json: ${JSON.stringify(raw)}`), 'json: "[hidden secret]"');
+    const enc = encodeURIComponent(raw);
+    assert.strictEqual(hideSecrets(`urlU: ${enc}`), "urlU: [hidden secret]");
+    assert.strictEqual(hideSecrets(`urlL: ${enc.toLowerCase()}`), "urlL: [hidden secret]");
+  } finally {
+    delete process.env.XC_SECRET_TEST_TOK;
+  }
+
   server.close();
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("web guard test passed");

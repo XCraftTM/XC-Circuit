@@ -486,6 +486,62 @@ assert.deepStrictEqual(
   assert.ok(shape({ part: "embed" }).hide.includes("layoutKind") && shape({ part: "embed" }).hide.includes("layoutSection"));
 }
 
+// Build Layout: fromPeople local paths are confined to data/files, and File (type 13) fetches remote URLs.
+{
+  const os = require("os");
+  const fs = require("fs");
+  const path = require("path");
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "xc-layout-sec-"));
+  const filesDir = path.join(tmpData, "files");
+  fs.mkdirSync(filesDir, { recursive: true });
+  const okFile = path.join(filesDir, "pic.png");
+  fs.writeFileSync(okFile, "PNG");
+  const fillCtx = {
+    runtime: { dataDir: tmpData },
+    fill: (s, f) => s.replace(/\$\{(\w+)\}/g, (_, k) => (f[k] !== undefined ? String(f[k]) : "")),
+    util: {
+      fetch: async (url, _opts, guard) => {
+        assert.strictEqual(url, "https://example.com/report.pdf");
+        assert.strictEqual(guard.publicOnly, true);
+        return { res: { ok: true, status: 200 }, body: Buffer.from("%PDF-1.4") };
+      },
+    },
+  };
+  // Path traversal filled from ${…} is rejected.
+  assert.throws(
+    () => all["discord.build_layout"].run({
+      fields: {
+        layout: { components: [{ type: 12, items: [{ media: { url: "${p}" } }] }] },
+        p: "../secret.txt",
+      },
+      ctx: fillCtx,
+    }),
+    /data\/files/,
+  );
+  // Path inside data/files filled from ${…} is allowed and rewritten to attachment://.
+  const okOut = all["discord.build_layout"].run({
+    fields: {
+      layout: { components: [{ type: 12, items: [{ media: { url: "${p}" } }] }] },
+      p: "pic.png",
+    },
+    ctx: fillCtx,
+  });
+  assert.strictEqual(okOut.layout.components[0].items[0].media.url, "attachment://pic.png");
+  assert.strictEqual(okOut.layout.files.length, 1);
+  // File component (type 13) with remote https:// URL is fetched and attached as attachment://.
+  const remoteOut = await all["discord.build_layout"].run({
+    fields: {
+      layout: { components: [{ type: 13, file: { url: "${u}" } }] },
+      u: "https://example.com/report.pdf",
+    },
+    ctx: fillCtx,
+  });
+  assert.strictEqual(remoteOut.layout.components[0].file.url, "attachment://report.pdf");
+  assert.strictEqual(remoteOut.layout.files.length, 1);
+  assert.ok(Buffer.isBuffer(remoteOut.layout.files[0].attachment));
+  fs.rmSync(tmpData, { recursive: true, force: true });
+}
+
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);
 })().catch((e) => {
   console.error(e);

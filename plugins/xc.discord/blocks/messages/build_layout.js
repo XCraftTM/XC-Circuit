@@ -10,14 +10,25 @@ function mapStrings(v, fn) {
   return v;
 }
 
-/** Calls `fn` with every { url } holder of pictures and files, nested ones included. */
-function eachMedia(list, fn) {
-  for (const c of list || []) {
-    if (c.type === 11 && c.media) fn(c.media);
-    if (c.type === 12) for (const item of c.items || []) if (item.media) fn(item.media);
-    if (c.type === 13 && c.file) fn(c.file);
-    if (c.accessory) eachMedia([c.accessory], fn);
-    eachMedia(c.components, fn);
+/** Calls `fn` with every { url } holder of pictures and files, nested ones included, plus component type and original raw url. */
+function eachMedia(list, rawList, fn) {
+  const items = list || [];
+  const rawItems = Array.isArray(rawList) ? rawList : [];
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i];
+    const r = rawItems[i] || {};
+    if (!c || typeof c !== "object") continue;
+    if (c.type === 11 && c.media) fn(c.media, 11, r.media && r.media.url);
+    if (c.type === 12) {
+      const rItems = Array.isArray(r.items) ? r.items : [];
+      for (let j = 0; j < (c.items || []).length; j++) {
+        const item = c.items[j];
+        if (item && item.media) fn(item.media, 12, rItems[j] && rItems[j].media && rItems[j].media.url);
+      }
+    }
+    if (c.type === 13 && c.file) fn(c.file, 13, r.file && r.file.url);
+    if (c.accessory) eachMedia([c.accessory], r.accessory ? [r.accessory] : [], fn);
+    eachMedia(c.components, r.components, fn);
   }
 }
 
@@ -90,21 +101,75 @@ module.exports = {
   },
 
   run({ fields, ctx }) {
+    const fs = require("fs");
     const path = require("path");
-    const components = mapStrings((fields.layout && fields.layout.components) || [], (s) => ctx.fill(s, fields));
+    const rawComponents = (fields.layout && fields.layout.components) || [];
+    const components = mapStrings(rawComponents, (s) => ctx.fill(s, fields));
     // An accent colour given as ${…} text is hex by now: Discord wants a number.
     accentColors(components);
-    // Pictures and files that are not on the web (file paths, or a user's avatar
-    // given as a file) are attached and pointed at with attachment://.
+    // Pictures and files that are not on the web (file paths) are attached and
+    // pointed at with attachment://. File components (type 13) require attachment://
+    // even for web addresses, so https:// URLs on type 13 are fetched and attached.
+    // Any path filled from ${…} is confined to <dataDir>/files (with realpath check).
     const files = [];
-    eachMedia(components, (m) => {
+    const remoteFiles = [];
+    const uniqueName = (raw) => {
+      let base = "file";
+      try {
+        base = path.basename(/^https?:\/\//i.test(raw) ? new URL(raw).pathname : raw) || "file";
+      } catch {
+        base = path.basename(raw) || "file";
+      }
+      let name = base;
+      while (files.some((f) => f.name === name) || remoteFiles.some((f) => f.name === name)) name = `${files.length + remoteFiles.length}-${base}`;
+      return name;
+    };
+    const safeLocal = (url, fromPeople) => {
+      if (!fromPeople) return url;
+      const root = path.resolve((ctx.runtime && ctx.runtime.dataDir) || process.cwd(), "files");
+      const full = path.resolve(root, url);
+      if (full !== root && !full.startsWith(root + path.sep)) {
+        throw new Error("A file filled in from ${…} in a layout must be a web address or inside the bot's files folder (data/files)");
+      }
+      let realRoot = root;
+      try {
+        realRoot = fs.realpathSync(root);
+      } catch {}
+      const realFull = fs.realpathSync(full);
+      if (realFull !== realRoot && !realFull.startsWith(realRoot + path.sep)) {
+        throw new Error("A file filled in from ${…} in a layout must be a web address or inside the bot's files folder (data/files)");
+      }
+      return realFull;
+    };
+    eachMedia(components, rawComponents, (m, type, rawUrl) => {
       const url = String(m.url || "").trim();
-      if (!url || /^(https?|attachment):\/\//i.test(url)) return;
-      let name = path.basename(url) || "file";
-      while (files.some((f) => f.name === name)) name = `${files.length}-${name}`;
-      files.push({ attachment: url, name });
+      if (!url || /^attachment:\/\//i.test(url)) return;
+      const fromPeople = typeof rawUrl === "string" && rawUrl.includes("${");
+      if (/^https?:\/\//i.test(url)) {
+        // Discord File components (type 13) only accept attachment:// URLs.
+        if (type !== 13) return;
+        const name = uniqueName(url);
+        remoteFiles.push({ holder: m, url, name, fromPeople });
+        return;
+      }
+      const attachment = safeLocal(url, fromPeople);
+      const name = uniqueName(attachment);
+      files.push({ attachment, name });
       m.url = `attachment://${name}`;
     });
-    return { layout: { components, files } };
+    if (!remoteFiles.length) return { layout: { components, files } };
+    return (async () => {
+      for (const rf of remoteFiles) {
+        if (ctx.util && ctx.util.fetch) {
+          const { res, body } = await ctx.util.fetch(rf.url, { signal: AbortSignal.timeout(15000) }, { publicOnly: rf.fromPeople, maxBytes: 25 * 1024 * 1024 });
+          if (!res.ok) throw new Error(`${rf.url} answered ${res.status}`);
+          files.push({ attachment: body, name: rf.name });
+        } else {
+          files.push({ attachment: rf.url, name: rf.name });
+        }
+        rf.holder.url = `attachment://${rf.name}`;
+      }
+      return { layout: { components, files } };
+    })();
   },
 };

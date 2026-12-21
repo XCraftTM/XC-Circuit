@@ -305,6 +305,38 @@ async function given() {
   }
   await blocksInABot();
   console.log("  blocks in a bot: ok");
+  // DbStore.flushAll preserves unflushed items after a mid-batch failure.
+  {
+    const { DbStore } = require("../circuit-runtime.js");
+    let attempts = 0;
+    const written = [];
+    const fakeDb = {
+      async writeStore(bucket, name, val) {
+        attempts++;
+        if (attempts === 2) throw new Error("transient failure");
+        written.push([bucket, name, val]);
+      },
+    };
+    const st = Object.create(DbStore.prototype);
+    Object.assign(st, {
+      rt: { log: { info() {}, warn() {}, error() {} } },
+      db: fakeDb,
+      data: { g: { a: 1, b: 2, c: 3 } },
+      note: null,
+      timer: null,
+      dirty: new Map([["g\0a", ["g", "a"]], ["g\0b", ["g", "b"]], ["g\0c", ["g", "c"]]]),
+      writing: null,
+      readOnly: false,
+    });
+    await st.flushAll();
+    if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+    assert.strictEqual(st.dirty.size, 2, "failed item and remaining items stay queued");
+    assert.ok(st.dirty.has("g\0b") && st.dirty.has("g\0c"));
+    await st.flushAll();
+    if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+    assert.strictEqual(st.dirty.size, 0, "retry flushes remaining items");
+    assert.strictEqual(written.length, 3);
+  }
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("databases test passed");
   process.exit(0);

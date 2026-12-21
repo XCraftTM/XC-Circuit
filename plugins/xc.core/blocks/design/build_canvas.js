@@ -84,10 +84,17 @@ async function picture(src, loadImage, { fromPeople = false, dataDir, fetch: get
   const fs = require("fs");
   const path = require("path");
   if (fromPeople) {
-    const root = path.join(dataDir || process.cwd(), "files");
+    const root = path.resolve(dataDir || process.cwd(), "files");
     const full = path.resolve(root, src);
     if (!full.startsWith(root + path.sep)) throw new Error("A picture filled in from ${…} is a web address or a file in the bot's files folder (data/files), by its name");
-    return loadImage(await fs.promises.readFile(full));
+    // Also follow symlinks so a link inside data/files cannot escape it.
+    let realRoot = root;
+    try {
+      realRoot = fs.realpathSync(root);
+    } catch {}
+    const realFull = fs.realpathSync(full);
+    if (!realFull.startsWith(realRoot + path.sep)) throw new Error("A picture filled in from ${…} is a web address or a file in the bot's files folder (data/files), by its name");
+    return loadImage(await fs.promises.readFile(realFull));
   }
   // A file: read here, as loadImage takes C:\… for a web address.
   return loadImage(await fs.promises.readFile(src));
