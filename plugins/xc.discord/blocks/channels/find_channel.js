@@ -5,7 +5,7 @@ module.exports = {
     name: "Find Channel",
     description: "Looks up a channel by id, or by name inside a server.",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.1.1",
   },
   search: {
     category: "channels",
@@ -25,7 +25,20 @@ module.exports = {
   },
   async run({ fields, ctx }) {
     const key = String(fields.channel).trim().replace(/^<#(\d+)>$/, "$1").replace(/^#/, "");
-    const found = /^\d{15,}$/.test(key) ? await ctx.discord.client.channels.fetch(key).catch(() => null) : fields.server?.channels.cache.find((c) => c.name === key);
+    let found;
+    if (/^\d{15,}$/.test(key)) {
+      found = await ctx.discord.client.channels.fetch(key).catch(() => null);
+    } else if (fields.server?.channels) {
+      const cache = fields.server.channels.cache;
+      const lower = key.toLowerCase();
+      found =
+        cache?.find?.((c) => c.name === key) ??
+        cache?.find?.((c) => c.name?.toLowerCase() === lower);
+      if (!found && !cache?.size && typeof fields.server.channels.fetch === "function") {
+        const fetched = [...((await fields.server.channels.fetch().catch(() => null))?.values?.() ?? [])].filter(Boolean);
+        found = fetched.find((c) => c.name === key) ?? fetched.find((c) => c.name?.toLowerCase() === lower);
+      }
+    }
     if (!found) {
       if (ctx.wired?.("missing")) return ctx.next("missing", { channel: null });
       throw new Error(`No channel ${/^\d+$/.test(key) ? "with the id" : "named"} "${key}"${fields.server || /^\d+$/.test(key) ? "" : " (connect a server to look up by name)"}`);

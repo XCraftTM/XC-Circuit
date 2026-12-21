@@ -55,6 +55,14 @@ assert.strictEqual(lib.id("someone", "user"), null);
     image: { url: "https://x/i.png" },
     timestamp: "1970-01-01T00:00:00.000Z",
   });
+  const emptyUrls = lib.embed(
+    { title: "{t}", image: "{banner}", thumbnail: "{thumb}", author: { name: "A", icon: "{icon}" }, footer: { text: "F", icon: "{icon}" } },
+    (s) => s.replace(/\{[^}]+\}/g, ""),
+  );
+  assert.strictEqual(emptyUrls.image, undefined);
+  assert.strictEqual(emptyUrls.thumbnail, undefined);
+  assert.strictEqual(emptyUrls.author.icon_url, undefined);
+  assert.strictEqual(emptyUrls.footer.icon_url, undefined);
 }
 
 // ---- A stand-in for the fluxer.js client -------------------------------------

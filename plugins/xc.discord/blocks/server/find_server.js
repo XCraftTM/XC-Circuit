@@ -28,7 +28,7 @@ module.exports = {
     if (!key) throw new Error("Type the server's id or name");
     const guilds = ctx.discord.client.guilds;
     const found = /^\d{15,}$/.test(key)
-      ? (guilds.cache?.get?.(key) ?? (await guilds.fetch(key).catch(() => null)))
+      ? (guilds.cache?.get?.(key) ?? (await guilds.fetch({ guild: key, withCounts: true }).catch(() => guilds.fetch(key).catch(() => null))))
       : [...(guilds.cache?.values?.() ?? [])].find((g) => g.name?.toLowerCase() === key.toLowerCase());
     if (!found) {
       if (ctx.wired?.("missing")) return ctx.next("missing", { server: null });

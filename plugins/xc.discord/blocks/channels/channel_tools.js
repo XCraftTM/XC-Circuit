@@ -14,7 +14,7 @@ module.exports = {
     name: "Channel Tools",
     description: "Lists a server's channels (by kind), copies a channel with its permissions, syncs a channel's permissions with its category, or follows an announcement channel so its posts appear in another channel. Changes need Manage Channels (following: Manage Webhooks).",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.1.1",
   },
   search: {
     category: "channels",
@@ -50,7 +50,10 @@ module.exports = {
     const none = { channel: null, channels: [], list: [] };
     if (f.action === "list") {
       if (!f.server?.channels) throw new Error("Connect a server");
-      const all = [...(await f.server.channels.fetch()).values()].filter(Boolean);
+      const all =
+        f.type === "thread" && typeof f.server.channels.fetchActiveThreads === "function"
+          ? [...(await f.server.channels.fetchActiveThreads()).threads.values()].filter(Boolean)
+          : [...(await f.server.channels.fetch()).values()].filter(Boolean);
       const want = TYPE_NUMBERS[f.type];
       const channels = all.filter((c) => !want || want.includes(c.type)).sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0));
       return { ...none, channels, list: channels.map((c) => ({ id: c.id, name: c.name, type: c.type, categoryId: c.parentId ?? "" })) };

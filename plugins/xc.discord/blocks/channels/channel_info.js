@@ -25,11 +25,80 @@ function items(x) {
   return Array.isArray(x) ? x : [];
 }
 
+const MEMBER_SYNC = new WeakMap(); // guild -> { at, failed }
+const MEMBER_SYNC_TTL = 60_000;
+
+/**
+ * Loads server members into guild.members.cache when Discord only cached a few.
+ * Uses gateway chunking if GuildMembers intent is active, otherwise REST list()
+ * (works whenever Server Members Intent is turned on in the developer portal,
+ * and fails fast instead of timing out when it isn't).
+ */
+async function ensureGuildMembers(guild, ctx, label) {
+  const mgr = guild?.members;
+  if (!mgr?.cache) return;
+  const total = Number(guild.memberCount || 0);
+  if (total > 0 && mgr.cache.size >= total) return;
+  const prev = MEMBER_SYNC.get(guild);
+  if (prev && Date.now() - prev.at < MEMBER_SYNC_TTL) return;
+  const hasIntent = Boolean(guild.client?.options?.intents?.has?.(2));
+  try {
+    if (hasIntent && typeof mgr.fetch === "function") {
+      await mgr.fetch();
+      MEMBER_SYNC.set(guild, { at: Date.now(), failed: false });
+      return;
+    }
+    if (typeof mgr.list === "function") {
+      let after;
+      for (let page = 0; page < 10; page++) {
+        const batch = await mgr.list(after ? { limit: 1000, after } : { limit: 1000 });
+        if (!batch || batch.size < 1000) break;
+        const ids = [...batch.keys()];
+        after = ids[ids.length - 1];
+        if (!after || (total > 0 && mgr.cache.size >= total)) break;
+      }
+      MEMBER_SYNC.set(guild, { at: Date.now(), failed: false });
+      return;
+    }
+  } catch (e) {
+    MEMBER_SYNC.set(guild, { at: Date.now(), failed: true });
+    ctx?.log?.warn?.(
+      `${label} only sees ${mgr.cache.size} of ${total || "the"} server members (${e?.message || e}). Turn on Server Members Intent in the Discord developer portal (Bot › Privileged Gateway Intents) so the bot can load the full member list.`,
+    );
+    return;
+  }
+  if (total > mgr.cache.size) {
+    MEMBER_SYNC.set(guild, { at: Date.now(), failed: true });
+    ctx?.log?.warn?.(
+      `${label} only sees ${mgr.cache.size} of ${total} server members. Turn on Server Members Intent in the Discord developer portal (Bot › Privileged Gateway Intents) so the bot can load the full member list.`,
+    );
+  }
+}
+
 /** Who is in the channel: in a voice channel, who's connected; in a thread, who joined; else who can see it. */
-function members(c) {
+async function members(c, ctx) {
+  if (THREADS.includes(c.type)) {
+    if (typeof c.members?.fetch === "function" && items(c.members).length < (c.memberCount ?? 1)) {
+      await c.members.fetch({ withMember: true }).catch(() => c.members.fetch().catch(() => null));
+    }
+  } else if (!VOICE.includes(c.type)) {
+    await ensureGuildMembers(c.guild, ctx, "Channel Info");
+  }
   const list = items(c.members);
   // A thread's members are thread members: the server member, where known.
-  return list.map((m) => (m && m.guildMember !== undefined ? m.guildMember : m)).filter(Boolean);
+  return list
+    .map((m) => (m && m.guildMember !== undefined ? (m.guildMember ?? c.guild?.members?.cache?.get?.(m.id)) : m))
+    .filter(Boolean);
+}
+
+/** Channels inside a category, fetching the server's channels if the cache is still empty. */
+async function categoryChannels(c) {
+  let list = items(c.children);
+  if (!list.length && c.guild?.channels?.cache?.size === 0 && typeof c.guild.channels.fetch === "function") {
+    await c.guild.channels.fetch().catch(() => null);
+    list = items(c.children);
+  }
+  return list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 }
 
 /** The channel's pinned messages, newest first (the first 50). */
@@ -58,8 +127,18 @@ const INFO = {
   isMedia: ["Is a media channel", "boolean", (c) => c.type === 16],
   isSpoiler: ["Is a spoiler channel", "boolean", (c) => Boolean(c.flags?.has ? c.flags.has(2097152) : (Number(c.flags?.bitfield ?? c.flags ?? 0) & 2097152) !== 0)],
   members: ["Members", "list<discord.member>", members],
-  memberCount: ["Member count", "number", (c) => (THREADS.includes(c.type) ? c.memberCount ?? members(c).length : members(c).length)],
-  channels: ["Channels in the category", "list<discord.channel>", (c) => items(c.children).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))],
+  memberCount: [
+    "Member count",
+    "number",
+    async (c, ctx) => {
+      if (THREADS.includes(c.type)) {
+        if (c.memberCount != null && c.memberCount < 50) return c.memberCount;
+        return Math.max(c.memberCount ?? 0, (await members(c, ctx)).length);
+      }
+      return (await members(c, ctx)).length;
+    },
+  ],
+  channels: ["Channels in the category", "list<discord.channel>", categoryChannels],
   threads: ["Active threads", "list<discord.channel>", async (c) => (c.threads?.fetchActive ? [...(await c.threads.fetchActive()).threads.values()] : items(c.threads))],
   lastMessage: ["Last message", "discord.message?", async (c) => (c.lastMessageId && c.messages ? await c.messages.fetch(c.lastMessageId).catch(() => null) : null)],
   pinned: ["Pinned messages", "list<discord.message>", pinned],
@@ -79,7 +158,7 @@ module.exports = {
     name: "Channel Info",
     description: "Reads one piece of information about a channel or thread: its name, kind, topic, category, members, last message and more.",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "channels",
@@ -88,6 +167,9 @@ module.exports = {
   },
   look: {
     icon: "hash",
+  },
+  requires: {
+    intents: ["Guilds", "GuildVoiceStates"],
   },
   fields: {
     channel: { type: "discord.channel", pin: "only", required: true, description: "The channel or thread to read from." },
@@ -100,9 +182,9 @@ module.exports = {
     const [label, type] = INFO[values.info] || INFO.name;
     return { outputs: { result: { type, label, description: `The channel's ${label.toLowerCase()}.` } } };
   },
-  async run({ fields }) {
+  async run({ fields, ctx }) {
     if (!fields.channel) throw new Error("Connect the channel");
     const [, , read] = INFO[fields.info] || INFO.name;
-    return { result: await read(fields.channel) };
+    return { result: await read(fields.channel, ctx) };
   },
 };

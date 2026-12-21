@@ -182,6 +182,36 @@ assert.deepStrictEqual(
     assert.strictEqual(embedColor("${c}", { c: "#00D8F0" }), 0x00d8f0);
     assert.strictEqual(embedColor(""), undefined, "no colour");
     assert.throws(() => embedColor("${c}", { c: "red" }), /"red" isn't a hex color/);
+
+    // Empty evaluated URLs / texts (e.g. a server without a banner or icon) are skipped
+    // instead of crashing EmbedBuilder with "Received one or more errors", and invalid
+    // non-empty URLs name the exact field.
+    const warned = [];
+    const build = (embed, extra = {}) =>
+      all["discord.build_embed"].run({
+        fields: { embed, ...extra },
+        ctx: { fill, log: { warn: (m) => warned.push(m) } },
+      }).embed.data;
+    const clean = build(
+      {
+        title: "${t}",
+        url: "${u}",
+        description: "${d}",
+        image: "${banner}",
+        thumbnail: "${thumb}",
+        author: { name: "Server", icon: "${icon}", url: "${u}" },
+        footer: { text: "Footer", icon: "${icon}" },
+        fields: [{ name: "Info", value: "Ok" }],
+      },
+      { t: "", u: "", d: "", banner: "", thumb: "", icon: "" },
+    );
+    assert.strictEqual(clean.image, undefined);
+    assert.strictEqual(clean.thumbnail, undefined);
+    assert.strictEqual(clean.author.icon_url, undefined);
+    assert.strictEqual(clean.footer.icon_url, undefined);
+    assert.throws(() => build({ title: "Hi", image: "${banner}" }, { banner: "not-a-url" }), /Embed Image URL isn't a valid/);
+    build({ title: "Hi", author: { name: "", icon: "https://example.com/a.png" }, footer: { text: "", icon: "https://example.com/f.png" } });
+    assert.strictEqual(warned.length, 2, "warns when author/footer icon has no name/text");
   }
 
   const layoutAccent = (accent, extra = {}) => all["discord.build_layout"].run({ fields: { layout: { components: [{ type: 17, accent_color: accent, components: [] }] }, ...extra }, ctx: { fill } }).layout.components[0].accent_color;
@@ -302,6 +332,66 @@ assert.deepStrictEqual(
     assert.deepStrictEqual((await info(category, "channels")).map((c) => c.id), ["a", "b"], "in their order");
     assert.deepStrictEqual([await info(thread, "isThread"), await info(thread, "parent"), await info(thread, "category"), await info(thread, "memberCount"), (await info(thread, "owner")).id, await info(thread, "archived")], [true, text, null, 7, "u9", true]);
     assert.deepStrictEqual((await info(thread, "members")).map((m) => m.id), ["u1"], "a thread's members are server members");
+    // Channel Info › Members / Member count loads full server members when cache is incomplete:
+    // via gateway fetch() when GuildMembers intent is active, or REST list() otherwise,
+    // and warns cleanly without hanging when Server Members Intent is disabled in Discord.
+    {
+      const makeChannel = (hasIntent, listImpl) => {
+        const cache = new Collection([["bot", { id: "bot" }]]);
+        const guild = {
+          memberCount: 25,
+          client: { options: { intents: { has: (bit) => hasIntent && bit === 2 } } },
+          members: {
+            cache,
+            fetch: async () => {
+              for (let i = 1; i <= 24; i++) cache.set(`u${i}`, { id: `u${i}` });
+              return cache;
+            },
+            list: listImpl
+              ? (opts) => listImpl(cache, opts)
+              : async () => {
+                  for (let i = 1; i <= 24; i++) cache.set(`u${i}`, { id: `u${i}` });
+                  return cache;
+                },
+          },
+        };
+        return { id: "t2", type: 0, guild, get members() { return cache; } };
+      };
+      const chGateway = makeChannel(true);
+      assert.strictEqual(await info(chGateway, "memberCount"), 25, "fetches all 25 members with GuildMembers intent");
+      const chRest = makeChannel(false);
+      assert.strictEqual(await info(chRest, "memberCount"), 25, "falls back to REST members.list() when portal intent is on");
+      const warns = [];
+      const chDenied = makeChannel(false, async () => {
+        const err = new Error("Missing Access");
+        err.code = 50001;
+        throw err;
+      });
+      const deniedCount = (await all["discord.channel_info"].run({ fields: { channel: chDenied, info: "memberCount" }, ctx: { log: { warn: (m) => warns.push(m) } } })).result;
+      assert.strictEqual(deniedCount, 1, "falls back to cached members on 50001 without hanging");
+      assert.strictEqual(warns.length, 1);
+      assert.match(warns[0], /Server Members Intent/);
+    }
+    // Server Info: channelCount and roleCount fall back to fetch() when cache is empty,
+    // and Channel Tools › List › Threads uses fetchActiveThreads().
+    {
+      const guild = {
+        memberCount: null,
+        approximateMemberCount: 25,
+        channels: {
+          cache: new Collection(),
+          fetch: async () => new Collection([["c1", { id: "c1", name: "general", type: 0 }], ["c2", { id: "c2", name: "voice", type: 2 }]]),
+          fetchActiveThreads: async () => ({ threads: new Collection([["th1", { id: "th1", name: "help", type: 11 }]]) }),
+        },
+        roles: { cache: new Collection(), fetch: async () => new Collection([["r1", { id: "r1" }], ["r2", { id: "r2" }], ["r3", { id: "r3" }]]) },
+      };
+      const sInfo = (what) => all["discord.server_info"].run({ fields: { server: guild, info: what }, ctx: {} }).then((o) => o.result);
+      assert.strictEqual(await sInfo("channelCount"), 2);
+      assert.strictEqual(await sInfo("roleCount"), 3);
+      assert.strictEqual(await sInfo("memberCount"), 25);
+      const listed = await all["discord.channel_tools"].run({ fields: { ...defaults("discord.channel_tools"), action: "list", server: guild, type: "thread" }, ctx: {} });
+      assert.deepStrictEqual(listed.channels.map((c) => c.id), ["th1"], "lists active threads via fetchActiveThreads()");
+    }
     await assert.rejects(info(null, "name"), /Connect the channel/);
     for (const [key, choice] of Object.entries(all["discord.channel_info"].fields.info.choices)) {
       const out = all["discord.channel_info"].define({ values: { info: key } }).outputs.result;

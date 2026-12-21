@@ -8,6 +8,15 @@ function hexColor(v) {
   throw new Error(`"${String(v).trim()}" isn't a hex color: use one such as #FF5CA8 or FF5CA8`);
 }
 
+/** A Discord embed URL, or undefined when empty (e.g. a server without a banner). */
+function urlOf(raw, label, allowAttachment = true) {
+  const s = String(raw ?? "").trim();
+  if (!s) return undefined;
+  if (/^https?:\/\/\S+/i.test(s)) return s;
+  if (allowAttachment && /^attachment:\/\/\S+/i.test(s)) return s;
+  throw new Error(`${label} isn't a valid ${allowAttachment ? "web or attachment://" : "web"} address: "${s}"`);
+}
+
 module.exports = {
   id: "discord.build_embed",
   kind: "action",
@@ -15,7 +24,7 @@ module.exports = {
     name: "Build Embed",
     description: "Creates a rich embed. Design it in the Embed Builder; ${…} in its texts holds JavaScript.",
     author: "XC Team",
-    version: "2.0.1",
+    version: "2.0.2",
   },
   search: {
     category: "design",
@@ -66,16 +75,42 @@ module.exports = {
     // A picked colour, or ${…} with a hex colour from the bot or an input.
     const color = hexColor(typeof e.color === "string" ? fill(e.color) : e.color);
     if (color !== undefined) embed.setColor(color);
-    if (e.title) embed.setTitle(fill(e.title).slice(0, 256));
-    if (e.url) embed.setURL(fill(e.url));
-    if (e.description) embed.setDescription(fill(e.description).slice(0, 4096));
-    if (e.author?.name) embed.setAuthor({ name: fill(e.author.name), iconURL: e.author.icon ? fill(e.author.icon) : undefined, url: e.author.url ? fill(e.author.url) : undefined });
-    for (const f of (e.fields || []).slice(0, 25)) {
-      if (f.name || f.value) embed.addFields({ name: fill(f.name) || "​", value: fill(f.value) || "​", inline: Boolean(f.inline) });
+    const title = e.title ? fill(e.title).slice(0, 256) : "";
+    if (title.trim()) embed.setTitle(title);
+    const titleUrl = e.url ? urlOf(fill(e.url), "Embed Title link", false) : undefined;
+    if (titleUrl) embed.setURL(titleUrl);
+    const description = e.description ? fill(e.description).slice(0, 4096) : "";
+    if (description.trim()) embed.setDescription(description);
+    if (e.author) {
+      const name = e.author.name ? fill(e.author.name).slice(0, 256) : "";
+      const iconURL = e.author.icon ? urlOf(fill(e.author.icon), "Embed Author icon URL", true) : undefined;
+      const url = e.author.url ? urlOf(fill(e.author.url), "Embed Author link", false) : undefined;
+      if (name.trim()) {
+        embed.setAuthor({ name, iconURL, url });
+      } else if (iconURL || url) {
+        ctx.log?.warn?.("Build Embed: Author icon URL needs an Author name to show in Discord (use Thumbnail URL for a standalone corner picture).");
+      }
     }
-    if (e.footer?.text) embed.setFooter({ text: fill(e.footer.text), iconURL: e.footer.icon ? fill(e.footer.icon) : undefined });
-    if (e.image) embed.setImage(fill(e.image));
-    if (e.thumbnail) embed.setThumbnail(fill(e.thumbnail));
+    for (const f of (e.fields || []).slice(0, 25)) {
+      if (f.name || f.value) {
+        const name = (fill(f.name || "") || "\u200b").slice(0, 256);
+        const value = (fill(f.value || "") || "\u200b").slice(0, 1024);
+        embed.addFields({ name, value, inline: Boolean(f.inline) });
+      }
+    }
+    if (e.footer) {
+      const text = e.footer.text ? fill(e.footer.text).slice(0, 2048) : "";
+      const iconURL = e.footer.icon ? urlOf(fill(e.footer.icon), "Embed Footer icon URL", true) : undefined;
+      if (text.trim()) {
+        embed.setFooter({ text, iconURL });
+      } else if (iconURL) {
+        ctx.log?.warn?.("Build Embed: Footer icon URL needs Footer text to show in Discord.");
+      }
+    }
+    const image = e.image ? urlOf(fill(e.image), "Embed Image URL", true) : undefined;
+    if (image) embed.setImage(image);
+    const thumbnail = e.thumbnail ? urlOf(fill(e.thumbnail), "Embed Thumbnail URL", true) : undefined;
+    if (thumbnail) embed.setThumbnail(thumbnail);
     if (e.time) {
       // A set time: a date, or a placeholder holding a date or a timestamp in ms.
       const value = fill(e.time).trim();

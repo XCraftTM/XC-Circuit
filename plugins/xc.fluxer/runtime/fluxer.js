@@ -195,21 +195,28 @@ function id(value, kind) {
 function embed(design, fill = (s) => s) {
   const e = design || {};
   const t = (s) => (s ? String(fill(String(s))) : "");
+  const u = (s) => t(s).trim() || undefined;
   const out = { description: t(e.description).slice(0, 4096) || null };
-  if (e.title) out.title = t(e.title).slice(0, 256);
-  if (e.url) out.url = t(e.url);
+  const title = t(e.title).slice(0, 256);
+  if (title.trim()) out.title = title;
+  const url = u(e.url);
+  if (url) out.url = url;
   if (e.color) {
     const text = typeof e.color === "string" ? String(fill(e.color)).trim().replace(/^#/, "") : "";
     const n = typeof e.color === "number" ? e.color : /^[0-9a-f]{6}$/i.test(text) ? parseInt(text, 16) : /^[0-9a-f]{3}$/i.test(text) ? parseInt(text.replace(/./g, "$&$&"), 16) : NaN;
     if (text && !Number.isFinite(n)) throw new Error(`"${text}" isn't a hex color: use one such as #FF5CA8 or FF5CA8`);
     if (Number.isFinite(n)) out.color = n;
   }
-  if (e.author?.name) out.author = { name: t(e.author.name), icon_url: e.author.icon ? t(e.author.icon) : undefined, url: e.author.url ? t(e.author.url) : undefined };
+  const authorName = e.author?.name ? t(e.author.name).slice(0, 256) : "";
+  if (authorName.trim()) out.author = { name: authorName, icon_url: u(e.author.icon), url: u(e.author.url) };
   const fields = (e.fields || []).filter((f) => f.name || f.value).slice(0, 25);
   if (fields.length) out.fields = fields.map((f) => ({ name: t(f.name) || "​", value: t(f.value) || "​", inline: Boolean(f.inline) }));
-  if (e.footer?.text) out.footer = { text: t(e.footer.text), icon_url: e.footer.icon ? t(e.footer.icon) : undefined };
-  if (e.image) out.image = { url: t(e.image) };
-  if (e.thumbnail) out.thumbnail = { url: t(e.thumbnail) };
+  const footerText = e.footer?.text ? t(e.footer.text).slice(0, 2048) : "";
+  if (footerText.trim()) out.footer = { text: footerText, icon_url: u(e.footer.icon) };
+  const image = u(e.image);
+  if (image) out.image = { url: image };
+  const thumbnail = u(e.thumbnail);
+  if (thumbnail) out.thumbnail = { url: thumbnail };
   if (e.time) {
     const value = t(e.time).trim();
     const date = new Date(/^\d+$/.test(value) ? Number(value) : value);

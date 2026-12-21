@@ -1,5 +1,42 @@
 const toHex = (n) => (typeof n === "number" ? `#${(n & 0xffffff).toString(16).padStart(6, "0").toUpperCase()}` : "");
 
+const MEMBER_SYNC = new WeakMap();
+const MEMBER_SYNC_TTL = 60_000;
+
+async function ensureGuildMembers(guild, ctx) {
+  const mgr = guild?.members;
+  if (!mgr?.cache) return;
+  const total = Number(guild.memberCount || 0);
+  if (total > 0 && mgr.cache.size >= total) return;
+  const prev = MEMBER_SYNC.get(guild);
+  if (prev && Date.now() - prev.at < MEMBER_SYNC_TTL) return;
+  const hasIntent = Boolean(guild.client?.options?.intents?.has?.(2));
+  try {
+    if (hasIntent && typeof mgr.fetch === "function") {
+      await mgr.fetch();
+      MEMBER_SYNC.set(guild, { at: Date.now(), failed: false });
+      return;
+    }
+    if (typeof mgr.list === "function") {
+      let after;
+      for (let page = 0; page < 10; page++) {
+        const batch = await mgr.list(after ? { limit: 1000, after } : { limit: 1000 });
+        if (!batch || batch.size < 1000) break;
+        const ids = [...batch.keys()];
+        after = ids[ids.length - 1];
+        if (!after || (total > 0 && mgr.cache.size >= total)) break;
+      }
+      MEMBER_SYNC.set(guild, { at: Date.now(), failed: false });
+      return;
+    }
+  } catch (e) {
+    MEMBER_SYNC.set(guild, { at: Date.now(), failed: true });
+    ctx?.log?.warn?.(
+      `Role Info only sees ${mgr.cache.size} of ${total || "the"} server members (${e?.message || e}). Turn on Server Members Intent in the Discord developer portal (Bot › Privileged Gateway Intents) so the bot can load the full member list.`,
+    );
+  }
+}
+
 const INFO = {
   name: ["Name", "text", (r) => r.name],
   id: ["Id", "text", (r) => r.id],
@@ -20,7 +57,14 @@ const INFO = {
       return r.members?.size ?? 0;
     },
   ],
-  memberList: ["Members", "list<discord.member>", (r) => [...r.members.values()]],
+  memberList: [
+    "Members",
+    "list<discord.member>",
+    async (r, ctx) => {
+      await ensureGuildMembers(r.guild, ctx);
+      return [...r.members.values()];
+    },
+  ],
   position: ["Position", "number", (r) => r.position],
   hoist: ["Shown separately", "boolean", (r) => r.hoist],
   mentionable: ["Mentionable", "boolean", (r) => r.mentionable],
@@ -37,7 +81,7 @@ module.exports = {
     name: "Role Info",
     description: "Reads one piece of information about a role (including gradient/holographic colors and exact member counts without the Server Members intent).",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "roles",
@@ -57,8 +101,8 @@ module.exports = {
     const [label, type] = INFO[values.info] || INFO.name;
     return { outputs: { result: { type, label, description: `The role's ${label.toLowerCase()}.` } } };
   },
-  async run({ fields }) {
+  async run({ fields, ctx }) {
     const [, , read] = INFO[fields.info] || INFO.name;
-    return { result: await read(fields.role) };
+    return { result: await read(fields.role, ctx) };
   },
 };
