@@ -7,8 +7,8 @@ icon        = "icons/block.svg"
 
 [engines]
 circuit = "^1.0"
-# The interface's translations here are those of XC Circuit 0.3.0 (Remote instead of Server, Git, Host, live sessions): an older app would lose its German texts for what was renamed.
-app = "0.3.0"
+# The interface's translations here match XC Circuit 0.4.0 (Live Session roles & Activity Log, unified Console, sticky headers, in-app config tabs): an older app would lose German texts for changed strings.
+app = "0.4.0"
 
 [contributes]
 blocks = ["blocks/**/*.{js,cjs,mjs,ts}"]

@@ -6,8 +6,8 @@ description = "Blocks, pin types and the build mode for Discord bots made with d
 
 [engines]
 circuit = "^1.0"
-# Show Modal's form (the modal field and its Modal Builder) needs this app or newer.
-app = "0.1.8"
+# New modal inputs (Radio Group, Checkbox Group, Checkbox, File Upload file_types), 52 slash permissions and updated Layout Builder checks need XC Circuit 0.4.0 or newer.
+app = "0.4.0"
 
 [dependencies]
 "xc.core" = "^1.0"

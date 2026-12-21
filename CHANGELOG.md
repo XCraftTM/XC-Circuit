@@ -2,7 +2,15 @@
 
 All notable changes to XC™ Circuit. Versions follow [semantic versioning](https://semver.org); while in Early Access (0.x), a new minor version may change how things work. Projects are upgraded automatically when they open.
 
-## Unreleased
+## 0.4.0
+
+A major upgrade across the editor, Discord & Fluxer blocks, live multiplayer, security and performance:
+
+- **Discord 2025–2026 & Fluxer 3.5 blocks**: new modal inputs (Radio Groups, Checkbox Groups, Checkboxes, File Upload `file_types`), Components V2 in webhooks, Voice Channel Status, Pause Invites & DMs, Search Messages, gradient/holographic roles, forwarded snapshots, and Fluxer 3.5 Stage channels, Announcements, Forums & self-hosted discovery — **282 bundled blocks** in total.
+- **Multiplayer Live Session overhaul**: live 2-way Builder sync (Embed, Layout, Modal, Canvas & Slash Commands), peer presence indicators across the sidebar, canvas and status bar, role-based permissions (`Viewer`, `Editor`, `Co-host`, `Custom`), Session Lock, Pause guest edits, live access requests, and a shared Activity Log with Jump-to-Peer.
+- **Calmer, faster desktop interface**: Inter & JetBrains Mono typography, unified **Local | Remote** Console, all config views as in-app tabs with sticky centered top action headers, remembered open builders/tabs/floating windows per project, stay-open toggle menus, and non-blocking native file pickers across Linux, Windows and macOS.
+- **Architecture, security & standalone MCP**: modularized 8-crate Rust workspace, modular Node.js runtime & Host, standalone `xc-circuit-mcp` binary, hardened SSRF/redaction/AEAD/plugin verification, and upgraded `egui` 0.38, `git2` 0.22, `oxc` 0.163, `discord.js` ^14.28.1 and `@fluxerjs/core` ^3.5.0.
+- **Refreshed documentation & visual showcase**: updated guides, a new Visual Builders guide, and 26 fresh GPU-rendered UI screenshots.
 
 ### Added
 - **Remember open Builders, config tabs and floating windows**: XC Circuit now remembers open Embed, Layout, Modal, Canvas and Slash Command Builders, *Bot Settings* (including the active page), *Remote*, *Git*, *Host*, *Live session*, *Export*, and floating or popped-out windows per project across restarts and project switches, keeping your last active tab focused instead of resetting to the first workspace.
@@ -44,7 +52,7 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
   - Pinned resolved DNS IPs on outbound `HTTP Request` calls to close DNS-rebinding SSRF gaps, and confined Layout/Canvas file attachments inside the project folder.
   - Hardened secret redaction across logs, errors, wire values and remote consoles (including JSON-escaped and truncated forms), and hardened exported `.env` and SQLite/database handling.
   - Bound vault and live-session AEAD encryption to context metadata, hardened SFTP and Calagopus uploads, and validated project/workspace IDs and plugin paths.
-  - Hardened the XC Circuit Host (`0.3.3`) against URL/path confusion, oversized WebSocket frames, untrusted proxy headers and revoked devices.
+  - Hardened the XC Circuit Host (`0.4.0`) against URL/path confusion, oversized WebSocket frames, untrusted proxy headers and revoked devices.
   - Isolated MCP `run_script` execution, protected private bot settings, and verified trusted project plugins by content digest.
   - Bumped Vite in `docs/` to `^6.4.6` (GHSA-p4f5-76q4-ffq7).
 
