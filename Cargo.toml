@@ -17,6 +17,7 @@ circuit-dock = { path = "crates/circuit-dock" }
 circuit-mcp = { path = "crates/circuit-mcp" }
 circuit-plugins = { path = "crates/circuit-plugins" }
 circuit-runner = { path = "crates/circuit-runner" }
+circuit-schemas = { path = "crates/circuit-schemas" }
 circuit-sync = { path = "crates/circuit-sync" }
 
 anyhow = "1"

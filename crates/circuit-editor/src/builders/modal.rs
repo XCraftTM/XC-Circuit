@@ -11,6 +11,13 @@
 use eframe::egui::{self, Color32, Frame, Margin, RichText, ScrollArea, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
+use circuit_schemas::components::{
+    MAX_MODAL_HINT as MAX_HINT, MAX_MODAL_PARTS as MAX_PARTS, MAX_MODAL_QUESTION as MAX_QUESTION,
+    MAX_MODAL_TEXT_TOTAL as MAX_TEXT_TOTAL, MAX_MODAL_TITLE as MAX_TITLE, is_select, kind,
+    modal_input_of as input_of,
+};
+pub use circuit_schemas::components::{modal_answer_ids as answer_ids, modal_parts as parts};
+
 use crate::builders::json_view::{self, JsonText};
 use crate::builders::layout::{card, discord, label_column, line, list_mut, list_of, markdown, number, select_editor, text_area, text_of, ty};
 use crate::editor::Editor;
@@ -18,28 +25,6 @@ use crate::i18n::n;
 use crate::ui::dialog::{self, Part};
 use crate::ui::kit;
 use crate::ui::theme::Theme;
-
-/// Discord's numbers for the parts of a form.
-mod kind {
-    pub const ROW: u64 = 1;
-    pub const STRING_SELECT: u64 = 3;
-    pub const TEXT_INPUT: u64 = 4;
-    pub const TEXT: u64 = 10;
-    pub const LABEL: u64 = 18;
-    pub const FILE_UPLOAD: u64 = 19;
-    pub const RADIO_GROUP: u64 = 21;
-    pub const CHECKBOX_GROUP: u64 = 22;
-    pub const CHECKBOX: u64 = 23;
-    /// User, role, user-or-role and channel menus.
-    pub const PICKERS: [u64; 4] = [5, 6, 7, 8];
-}
-
-/// Discord's limits for a form.
-const MAX_PARTS: usize = 5;
-const MAX_TITLE: usize = 45;
-const MAX_QUESTION: usize = 45;
-const MAX_HINT: usize = 100;
-const MAX_TEXT_TOTAL: usize = 4000;
 
 /// What can be added to a form.
 const ADDABLE: [(&str, &str); 7] = [
@@ -55,20 +40,6 @@ const ADDABLE: [(&str, &str); 7] = [
 const STYLES: [(u64, &str); 2] = [(1, n("One line")), (2, n("Several lines"))];
 
 // ---- The JSON ---------------------------------------------------------------
-
-/// A form's parts: questions and texts.
-pub fn parts(form: &Value) -> &[Value] {
-    list_of(form, "components")
-}
-
-fn is_select(c: &Value) -> bool {
-    ty(c) == kind::STRING_SELECT || kind::PICKERS.contains(&ty(c))
-}
-
-/// The input of a question: its text input, menu or upload.
-fn input_of(c: &Value) -> Option<&Value> {
-    (ty(c) == kind::LABEL).then(|| c.get("component")).flatten()
-}
 
 /// A form from JSON: Discord's modal (`custom_id`, `title`, `components`), or
 /// the list of components alone. Text inputs in rows (the older way) become
@@ -107,11 +78,6 @@ pub fn from_json(v: &Value) -> Result<Value, String> {
         }
     }
     Ok(form)
-}
-
-/// The ids of the answers, in order, as Modal Submitted gives them.
-pub fn answer_ids(form: &Value) -> Vec<String> {
-    parts(form).iter().filter_map(input_of).map(|i| text_of(i, "custom_id").to_string()).filter(|id| !id.is_empty()).collect()
 }
 
 /// Everything Discord would refuse the form for.

@@ -7,236 +7,29 @@
 
 use eframe::egui::{self, Align, Color32, CursorIcon, FontId, Id, Mesh, Painter, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ui::kit;
+pub use circuit_schemas::canvas::{CanvasData, Layer, shown};
+
 use crate::editor::Editor;
 use crate::i18n::n;
 use crate::ui::dialog::{self, Part};
+use crate::ui::kit;
 use crate::ui::theme::{Theme, hex_color};
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct CanvasData {
-    pub width: f32,
-    pub height: f32,
-    /// A colour, or empty for a see-through background.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub background: String,
-    /// Bottom first: later layers are drawn over earlier ones.
-    pub layers: Vec<Layer>,
-    /// What `${…}` shows in the preview, by expression: `user.username` → `Alex`.
-    #[serde(skip_serializing_if = "IndexMap::is_empty")]
-    pub samples: IndexMap<String, String>,
-}
-
-impl Default for CanvasData {
-    fn default() -> Self {
-        CanvasData { width: 934.0, height: 282.0, background: "#1E1F22".into(), layers: Vec::new(), samples: IndexMap::new() }
-    }
-}
-
-/// One layer. Which keys matter depends on `kind`: `rect`, `circle`,
-/// `image`, `text` or `bar`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Layer {
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub name: String,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    /// 0 to 100; none is 100.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f32>,
-    #[serde(skip_serializing_if = "is_false")]
-    pub hidden: bool,
-    #[serde(skip_serializing_if = "is_false")]
-    pub locked: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub color: String,
-    /// A second colour makes a gradient, at `angle` degrees.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub color2: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub angle: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub radius: Option<f32>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub outline: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outline_width: Option<f32>,
-    /// Pictures: a web address, file path or `${…}`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub src: String,
-    /// Pictures: `rect`, `rounded` or `circle`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub shape: String,
-    /// Pictures: `cover`, `contain` or `stretch`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub fit: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub text: String,
-    /// Texts: `regular`, `bold` or `mono`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub font: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size: Option<f32>,
-    /// Texts: `left`, `center` or `right` within the width.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub align: String,
-    #[serde(skip_serializing_if = "is_false")]
-    pub shadow: bool,
-    /// Texts: one line, made smaller until it fits the width.
-    #[serde(skip_serializing_if = "is_false")]
-    pub shrink: bool,
-    /// Bars: how full, out of `max`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub value: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub max: String,
-    /// Bars: the colour of the empty part.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub back: String,
-}
 
 /// The kinds of layer, with what the builder calls them.
 pub const KINDS: [(&str, &str); 5] = [("rect", n("Shape")), ("circle", n("Circle")), ("image", n("Picture")), ("text", n("Text")), ("bar", n("Bar"))];
 
-impl Layer {
-    pub fn new(kind: &str, d: &CanvasData) -> Layer {
-        let (w, h) = (d.width, d.height);
-        let mut l = Layer { kind: kind.into(), ..Default::default() };
-        match kind {
-            "rect" => {
-                (l.x, l.y, l.w, l.h) = (w * 0.25, h * 0.25, w * 0.5, h * 0.5);
-                (l.color, l.radius) = ("#2B2D31".into(), Some(16.0));
-            }
-            "circle" => {
-                let s = w.min(h) * 0.4;
-                (l.x, l.y, l.w, l.h) = ((w - s) / 2.0, (h - s) / 2.0, s, s);
-                l.color = "#00D8F0".into();
-            }
-            "image" => {
-                let s = w.min(h) * 0.6;
-                (l.x, l.y, l.w, l.h) = ((w - s) / 2.0, (h - s) / 2.0, s, s);
-                (l.src, l.shape, l.fit) = ("${user.displayAvatarURL({ extension: 'png', size: 256 })}".into(), "circle".into(), "cover".into());
-            }
-            "bar" => {
-                (l.x, l.y, l.w, l.h) = (w * 0.1, h * 0.7, w * 0.8, 30.0);
-                (l.value, l.max, l.color, l.back, l.radius) = ("${xp}".into(), "100".into(), "#00D8F0".into(), "#3F4147".into(), Some(15.0));
-            }
-            _ => {
-                (l.x, l.y, l.w, l.h) = (w * 0.1, h * 0.4, w * 0.8, 0.0);
-                (l.text, l.size, l.color, l.font) = ("Hello ${user.username}".into(), Some(40.0), "#FFFFFF".into(), "bold".into());
-            }
-        }
-        l
+/// The name shown in the layer list.
+pub fn layer_title(layer: &Layer) -> String {
+    if !layer.name.trim().is_empty() {
+        return layer.name.clone();
     }
-
-    /// The name shown in the layer list.
-    pub fn title(&self) -> String {
-        if !self.name.trim().is_empty() {
-            return self.name.clone();
-        }
-        let kind = KINDS.iter().find(|(k, _)| *k == self.kind).map(|(_, n)| crate::i18n::t(n)).unwrap_or("?");
-        match self.kind.as_str() {
-            "text" if !self.text.is_empty() => format!("{kind}: {}", self.text.chars().take(24).collect::<String>()),
-            _ => kind.to_string(),
-        }
+    let kind = KINDS.iter().find(|(k, _)| *k == layer.kind).map(|(_, n)| crate::i18n::t(n)).unwrap_or("?");
+    match layer.kind.as_str() {
+        "text" if !layer.text.is_empty() => format!("{kind}: {}", layer.text.chars().take(24).collect::<String>()),
+        _ => kind.to_string(),
     }
-}
-
-impl CanvasData {
-    pub fn from_value(v: &Value) -> CanvasData {
-        serde_json::from_value(v.clone()).unwrap_or_default()
-    }
-
-    pub fn to_value(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
-    }
-
-    /// Every `${…}` in the layers, in order, once each.
-    pub fn expressions(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut add = |s: &str| {
-            for e in expressions_in(s) {
-                if !out.contains(&e) {
-                    out.push(e);
-                }
-            }
-        };
-        add(&self.background);
-        for l in &self.layers {
-            for s in [&l.text, &l.src, &l.value, &l.max, &l.color, &l.color2, &l.back, &l.outline] {
-                add(s);
-            }
-        }
-        out
-    }
-}
-
-/// The expressions of the `${…}` in `s`.
-pub fn expressions_in(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = s;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        let mut depth = 0;
-        let mut end = None;
-        for (i, c) in after.char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' if depth == 0 => {
-                    end = Some(i);
-                    break;
-                }
-                '}' => depth -= 1,
-                _ => {}
-            }
-        }
-        let Some(end) = end else { break };
-        out.push(after[..end].trim().to_string());
-        rest = &after[end + 1..];
-    }
-    out
-}
-
-/// `s` as the preview shows it: each `${…}` as its preview value, or else its expression.
-pub fn shown(s: &str, samples: &IndexMap<String, String>) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    for e in expressions_in(s) {
-        let start = rest.find("${").unwrap_or(rest.len());
-        out.push_str(&rest[..start]);
-        out.push_str(samples.get(&e).map(String::as_str).filter(|v| !v.is_empty()).unwrap_or(&e));
-        // Past this ${…}: its closing brace is the first one that balances it.
-        let after = &rest[start + 2..];
-        let mut depth = 0;
-        let mut cut = after.len();
-        for (i, c) in after.char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' if depth == 0 => {
-                    cut = i + 1;
-                    break;
-                }
-                '}' => depth -= 1,
-                _ => {}
-            }
-        }
-        rest = &after[cut..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// A colour of the design: hex, or a `${…}` whose preview value is one.
@@ -775,7 +568,7 @@ fn left_panel(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit, icons: &Icons) 
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.set_min_height(22.0);
-                    let title = RichText::new(l.title()).size(12.5).color(if l.hidden { theme.text_muted } else { theme.text });
+                    let title = RichText::new(layer_title(l)).size(12.5).color(if l.hidden { theme.text_muted } else { theme.text });
                     if ui.add(egui::Label::new(title).truncate().sense(Sense::click())).clicked() {
                         action = Some((i, "select"));
                     }
@@ -996,7 +789,7 @@ fn properties(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit) {
     let l = &mut edit.draft.layers[i];
     let kind = KINDS.iter().find(|(k, _)| *k == l.kind).map(|(_, n)| crate::i18n::t(n)).unwrap_or("?");
     kit::section(ui, theme, kind);
-    let hint = l.title();
+    let hint = layer_title(l);
     labelled(ui, theme, t!("Name"), |ui| ui.add(crate::ui::kit::TextLine::new(&mut l.name).hint(hint).width(280.0)));
     ui.add_space(4.0);
     egui::Grid::new("canvas-box").num_columns(4).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
@@ -1110,6 +903,7 @@ fn gradient(ui: &mut Ui, theme: &Theme, l: &mut Layer, id: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use circuit_schemas::canvas::expressions_in;
 
     /// The preview reads a colour as the bot does: six digits are hex, with
     /// or without #; another whole number is the colour's number.

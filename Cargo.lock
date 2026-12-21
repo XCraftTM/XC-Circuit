@@ -873,6 +873,7 @@ dependencies = [
  "circuit-mcp",
  "circuit-plugins",
  "circuit-runner",
+ "circuit-schemas",
  "circuit-sync",
  "dirs",
  "eframe",
@@ -952,6 +953,15 @@ dependencies = [
  "tungstenite",
  "ureq",
  "webpki-roots",
+]
+
+[[package]]
+name = "circuit-schemas"
+version = "0.3.3"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

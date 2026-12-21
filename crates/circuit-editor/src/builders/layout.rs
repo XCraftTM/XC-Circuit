@@ -11,34 +11,20 @@ use std::path::Path;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Frame, Margin, RichText, ScrollArea, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
-use crate::ui::kit;
-use crate::ui::dialog::{self, Part};
+use circuit_schemas::components::{
+    MAX_V2_COMPONENTS as MAX_COMPONENTS, MAX_V2_TEXT as MAX_TEXT,
+    component_count as count, component_text_len as text_len, is_select, kind, object_mut,
+};
+pub use circuit_schemas::components::{
+    components, layout_to_json as to_json, list_mut, list_of, text_of, ty,
+};
+
+use crate::builders::json_view::{self, JsonText};
 use crate::editor::Editor;
 use crate::i18n::n;
-use crate::builders::json_view::{self, JsonText};
+use crate::ui::dialog::{self, Part};
+use crate::ui::kit;
 use crate::ui::theme::Theme;
-
-/// Discord's numbers for component types.
-mod kind {
-    pub const ROW: u64 = 1;
-    pub const BUTTON: u64 = 2;
-    pub const STRING_SELECT: u64 = 3;
-    pub const SECTION: u64 = 9;
-    pub const TEXT: u64 = 10;
-    pub const THUMBNAIL: u64 = 11;
-    pub const GALLERY: u64 = 12;
-    pub const FILE: u64 = 13;
-    pub const SEPARATOR: u64 = 14;
-    pub const CONTAINER: u64 = 17;
-    /// User, role, user-or-role and channel menus.
-    pub const PICKERS: [u64; 4] = [5, 6, 7, 8];
-}
-
-/// The message flag that switches a message to Components V2.
-pub const IS_COMPONENTS_V2: u64 = 1 << 15;
-/// Discord's limits for one message.
-const MAX_COMPONENTS: usize = 40;
-const MAX_TEXT: usize = 4000;
 
 /// What can be added to a message or a container.
 const ADDABLE: [(&str, &str); 8] = [
@@ -71,48 +57,6 @@ const CHANNEL_TYPES: [(u64, &str); 10] = [
 ];
 
 // ---- The JSON ---------------------------------------------------------------
-
-pub(crate) fn ty(v: &Value) -> u64 {
-    v.get("type").and_then(Value::as_u64).unwrap_or(0)
-}
-
-pub(crate) fn text_of<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-pub(crate) fn list_of<'a>(v: &'a Value, key: &str) -> &'a [Value] {
-    v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
-}
-
-/// The list under `key`, made if missing.
-pub(crate) fn list_mut<'a>(v: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
-    if !v.get(key).is_some_and(Value::is_array) {
-        v[key] = json!([]);
-    }
-    v[key].as_array_mut().unwrap()
-}
-
-/// The object under `key` (such as `media`), made if missing.
-fn object_mut<'a>(v: &'a mut Value, key: &str) -> &'a mut Value {
-    if !v.get(key).is_some_and(Value::is_object) {
-        v[key] = json!({});
-    }
-    &mut v[key]
-}
-
-/// A layout's top-level components.
-pub fn components(layout: &Value) -> &[Value] {
-    list_of(layout, "components")
-}
-
-fn is_select(c: &Value) -> bool {
-    ty(c) == kind::STRING_SELECT || kind::PICKERS.contains(&ty(c))
-}
-
-/// The layout as the JSON of a whole message, as Discord's docs show it.
-pub fn to_json(layout: &Value) -> Value {
-    json!({ "flags": IS_COMPONENTS_V2, "components": components(layout) })
-}
 
 /// A layout from pasted JSON: a message with `components`, or the list alone.
 pub fn from_json(v: &Value) -> Result<Value, String> {
@@ -163,16 +107,6 @@ pub(crate) fn shape_problem(list: &[Value]) -> Option<String> {
         }
     }
     None
-}
-
-/// How many components Discord counts: every one, nested ones included.
-fn count(list: &[Value]) -> usize {
-    list.iter().map(|c| 1 + count(list_of(c, "components")) + usize::from(c.get("accessory").is_some())).sum()
-}
-
-/// The length of all text in Text components.
-fn text_len(list: &[Value]) -> usize {
-    list.iter().map(|c| text_of(c, "content").chars().count() + text_len(list_of(c, "components"))).sum()
 }
 
 /// Everything Discord would refuse the message for.

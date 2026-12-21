@@ -18,6 +18,7 @@ circuit-dock.workspace = true
 circuit-mcp.workspace = true
 circuit-plugins.workspace = true
 circuit-runner.workspace = true
+circuit-schemas.workspace = true
 circuit-sync.workspace = true
 anyhow.workspace = true
 arboard = "3"

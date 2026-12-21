@@ -1,126 +1,19 @@
 //! The Slash Command Builder: edits the project's `data.slashCommands`.
 //! Each command can also be edited as the JSON Discord stores it.
 
-use std::collections::BTreeMap;
-
 use eframe::egui::{self, Color32, Frame, Margin, RichText, ScrollArea, Stroke, Ui, vec2};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::ui::kit;
-use crate::ui::dialog::{self, Part};
+use circuit_schemas::locales::LocaleMap as Locales;
+pub use circuit_schemas::slash::{Choice, DATA_KEY, FOLDERS_KEY, SlashCommand, SlashOption};
+
+use crate::builders::json_view::{self, JsonText};
+use crate::builders::locales::{self};
 use crate::editor::{Editor, Level};
 use crate::i18n::n;
-use crate::builders::json_view::{self, JsonText};
-use crate::builders::locales::{self, Localized};
+use crate::ui::dialog::{self, Part};
+use crate::ui::kit;
 use crate::ui::theme::Theme;
-
-pub const DATA_KEY: &str = "slashCommands";
-/// The side bar's folders for slash commands, in their order (kept while empty).
-pub const FOLDERS_KEY: &str = "slashFolders";
-
-type Locales = BTreeMap<String, Localized>;
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct SlashCommand {
-    /// One word, or two or three for a subcommand: "ticket open". A name that
-    /// others continue ("ticket", "ticket admin") holds that command's or
-    /// group's description and translations.
-    pub name: String,
-    pub description: String,
-    /// The name and description in other languages (a subcommand's name is its last word).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub locales: Locales,
-    pub options: Vec<SlashOption>,
-    /// Permissions people need to see and use it (discord.js flag names); none: everyone.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub permissions: Vec<String>,
-    /// Where it can be used: "guild", "botDm", "privateChannel".
-    pub contexts: Vec<String>,
-    /// How the bot must be added for it: "guild" (to the server), "user" (to an
-    /// account, so it works everywhere). None: Discord's default, servers.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub installs: Vec<String>,
-    /// Only usable in age-restricted channels.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub nsfw: bool,
-    /// The side bar folder it is listed in (on every entry of a command).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    /// Turned off: not registered with Discord, so it can't be used (on
-    /// every entry of a command).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub disabled: bool,
-    /// Older projects had one permission, and DMs on or off.
-    #[serde(skip_serializing)]
-    permission: String,
-    #[serde(skip_serializing)]
-    dm: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct SlashOption {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub description: String,
-    pub required: bool,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub locales: Locales,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<Choice>,
-    /// Numbers: the smallest and largest value allowed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
-    /// Text: the shortest and longest length allowed.
-    #[serde(rename = "minLength", skip_serializing_if = "Option::is_none")]
-    pub min_length: Option<u32>,
-    #[serde(rename = "maxLength", skip_serializing_if = "Option::is_none")]
-    pub max_length: Option<u32>,
-    /// Channels: the kinds that can be picked; none: all.
-    #[serde(rename = "channelTypes", skip_serializing_if = "Vec::is_empty")]
-    pub channel_types: Vec<String>,
-    /// Files (attachments): allowed file types (up to 10: image, video, audio, .pdf, MIME).
-    #[serde(rename = "fileTypes", skip_serializing_if = "Vec::is_empty")]
-    pub file_types: Vec<String>,
-    /// Suggestions come from an Autocomplete block while people type.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub autocomplete: bool,
-}
-
-impl Default for SlashOption {
-    fn default() -> Self {
-        SlashOption {
-            name: String::new(),
-            kind: "string".into(),
-            description: String::new(),
-            required: false,
-            locales: Locales::new(),
-            choices: Vec::new(),
-            min: None,
-            max: None,
-            min_length: None,
-            max_length: None,
-            channel_types: Vec::new(),
-            file_types: Vec::new(),
-            autocomplete: false,
-        }
-    }
-}
-
-/// A fixed answer to an option: the name people see and the value the bot gets.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Choice {
-    pub name: String,
-    pub value: Value,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub locales: Locales,
-}
 
 /// Discord's permissions: the discord.js flag name, its name in Discord and its bit.
 /// A permission by Discord's flag name: what to call it, and its bit.
@@ -233,21 +126,7 @@ pub struct SlashEdit {
 
 /// Brings commands saved by older versions up to date.
 fn upgrade(c: &mut SlashCommand) {
-    if c.permissions.is_empty() && !c.permission.is_empty() {
-        c.permissions.push(std::mem::take(&mut c.permission));
-    }
-    if c.contexts.is_empty() {
-        c.contexts = if c.dm { vec!["guild".into(), "botDm".into()] } else { vec!["guild".into()] };
-    }
-    for o in &mut c.options {
-        // Text options used Max for their length.
-        if o.kind == "string" {
-            if o.max_length.is_none() {
-                o.max_length = o.max.map(|m| m.max(1.0) as u32);
-            }
-            (o.min, o.max) = (None, None);
-        }
-    }
+    c.upgrade();
 }
 
 pub fn load(ed: &Editor) -> Vec<SlashCommand> {
@@ -1722,5 +1601,14 @@ mod tests {
         let mut big = vec![cmd("big", vec![])];
         big.extend((0..4).map(|i| SlashCommand { description: "y".repeat(100), ..cmd(&format!("big s{i}"), (0..25).map(|j| long(&format!("o{j}"))).collect()) }));
         assert!(problems(&big).iter().any(|p| p.contains("Discord takes 8000 per command")), "{:?}", problems(&big));
+    }
+
+    #[test]
+    fn protocol_tables_match_circuit_schemas() {
+        assert_eq!(PERMISSIONS.iter().map(|&(n, _, b)| (n, b)).collect::<Vec<_>>(), circuit_schemas::slash::PERMISSION_BITS);
+        assert_eq!(CONTEXTS.iter().map(|&(n, c, _)| (n, c)).collect::<Vec<_>>(), circuit_schemas::slash::CONTEXT_CODES);
+        assert_eq!(INSTALLS.iter().map(|&(n, c, _)| (n, c)).collect::<Vec<_>>(), circuit_schemas::slash::INSTALL_CODES);
+        assert_eq!(CHANNEL_TYPES.iter().map(|&(n, c, _)| (n, c)).collect::<Vec<_>>(), circuit_schemas::slash::CHANNEL_TYPE_CODES);
+        assert_eq!(KINDS.iter().map(|&(n, _, c)| (n, c)).collect::<Vec<_>>(), circuit_schemas::slash::OPTION_KIND_CODES);
     }
 }

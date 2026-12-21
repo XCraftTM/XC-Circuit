@@ -3,73 +3,28 @@
 
 
 use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, RichText, ScrollArea, Stroke, Ui, pos2, vec2};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
-use crate::ui::kit;
-use crate::ui::dialog::{self, Part};
-use crate::editor::Editor;
+use circuit_schemas::embed::{
+    EmbedParseError, MAX_AUTHOR, MAX_DESCRIPTION, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS,
+    MAX_FOOTER, MAX_TITLE, MAX_TOTAL,
+};
+pub use circuit_schemas::embed::{EmbedData, EmbedField, FooterData, NameIcon};
+
 use crate::builders::json_view::{self, JsonText};
 use crate::builders::markdown::{Kind, Marked};
+use crate::editor::Editor;
+use crate::ui::dialog::{self, Part};
+use crate::ui::kit;
 use crate::ui::theme::{Theme, hex_color};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct EmbedData {
-    pub color: String,
-    pub title: String,
-    pub url: String,
-    pub description: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<NameIcon>,
-    pub fields: Vec<EmbedField>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub footer: Option<FooterData>,
-    pub image: String,
-    pub thumbnail: String,
-    /// Show when the message was sent, next to the footer.
-    pub timestamp: bool,
-    /// A set time to show instead: a date such as 2026-12-24T18:00:00Z, or a `${…}`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub time: String,
+/// Localized parse wrapper around [`EmbedData::from_discord`].
+pub fn from_discord_localized(v: &Value) -> Result<EmbedData, String> {
+    EmbedData::from_discord(v).map_err(|err| match err {
+        EmbedParseError::NoEmbeds => t!("the message has no embeds").to_string(),
+        EmbedParseError::NotAnObject => t!("paste an embed object { … }").to_string(),
+    })
 }
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct NameIcon {
-    pub name: String,
-    pub icon: String,
-    /// The page the author's name links to.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub url: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct FooterData {
-    pub text: String,
-    pub icon: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct EmbedField {
-    pub name: String,
-    pub value: String,
-    pub inline: bool,
-}
-
-/// Discord's limits for an embed (characters; `${…}` isn't counted, as it's
-/// only known when the bot runs).
-const MAX_TITLE: usize = 256;
-const MAX_DESCRIPTION: usize = 4096;
-const MAX_FIELDS: usize = 25;
-const MAX_FIELD_NAME: usize = 256;
-const MAX_FIELD_VALUE: usize = 1024;
-const MAX_FOOTER: usize = 2048;
-const MAX_AUTHOR: usize = 256;
-/// All of title, description, fields, footer and author together.
-const MAX_TOTAL: usize = 6000;
 
 /// Everything Discord would refuse the embed for.
 pub fn problems(e: &EmbedData) -> Vec<String> {
@@ -129,102 +84,6 @@ pub fn problems(e: &EmbedData) -> Vec<String> {
     }
     out.dedup();
     out
-}
-
-impl EmbedData {
-    pub fn from_value(v: &Value) -> EmbedData {
-        serde_json::from_value(v.clone()).unwrap_or_default()
-    }
-
-    pub fn to_value(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
-    }
-
-    /// The embed as Discord's JSON. "When it's sent" is written as `"timestamp": "now"`.
-    pub fn to_discord(&self) -> Value {
-        let mut out = Map::new();
-        let mut put = |k: &str, v: Value| {
-            out.insert(k.into(), v);
-        };
-        for (k, v) in [("title", &self.title), ("description", &self.description), ("url", &self.url)] {
-            if !v.is_empty() {
-                put(k, json!(v));
-            }
-        }
-        if let Some(c) = hex_color(&self.color) {
-            put("color", json!(((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32));
-        }
-        if let Some(a) = &self.author {
-            let mut m = json!({ "name": a.name });
-            if !a.url.is_empty() {
-                m["url"] = json!(a.url);
-            }
-            if !a.icon.is_empty() {
-                m["icon_url"] = json!(a.icon);
-            }
-            put("author", m);
-        }
-        if !self.fields.is_empty() {
-            put("fields", self.fields.iter().map(|f| json!({ "name": f.name, "value": f.value, "inline": f.inline })).collect());
-        }
-        if !self.image.is_empty() {
-            put("image", json!({ "url": self.image }));
-        }
-        if !self.thumbnail.is_empty() {
-            put("thumbnail", json!({ "url": self.thumbnail }));
-        }
-        if let Some(f) = &self.footer {
-            let mut m = json!({ "text": f.text });
-            if !f.icon.is_empty() {
-                m["icon_url"] = json!(f.icon);
-            }
-            put("footer", m);
-        }
-        if !self.time.is_empty() {
-            put("timestamp", json!(self.time));
-        } else if self.timestamp {
-            put("timestamp", json!("now"));
-        }
-        Value::Object(out)
-    }
-
-    /// An embed in Discord's JSON, or a whole message with `embeds` (its first one).
-    pub fn from_discord(v: &Value) -> Result<EmbedData, String> {
-        let v = match v.get("embeds").and_then(Value::as_array) {
-            Some(list) => list.first().ok_or_else(|| t!("the message has no embeds").to_string())?,
-            None => v,
-        };
-        if !v.is_object() {
-            return Err(t!("paste an embed object { … }").into());
-        }
-        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        let url_of = |k: &str| v.get(k).map(|i| s(i, "url")).unwrap_or_default();
-        let color = match v.get("color") {
-            Some(Value::Number(n)) => format!("#{:06X}", n.as_u64().unwrap_or(0) & 0xFF_FFFF),
-            Some(Value::String(c)) => c.clone(),
-            _ => String::new(),
-        };
-        let time = s(v, "timestamp");
-        Ok(EmbedData {
-            color,
-            title: s(v, "title"),
-            url: s(v, "url"),
-            description: s(v, "description"),
-            author: v.get("author").map(|a| NameIcon { name: s(a, "name"), icon: s(a, "icon_url"), url: s(a, "url") }),
-            fields: v
-                .get("fields")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|f| EmbedField { name: s(f, "name"), value: s(f, "value"), inline: f.get("inline").and_then(Value::as_bool).unwrap_or(false) })
-                .collect(),
-            footer: v.get("footer").map(|f| FooterData { text: s(f, "text"), icon: s(f, "icon_url") }),
-            image: url_of("image"),
-            thumbnail: url_of("thumbnail"),
-            timestamp: time == "now",
-            time: if time == "now" { String::new() } else { time },
-        })
-    }
 }
 
 // Discord's own colors, so the preview looks like the real thing in every theme.
@@ -529,7 +388,7 @@ fn form_column(ui: &mut Ui, theme: &Theme, edit: &mut EmbedEdit, values: Option<
     if let Some(jt) = &mut edit.json {
         let help = t!("The embed as Discord's JSON. Edit it, or paste an embed or a whole message (from an embed generator, say); it applies as soon as it is valid. \"timestamp\": \"now\" shows when it's sent.");
         if let Some(v) = json_view::editor(ui, theme, ui.scope_id().with("embed-json"), jt, help) {
-            match EmbedData::from_discord(&v) {
+            match from_discord_localized(&v) {
                 Ok(e) => edit.draft = e,
                 Err(e) => jt.error = Some(e),
             }
@@ -701,6 +560,7 @@ fn preview_message(ui: &mut Ui, theme: &Theme, e: &EmbedData, bot: Option<&crate
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// "A set time" picked in one embed's builder doesn't carry over to the
     /// next embed: its "When it's sent" stays.

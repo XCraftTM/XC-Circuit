@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, RichText, Ui, vec2};
-use serde::{Deserialize, Serialize};
 
-use crate::ui::kit;
+pub use circuit_schemas::locales::{Localized, from_discord, to_discord};
+
 use crate::i18n::n;
+use crate::ui::kit;
 use crate::ui::theme::Theme;
 
 /// The languages Discord can show, by its locale code.
@@ -52,15 +53,6 @@ pub fn locale_label(code: &str) -> String {
         Some((c, name)) => format!("{} · {c}", crate::i18n::t(name)),
         None => code.to_string(),
     }
-}
-
-/// A name (and description) in one language.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Localized {
-    pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub description: String,
 }
 
 /// The Translations list: one row per language, with a name and (when
@@ -147,30 +139,11 @@ pub fn problems(map: &BTreeMap<String, Localized>, description: bool, max_name: 
     out
 }
 
-/// The JSON form Discord uses: `{ "de": "…" }` from each translation's name or description.
-pub fn to_discord(map: &BTreeMap<String, Localized>, description: bool) -> Option<serde_json::Value> {
-    let out: serde_json::Map<String, serde_json::Value> = map
-        .iter()
-        .map(|(c, l)| (c.clone(), if description { &l.description } else { &l.name }))
-        .filter(|(_, s)| !s.is_empty())
-        .map(|(c, s)| (c, serde_json::Value::from(s.clone())))
-        .collect();
-    (!out.is_empty()).then_some(serde_json::Value::Object(out))
-}
-
-/// Reads Discord's `name_localizations` and `description_localizations` back.
-pub fn from_discord(names: Option<&serde_json::Value>, descriptions: Option<&serde_json::Value>) -> BTreeMap<String, Localized> {
-    let mut out: BTreeMap<String, Localized> = BTreeMap::new();
-    for (v, is_desc) in [(names, false), (descriptions, true)] {
-        for (code, text) in v.and_then(|v| v.as_object()).into_iter().flatten() {
-            let Some(text) = text.as_str() else { continue };
-            let entry = out.entry(code.clone()).or_default();
-            if is_desc {
-                entry.description = text.into();
-            } else {
-                entry.name = text.into();
-            }
-        }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn locale_table_matches_schema_codes() {
+        let codes: Vec<&str> = super::DISCORD_LOCALES.iter().map(|(c, _)| *c).collect();
+        assert_eq!(codes, circuit_schemas::locales::DISCORD_LOCALE_CODES);
     }
-    out
 }
