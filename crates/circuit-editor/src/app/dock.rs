@@ -196,14 +196,8 @@ impl DockViewer<Tab> for Viewer<'_> {
         // with the closed tab, for Ctrl+Shift+T.
         let mut draft = Draft::None;
         match tab {
-            Tab::Builder(kind, id) => {
-                use crate::builders::take;
-                draft = match kind {
-                    Kind::Embed => take(&mut self.ed.embed_edits, *id).map_or(Draft::None, Draft::Embed),
-                    Kind::Layout => take(&mut self.ed.layout_edits, *id).map_or(Draft::None, Draft::Layout),
-                    Kind::Modal => take(&mut self.ed.modal_edits, *id).map_or(Draft::None, Draft::Modal),
-                    Kind::Canvas => take(&mut self.ed.canvas_edits, *id).map_or(Draft::None, Draft::Canvas),
-                };
+            Tab::Builder(_, id) => {
+                draft = self.ed.builders.take(*id).map_or(Draft::None, Draft::Builder);
             }
             Tab::SlashCommands => draft = self.ed.slash_edit.take().map_or(Draft::None, Draft::Slash),
             Tab::BotSettings => draft = self.bot.settings.take().map_or(Draft::None, Draft::BotSettings),

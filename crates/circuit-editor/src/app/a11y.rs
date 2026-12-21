@@ -248,7 +248,7 @@ fn every_builder_names_its_controls() {
     look(&h, "Embed Builder", &mut missing);
     {
         let ed = &mut h.state_mut().ed;
-        ed.embed_edits.clear();
+        ed.builders.clear_kind(crate::builders::Kind::Embed);
         crate::builders::layout::open(ed, &ws, "l", "layout");
     }
     settle(&mut h);
@@ -256,7 +256,7 @@ fn every_builder_names_its_controls() {
     {
         // A form with every kind of part, so each one's controls are looked at.
         let ed = &mut h.state_mut().ed;
-        ed.layout_edits.clear();
+        ed.builders.clear_kind(crate::builders::Kind::Layout);
         let form = serde_json::json!({ "title": "Apply", "custom_id": "apply", "components": [
             { "type": 10, "content": "Read this first" },
             { "type": 18, "label": "Name", "component": { "type": 4, "custom_id": "name", "style": 1 } },
@@ -264,20 +264,20 @@ fn every_builder_names_its_controls() {
             { "type": 18, "label": "Who", "component": { "type": 8, "custom_id": "where" } },
             { "type": 18, "label": "Proof", "component": { "type": 19, "custom_id": "proof" } }
         ] });
-        ed.modal_edits.push(crate::builders::modal::ModalEdit::new(&ws, "m", "form", &form));
+        ed.builders.insert(crate::builders::BuilderDraft::Modal(crate::builders::modal::ModalEdit::new(&ws, "m", "form", &form)));
     }
     settle(&mut h);
     look(&h, "Modal Builder", &mut missing);
     {
         let ed = &mut h.state_mut().ed;
-        ed.modal_edits.clear();
+        ed.builders.clear_kind(crate::builders::Kind::Modal);
         crate::builders::canvas::open(ed, &ws, "c", "canvas");
     }
     settle(&mut h);
     look(&h, "Canvas Builder", &mut missing);
     {
         let ed = &mut h.state_mut().ed;
-        ed.canvas_edits.clear();
+        ed.builders.clear_kind(crate::builders::Kind::Canvas);
         crate::builders::slash::open(ed);
     }
     settle(&mut h);
@@ -327,7 +327,7 @@ fn two_builders_of_a_kind_are_open_side_by_side() {
     let tabs = |h: &Harness<'_, CircuitApp>| h.state().dock.tabs().filter(|t| matches!(t, Tab::Builder(Kind::Layout, _))).cloned().collect::<Vec<_>>();
     let open = tabs(&h);
     assert_eq!(open.len(), 2, "{open:?}");
-    assert_eq!(h.state().ed.layout_edits.len(), 2);
+    assert_eq!(h.state().ed.builders.count(Kind::Layout), 2);
     assert!(h.state().dock.is_active(&open[1]), "the one opened last in front");
     assert!(h.query_all_by_label("Layout Builder #l").count() >= 2, "both named after their block");
 
@@ -342,7 +342,7 @@ fn two_builders_of_a_kind_are_open_side_by_side() {
 
     // Its draft goes with its tab; the other stays.
     let Tab::Builder(_, first) = open[0] else { unreachable!() };
-    h.state_mut().ed.layout_edits.retain(|e| e.id != first);
+    h.state_mut().ed.builders.remove(first);
     settle(&mut h);
     assert_eq!(tabs(&h), [open[1].clone()]);
 }

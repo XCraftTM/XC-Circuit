@@ -272,7 +272,7 @@ fn login_for_url(url: &str, host: &str) -> Login {
             return Login::default();
         }
     }
-    super::sync_login(host).map(|(user, token)| Login { user, token }).unwrap_or_default()
+    crate::bot::sync_login(host).map(|(user, token)| Login { user, token }).unwrap_or_default()
 }
 
 fn who_of(host: &str, login: &Login) -> Who {
@@ -328,7 +328,7 @@ impl GitUi {
                 _ => (Ok(None), Vec::new()),
             };
             let host = typed.or_else(|| state.as_ref().ok().and_then(|s| s.as_ref()).and_then(|s| s.remote.as_deref()).and_then(host_of));
-            let account = host.and_then(|h| super::sync_login(&h)).map(|(user, _)| if user.is_empty() { "…".to_string() } else { user });
+            let account = host.and_then(|h| crate::bot::sync_login(&h)).map(|(user, _)| if user.is_empty() { "…".to_string() } else { user });
             Done::Read(state, account, history)
         });
     }
@@ -640,14 +640,14 @@ impl GitUi {
         let Some(host) = host_of(&self.address) else { return };
         let (user, token) = (self.user.trim().to_string(), self.token.trim().to_string());
         self.token.clear();
-        self.run(Some("Signing in"), move || Done::SignedIn(super::set_sync_login(&host, &user, &token).map(|_| user).map_err(said)));
+        self.run(Some("Signing in"), move || Done::SignedIn(crate::bot::set_sync_login(&host, &user, &token).map(|_| user).map_err(said)));
     }
 
     fn sign_out(&mut self) {
         let Some(host) = host_of(&self.address) else { return };
         self.account = None;
         self.run(None, move || {
-            let _ = super::set_sync_login(&host, "", "");
+            let _ = crate::bot::set_sync_login(&host, "", "");
             Done::SignedIn(Err(String::new()))
         });
     }
@@ -811,7 +811,7 @@ impl GitUi {
                         self.run(Some("Signing in"), move || {
                             Done::SignedIn((|| {
                                 let name = github::account("https://api.github.com", &token)?;
-                                super::set_sync_login("github.com", &name, &token)?;
+                                crate::bot::set_sync_login("github.com", &name, &token)?;
                                 Ok(name)
                             })()
                             .map_err(said))

@@ -84,7 +84,7 @@ fn host_of(address: &str) -> String {
 
 /// Where the address of the paired host is noted (not a secret).
 fn note_file() -> PathBuf {
-    super::app_data_dir().join("host.json")
+    crate::bot::app_data_dir().join("host.json")
 }
 
 fn said(e: anyhow::Error) -> String {
@@ -95,10 +95,10 @@ fn said(e: anyhow::Error) -> String {
 fn save_pairing(address: &str, device: &str, name: &str, token: &str, key: Option<&VaultKey>) -> anyhow::Result<()> {
     let host = host_of(address);
     let entry = serde_json::json!({ "address": address, "device": device, "name": name, "token": token, "key": key.map(VaultKey::to_text) });
-    super::set_host_login(&host, &entry.to_string())?;
+    crate::bot::set_host_login(&host, &entry.to_string())?;
     // Share › Git… signs in at this host with the same token.
-    super::set_sync_login(&host, name, token)?;
-    let _ = std::fs::create_dir_all(super::app_data_dir());
+    crate::bot::set_sync_login(&host, name, token)?;
+    let _ = std::fs::create_dir_all(crate::bot::app_data_dir());
     std::fs::write(note_file(), serde_json::json!({ "address": address }).to_string())?;
     Ok(())
 }
@@ -108,7 +108,7 @@ fn save_pairing(address: &str, device: &str, name: &str, token: &str, key: Optio
 fn load_pairing() -> Option<(Paired, String, Option<VaultKey>)> {
     let note: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(note_file()).ok()?).ok()?;
     let address = note["address"].as_str()?.to_string();
-    let entry: serde_json::Value = serde_json::from_str(&super::host_login(&host_of(&address))?).ok()?;
+    let entry: serde_json::Value = serde_json::from_str(&crate::bot::host_login(&host_of(&address))?).ok()?;
     let key = entry["key"].as_str().and_then(|k| VaultKey::from_text(k).ok());
     let paired = Paired { address, device: entry["device"].as_str()?.into(), name: entry["name"].as_str().unwrap_or_default().into(), has_key: key.is_some() };
     Some((paired, entry["token"].as_str()?.to_string(), key))
@@ -137,7 +137,7 @@ fn computer_name() -> String {
 /// and its plugins' and databases', not the ones for uploading from this
 /// computer.
 fn travelling(ed: &Editor) -> Vec<String> {
-    super::secret_names(ed).into_iter().filter(|n| n != circuit_runner::hosting::PASSWORD && n != circuit_runner::hosting::API_KEY).collect()
+    crate::bot::secret_names(ed).into_iter().filter(|n| n != circuit_runner::hosting::PASSWORD && n != circuit_runner::hosting::API_KEY).collect()
 }
 
 impl Drop for HostUi {
@@ -311,8 +311,8 @@ impl HostUi {
             }
             if let Some((paired, _, _)) = load_pairing() {
                 let host = host_of(&paired.address);
-                let _ = super::set_host_login(&host, "");
-                let _ = super::set_sync_login(&host, "", "");
+                let _ = crate::bot::set_host_login(&host, "");
+                let _ = crate::bot::set_sync_login(&host, "", "");
             }
             let _ = std::fs::remove_file(note_file());
             Done::Unpaired

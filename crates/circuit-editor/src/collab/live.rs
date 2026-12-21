@@ -137,13 +137,13 @@ fn text_parts(text: &str, most: usize) -> Vec<String> {
 
 /// Whether a project folder is a guest's copy of a session's project.
 pub fn is_session_copy(root: &std::path::Path) -> bool {
-    root.starts_with(super::app_data_dir().join("sessions"))
+    root.starts_with(crate::bot::app_data_dir().join("sessions"))
 }
 
 /// Where a guest's copy of a session's project lives.
 fn guest_folder(invite: &str) -> PathBuf {
     let room: String = invite.rsplit('/').next().unwrap_or_default().split('#').next().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
-    super::app_data_dir().join("sessions").join(if room.is_empty() { "session".into() } else { room })
+    crate::bot::app_data_dir().join("sessions").join(if room.is_empty() { "session".into() } else { room })
 }
 
 enum Role {
@@ -309,14 +309,14 @@ impl LiveUi {
     }
 
     /// For a guest: how the bot at the host's stands, as last told.
-    pub fn guest_bot(&self) -> Option<super::BotState> {
+    pub fn guest_bot(&self) -> Option<crate::bot::BotState> {
         if !self.is_guest() {
             return None;
         }
         Some(match self.bot.as_deref() {
-            Some("running") => super::BotState::Running,
-            Some("starting") => super::BotState::Starting,
-            _ => super::BotState::Stopped,
+            Some("running") => crate::bot::BotState::Running,
+            Some("starting") => crate::bot::BotState::Starting,
+            _ => crate::bot::BotState::Stopped,
         })
     }
 
@@ -713,7 +713,7 @@ impl LiveUi {
             let secrets: Vec<String> = ed
                 .project
                 .as_ref()
-                .map(|p| super::settings::secret_keys(ed).into_iter().filter_map(|(k, _)| circuit_runner::secrets::get(&p.root, &k)).collect())
+                .map(|p| crate::bot::settings::secret_keys(ed).into_iter().filter_map(|(k, _)| circuit_runner::secrets::get(&p.root, &k)).collect())
                 .unwrap_or_default();
             let batch = &ed.log[ed.log.len() - new..];
             let take = batch.len().min(100);

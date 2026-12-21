@@ -3,15 +3,12 @@
 //! bot's settings what was being edited, so it comes back as it was.
 
 use super::*;
-use crate::builders::Kind;
+use crate::builders::BuilderDraft;
 
 /// What a closed builder or settings tab was editing.
 pub(super) enum Draft {
     None,
-    Embed(crate::builders::embed::EmbedEdit),
-    Layout(crate::builders::layout::LayoutEdit),
-    Modal(crate::builders::modal::ModalEdit),
-    Canvas(crate::builders::canvas::CanvasEdit),
+    Builder(BuilderDraft),
     Slash(crate::builders::slash::SlashEdit),
     BotSettings(crate::bot::SettingsDraft),
 }
@@ -89,18 +86,18 @@ impl CircuitApp {
                 Tab::PluginPage(id) => !self.ed.reg.plugins.iter().chain(self.ed.reg.disabled.iter()).any(|p| p.manifest.id == *id),
                 _ => false,
             } || match &draft {
-                Draft::Embed(d) => node_missing(&d.ws, &d.node),
-                Draft::Layout(d) => node_missing(&d.ws, &d.node),
-                Draft::Modal(d) => node_missing(&d.ws, &d.node),
-                Draft::Canvas(d) => node_missing(&d.ws, &d.node),
+                Draft::Builder(d) => {
+                    let (ws, node, _) = d.field();
+                    node_missing(ws, node)
+                }
                 _ => false,
             };
             // A builder for the same field was opened again meanwhile: that one stays.
             let field_open = match &draft {
-                Draft::Embed(d) => self.ed.builder_open(Kind::Embed, &d.ws, &d.node, &d.key),
-                Draft::Layout(d) => self.ed.builder_open(Kind::Layout, &d.ws, &d.node, &d.key),
-                Draft::Modal(d) => self.ed.builder_open(Kind::Modal, &d.ws, &d.node, &d.key),
-                Draft::Canvas(d) => self.ed.builder_open(Kind::Canvas, &d.ws, &d.node, &d.key),
+                Draft::Builder(d) => {
+                    let (ws, node, key) = d.field();
+                    self.ed.builder_open(d.kind(), ws, node, key)
+                }
                 _ => false,
             };
             if gone || field_open || self.dock.contains(&tab) || self.ed.project.is_none() {
@@ -114,20 +111,8 @@ impl CircuitApp {
             // A builder comes back with what it was editing (and its number, so its tab).
             let taken = match draft {
                 Draft::None => false,
-                Draft::Embed(d) => {
-                    self.ed.embed_edits.push(d);
-                    false
-                }
-                Draft::Layout(d) => {
-                    self.ed.layout_edits.push(d);
-                    false
-                }
-                Draft::Modal(d) => {
-                    self.ed.modal_edits.push(d);
-                    false
-                }
-                Draft::Canvas(d) => {
-                    self.ed.canvas_edits.push(d);
+                Draft::Builder(d) => {
+                    self.ed.builders.insert(d);
                     false
                 }
                 Draft::Slash(d) => self.ed.slash_edit.replace(d).is_some(),

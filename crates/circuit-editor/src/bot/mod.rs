@@ -3,12 +3,10 @@
 pub mod profile;
 pub mod servers;
 pub(crate) mod databases;
-pub mod git;
-pub mod host;
+pub use crate::collab::{git, host, live};
 pub mod hosting;
-pub mod live;
 pub mod remote;
-mod settings;
+pub(crate) mod settings;
 
 pub use settings::{SettingsDraft, secret_names};
 

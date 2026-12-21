@@ -350,7 +350,7 @@ pub fn secret_names(ed: &Editor) -> Vec<String> {
 
 /// The secrets of the project's build mode, plugins and databases, with
 /// what to call them: they go to the bot as `XC_SECRET_<KEY>`.
-pub(super) fn secret_keys(ed: &Editor) -> Vec<(String, String)> {
+pub(crate) fn secret_keys(ed: &Editor) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = ed
         .mode()
         .map(|m| ed.reg.bot_settings(m).settings.into_iter().filter(Setting::is_secret).map(|s| (s.key.clone(), s.text("label").unwrap_or(&s.key).to_string())).collect())

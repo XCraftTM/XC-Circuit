@@ -1360,7 +1360,7 @@ mod tests {
         assert!(on_top["warning"].as_str().is_some_and(|w| w.contains(first["id"].as_str().unwrap())), "{on_top}");
         let opened = call("open_builder", serde_json::json!({ "workspace": moderation, "block": embed["id"] })).unwrap();
         assert_eq!(opened, "Opened the Embed Builder.");
-        assert!(!ed.embed_edits.is_empty(), "the Embed Builder is open on it");
+        assert_eq!(ed.builders.count(crate::builders::Kind::Embed), 1, "the Embed Builder is open on it");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

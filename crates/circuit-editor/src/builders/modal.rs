@@ -348,7 +348,7 @@ impl ModalEdit {
 pub fn open(ed: &mut Editor, ws: &str, node: &str, key: &str) {
     let value = ed.workspace(ws).and_then(|w| w.nodes.get(node)).and_then(|n| n.values.get(key).cloned()).unwrap_or(Value::Null);
     let value = if value.is_null() { field_default(ed, ws, node, key) } else { value };
-    super::open(&mut ed.modal_edits, &mut ed.actions, super::Kind::Modal, ws, node, key, || ModalEdit::new(ws, node, key, &value));
+    ed.builders.open(&mut ed.actions, super::Kind::Modal, ws, node, key, || super::BuilderDraft::Modal(ModalEdit::new(ws, node, key, &value)));
 }
 
 /// The field's default, for a block whose form wasn't changed yet.
@@ -359,11 +359,11 @@ fn field_default(ed: &Editor, ws: &str, node: &str, key: &str) -> Value {
 
 /// The Modal Builder tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
-    let Some((ws, node)) = ed.modal_edits.iter().find(|e| e.id == id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
+    let Some((ws, node)) = ed.builders.get_modal(id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
     // Texts offer the values of earlier blocks after `{`, and list them on the right.
     let values = std::sync::Arc::new(ed.values_for(&ws, &node));
     crate::editor::values::set_scope(ui.ctx(), Some(values.clone()));
-    let Some(edit) = ed.modal_edits.iter_mut().find(|e| e.id == id) else { return };
+    let Some(edit) = ed.builders.get_modal_mut(id) else { return };
     let theme = ed.theme.clone();
     let icon = ed.reg.icons.get("text").cloned();
     let (mut apply, mut close, mut cancel) = (false, false, false);
@@ -410,19 +410,19 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     );
     crate::editor::values::set_scope(ui.ctx(), None);
     if apply {
-        let Some(edit) = ed.modal_edits.iter().find(|e| e.id == id) else { return };
+        let Some(edit) = ed.builders.get_modal(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.clone());
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
             n.values.insert(key, value);
             ed.edited = true;
             if close {
-                ed.modal_edits.retain(|e| e.id != id);
+                ed.builders.remove(id);
             }
         } else {
             ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
-        ed.modal_edits.retain(|e| e.id != id);
+        ed.builders.remove(id);
     }
 }
 

@@ -294,17 +294,17 @@ pub fn open(ed: &mut Editor, ws: &str, node: &str, key: &str) {
         .and_then(|w| w.nodes.get(node))
         .and_then(|n| n.values.get(key).cloned())
         .unwrap_or(Value::Null);
-    super::open(&mut ed.embed_edits, &mut ed.actions, super::Kind::Embed, ws, node, key, || EmbedEdit::new(ws, node, key, &value));
+    ed.builders.open(&mut ed.actions, super::Kind::Embed, ws, node, key, || super::BuilderDraft::embed(EmbedEdit::new(ws, node, key, &value)));
 }
 
 /// The Embed Builder tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
-    let Some((ws, node)) = ed.embed_edits.iter().find(|e| e.id == id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
+    let Some((ws, node)) = ed.builders.get_embed(id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
     // Texts offer the values of earlier blocks after `{`, and list them on the right.
     let values = std::sync::Arc::new(ed.values_for(&ws, &node));
     crate::editor::values::set_scope(ui.ctx(), Some(values.clone()));
     let bot = ed.bot_profile.shown.clone();
-    let Some(edit) = ed.embed_edits.iter_mut().find(|e| e.id == id) else { return };
+    let Some(edit) = ed.builders.get_embed_mut(id) else { return };
     let theme = ed.theme.clone();
     let icon = ed.reg.icons.get("embed").cloned();
     let (mut apply, mut close, mut cancel) = (false, false, false);
@@ -353,19 +353,19 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     );
     crate::editor::values::set_scope(ui.ctx(), None);
     if apply {
-        let Some(edit) = ed.embed_edits.iter().find(|e| e.id == id) else { return };
+        let Some(edit) = ed.builders.get_embed(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
             n.values.insert(key, value);
             ed.edited = true;
             if close {
-                ed.embed_edits.retain(|e| e.id != id);
+                ed.builders.remove(id);
             }
         } else {
             ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
-        ed.embed_edits.retain(|e| e.id != id);
+        ed.builders.remove(id);
     }
 }
 

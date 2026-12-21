@@ -322,7 +322,7 @@ impl CanvasEdit {
 pub fn open(ed: &mut Editor, ws: &str, node: &str, key: &str) {
     let n = ed.workspace(ws).and_then(|w| w.nodes.get(node));
     let value = n.and_then(|n| n.values.get(key).cloned().or_else(|| ed.reg.block(&n.block).and_then(|d| d.fields.get(key)).and_then(|f| f.default.clone()))).unwrap_or(Value::Null);
-    super::open(&mut ed.canvas_edits, &mut ed.actions, super::Kind::Canvas, ws, node, key, || CanvasEdit::new(ws, node, key, &value));
+    ed.builders.open(&mut ed.actions, super::Kind::Canvas, ws, node, key, || super::BuilderDraft::Canvas(CanvasEdit::new(ws, node, key, &value)));
 }
 
 /// Ready-made designs to start from.
@@ -372,14 +372,14 @@ const SIZES: [(&str, f32, f32); 5] = [(n("Rank card 934 × 282"), 934.0, 282.0),
 
 /// The Canvas Builder tab.
 pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
-    let Some((ws, node)) = ed.canvas_edits.iter().find(|e| e.id == id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
+    let Some((ws, node)) = ed.builders.get_canvas(id).map(|e| (e.ws.clone(), e.node.clone())) else { return };
     // Texts offer the values of earlier blocks after `${`.
     let values = std::sync::Arc::new(ed.values_for(&ws, &node));
     crate::editor::values::set_scope(ui.ctx(), Some(values.clone()));
     let theme = ed.theme.clone();
     let icon = ed.reg.icons.get("palette").cloned();
     let icons = Icons::new(ed);
-    let Some(edit) = ed.canvas_edits.iter_mut().find(|e| e.id == id) else { return };
+    let Some(edit) = ed.builders.get_canvas_mut(id) else { return };
     let (mut apply, mut close, mut cancel) = (false, false, false);
     dialog::tab(
         ui,
@@ -448,19 +448,19 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     );
     crate::editor::values::set_scope(ui.ctx(), None);
     if apply {
-        let Some(edit) = ed.canvas_edits.iter().find(|e| e.id == id) else { return };
+        let Some(edit) = ed.builders.get_canvas(id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
             n.values.insert(key, value);
             ed.edited = true;
             if close {
-                ed.canvas_edits.retain(|e| e.id != id);
+                ed.builders.remove(id);
             }
         } else {
             ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
-        ed.canvas_edits.retain(|e| e.id != id);
+        ed.builders.remove(id);
     }
 }
 
