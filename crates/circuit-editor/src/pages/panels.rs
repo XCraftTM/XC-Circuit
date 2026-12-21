@@ -242,8 +242,118 @@ fn level_look(level: Level, theme: &crate::ui::theme::Theme) -> (&'static str, C
 /// The Console's text filter, kept while the app runs.
 const CONSOLE_FILTER_KEY: &str = "console-filter";
 
-pub fn console(ui: &mut Ui, ed: &mut Editor) {
+/// Segmented `Local | Remote` source switcher inside the unified Console toolbar.
+fn console_source_switch(ui: &mut Ui, theme: &crate::ui::theme::Theme, remote: &mut bool, server_name: &str, dot: Color32) {
+    let h = kit::control_height(ui);
+    let r = kit::RADIUS_MD as u8;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (is_remote, label, tip) in [
+            (false, t!("Local"), t!("Editor, upload, Git, plugin and local bot logs").to_string()),
+            (true, t!("Remote"), tf!("On the remote: {server}", server = server_name)),
+        ] {
+            let on = *remote == is_remote;
+            let font = if on { fonts::semibold(ui.ctx(), 12.0) } else { egui::FontId::proportional(12.0) };
+            let text_color = if on { theme.text } else { theme.text_muted };
+            let galley = ui.painter().layout_no_wrap(label.to_string(), font, text_color);
+            let dot_w = if is_remote { 12.0 } else { 0.0 };
+            let w = (galley.size().x + dot_w + 20.0).max(56.0);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+            kit::describe_selected(&resp, egui::Role::Button, on, label);
+            let fill = if on {
+                with_alpha(theme.accent, 34)
+            } else if resp.hovered() {
+                theme.panel_header
+            } else {
+                theme.panel
+            };
+            let stroke = if on {
+                egui::Stroke::new(1.0, with_alpha(theme.accent, 130))
+            } else {
+                egui::Stroke::new(1.0, theme.line)
+            };
+            let corner = if is_remote {
+                egui::CornerRadius { nw: 0, sw: 0, ne: r, se: r }
+            } else {
+                egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }
+            };
+            let p = ui.painter();
+            p.rect(rect, corner, fill, stroke, egui::StrokeKind::Inside);
+            let content_w = dot_w + galley.size().x;
+            let mut x = rect.center().x - content_w / 2.0;
+            if is_remote {
+                p.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, dot);
+                x += dot_w;
+            }
+            p.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, text_color);
+            if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *remote = is_remote;
+            }
+        }
+    });
+}
+
+fn toolbar_divider(ui: &mut Ui, theme: &crate::ui::theme::Theme) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
+    ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(1.0, theme.line));
+}
+
+pub fn console(ui: &mut Ui, ed: &mut Editor, hosting: &mut crate::bot::hosting::HostingUi) {
     let theme = ed.theme.clone();
+    let remote_badge = hosting.remote_console_badge(ed, &theme);
+    if remote_badge.is_none() {
+        hosting.console_remote = false;
+    }
+
+    if hosting.console_remote {
+        hosting.restore_console(ed);
+        let narrow = ui.available_width() < 680.0;
+        let bar = Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if narrow {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some((name, dot)) = &remote_badge {
+                        console_source_switch(ui, &theme, &mut hosting.console_remote, name, *dot);
+                        toolbar_divider(ui, &theme);
+                    }
+                    if let Some(c) = &hosting.console {
+                        c.status_items(ui, &theme);
+                    }
+                });
+                if let Some(c) = &mut hosting.console {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        c.power_buttons(ui, &theme, false);
+                    });
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some((name, dot)) = &remote_badge {
+                        console_source_switch(ui, &theme, &mut hosting.console_remote, name, *dot);
+                        toolbar_divider(ui, &theme);
+                    }
+                    if let Some(c) = &hosting.console {
+                        c.status_items(ui, &theme);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if let Some(c) = &mut hosting.console {
+                            c.power_buttons(ui, &theme, true);
+                        }
+                    });
+                });
+            }
+        });
+        ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom(), egui::Stroke::new(1.0, theme.line));
+        if let Some(c) = &mut hosting.console {
+            c.body(ui, ed);
+        }
+        return;
+    }
+
     let key = egui::Id::unique(CONSOLE_LEVEL_KEY);
     let level: Option<Level> = ui.ctx().data_mut(|d| d.get_persisted::<u8>(key)).and_then(|n| match n {
         1 => Some(Level::Info),
@@ -255,11 +365,16 @@ pub fn console(ui: &mut Ui, ed: &mut Editor) {
     });
     let filter_key = egui::Id::unique(CONSOLE_FILTER_KEY);
     let mut filter: String = ui.ctx().data(|d| d.get_temp(filter_key)).unwrap_or_default();
-    // A toolbar row like the Stored Data panel's: Clear, then chips that show
-    // one level of lines, each with how many there are.
-    Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+    // A toolbar row like the Stored Data panel's: optional Local | Remote switch,
+    // Clear, then chips that show one level of lines, each with how many there are.
+    let bar = Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         // Wrapping: in the narrow side bar the chips go on to a second line.
         ui.horizontal_wrapped(|ui| {
+            if let Some((name, dot)) = &remote_badge {
+                console_source_switch(ui, &theme, &mut hosting.console_remote, name, *dot);
+                toolbar_divider(ui, &theme);
+            }
             if crate::ui::kit::button(ui, &theme, t!("Clear")).clicked() {
                 ed.log.clear();
             }
@@ -298,6 +413,8 @@ pub fn console(ui: &mut Ui, ed: &mut Editor) {
             }
         });
     });
+    ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom(), egui::Stroke::new(1.0, theme.line));
+    ui.add_space(4.0);
     ui.ctx().data_mut(|d| d.insert_temp(filter_key, filter.clone()));
     let needle = filter.trim().to_lowercase();
     let mut jump: Option<(String, String)> = None;

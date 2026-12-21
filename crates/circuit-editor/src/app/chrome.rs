@@ -238,6 +238,13 @@ impl CircuitApp {
         }
     }
 
+    /// Opens the unified Console panel switched to the project's remote server.
+    pub(super) fn show_remote_console(&mut self) {
+        if self.bot.hosting.open_console(&mut self.ed) {
+            self.show_panel(Tab::Console);
+        }
+    }
+
     /// Shows the Git view where it is: the side bar or its tab; without
     /// either, Git's window opens.
     pub(super) fn show_git(&mut self) {
@@ -466,17 +473,16 @@ impl CircuitApp {
             (Tab::Git, self.bot.git.open),
             (Tab::Host, self.bot.host.open),
             (Tab::Live, self.bot.live.open),
-            (Tab::ServerConsole, self.bot.hosting.console.is_some()),
             (Tab::WorkspaceExport, self.ed.ws_export.is_some()),
             (Tab::WorkspaceImport, self.ed.ws_import.is_some()),
         ];
         // Builders: a tab for each one open (they never open in the side bar
         // or a window of their own), and none for one that closed. Tabs of
-        // earlier versions' builders have nothing to edit and go.
+        // earlier versions' builders and legacy separate ServerConsole tabs go.
         let builders = self.ed.open_builders();
         self.dock.remove_where(|t| match t {
             Tab::Builder(kind, id) => !builders.contains(&(*kind, *id)),
-            Tab::EmbedBuilder | Tab::LayoutBuilder | Tab::ModalBuilder | Tab::CanvasBuilder => true,
+            Tab::EmbedBuilder | Tab::LayoutBuilder | Tab::ModalBuilder | Tab::CanvasBuilder | Tab::ServerConsole => true,
             _ => false,
         });
         for (kind, id) in builders {

@@ -81,7 +81,8 @@ pub enum Tab {
     Host,
     /// Share › Live session…
     Live,
-    /// A Calagopus server's state, power buttons and live console.
+    /// Legacy separate server console tab (now merged into `Tab::Console`;
+    /// kept so saved layouts still deserialize cleanly and migrate on load).
     ServerConsole,
     Plugins,
     /// A plugin's page: what it is and adds, by its id.
@@ -116,15 +117,13 @@ impl Tab {
     const PANELS: [(Tab, &'static str); 3] = [(Tab::Inspector, n("Inspector")), (Tab::Console, n("Console")), (Tab::Problems, n("Problems"))];
 
     /// The key of a tab that can be an icon in the activity bar: Workspaces,
-    /// Stored Data, Plugins and the panels, the server console too (not
-    /// workspaces, builders or pages).
+    /// Stored Data, Plugins and the panels (not workspaces, builders or pages).
     pub(super) fn side_key(&self) -> Option<String> {
         Some(match self {
             Tab::Side(view) => view.key().into(),
             Tab::Inspector => "inspector".into(),
             Tab::Console => "console".into(),
             Tab::Problems => "problems".into(),
-            Tab::ServerConsole => "server-console".into(),
             Tab::Git => "git".into(),
             Tab::Host => "host".into(),
             Tab::Live => "live".into(),
@@ -142,7 +141,6 @@ impl Tab {
             "inspector" => Tab::Inspector,
             "console" => Tab::Console,
             "problems" => Tab::Problems,
-            "server-console" => Tab::ServerConsole,
             "git" => Tab::Git,
             "host" => Tab::Host,
             "live" => Tab::Live,
@@ -401,10 +399,16 @@ impl CircuitApp {
         };
 
         let mut app = Self::with_editor(cc, ed, dock, bundled_plugins);
-        // The server console tab of the last run, connected again where it
-        // was (without its project's server, the tab closes as before).
-        if app.dock.contains(&Tab::ServerConsole) || app.ed.prefs.activity.iter().any(|k| k == "server-console") {
-            app.bot.hosting.restore_console(&app.ed);
+        // Migrate any legacy separate Remote Console tab or activity icon into
+        // the unified Console panel and reconnect it in Remote view.
+        let had_remote_console = app.dock.contains(&Tab::ServerConsole) || app.ed.prefs.activity.iter().any(|k| k == "server-console");
+        if had_remote_console {
+            close_tabs(&mut app.dock, |t| *t == Tab::ServerConsole);
+            app.ed.prefs.activity.retain(|k| k != "server-console");
+            activity::tidy_side(&mut app.ed.prefs);
+            if app.bot.hosting.restore_console(&app.ed) {
+                app.bot.hosting.console_remote = true;
+            }
         }
         app.frame_stats = std::env::var_os("XC_FRAME_STATS").map(|_| (0, std::time::Instant::now()));
         app.fps = std::env::var_os("XC_FPS_OUT").map(|out| fps::Run::new(PathBuf::from(out), graphics.clone()));
@@ -596,7 +600,7 @@ impl eframe::App for CircuitApp {
                 self.bot.hosting.upload(&mut self.ed);
             }
             if hit(Hotkey::ServerConsole) && has_project {
-                self.bot.hosting.open_console(&mut self.ed);
+                self.show_remote_console();
             }
             if hit(Hotkey::ServerSettings) && has_project {
                 self.bot.hosting.open(&self.ed);

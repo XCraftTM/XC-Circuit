@@ -158,7 +158,7 @@ impl CircuitApp {
             Cmd::Host => self.bot.host.open(),
             Cmd::Live => self.bot.live.open(),
             Cmd::Upload => self.bot.hosting.upload(&mut self.ed),
-            Cmd::ServerConsole => self.bot.hosting.open_console(&mut self.ed),
+            Cmd::ServerConsole => self.show_remote_console(),
             Cmd::ImportWorkspaces => crate::editor::exchange::pick_import(&mut self.ed),
             Cmd::ExportWorkspaces => crate::editor::exchange::open_export(&mut self.ed, crate::editor::exchange::Preselect::All),
             Cmd::About => self.show_about = true,

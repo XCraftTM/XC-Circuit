@@ -232,7 +232,7 @@ impl CircuitApp {
                 }
                 let calagopus = has_project && crate::bot::hosting::settings_of(&self.ed).kind.is_panel();
                 if calagopus && kit::menu_item(ui, t!("Remote console"), self.shortcut_shown(Hotkey::ServerConsole), true).clicked() {
-                    self.bot.hosting.open_console(&mut self.ed);
+                    self.show_remote_console();
                 }
             }).response);
             tops.push(ui.menu_button(t!("Share"), |ui| {
@@ -420,6 +420,11 @@ impl CircuitApp {
                 self.bot.stop(&mut self.ed);
                 self.ed.log(Level::Info, t!("Stopped the bot here: Run, Restart and Stop now act on its remote."));
             }
+            if self.bot.hosting.restore_console(&self.ed) {
+                self.bot.hosting.console_remote = true;
+            }
+        } else {
+            self.bot.hosting.console_remote = false;
         }
     }
 }

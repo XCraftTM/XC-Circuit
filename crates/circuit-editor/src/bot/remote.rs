@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use circuit_runner::hosting::calagopus;
-use eframe::egui::{self, Color32, RichText, Stroke, vec2};
+use eframe::egui::{self, RichText, Stroke, vec2};
 
 use super::BotState;
 use crate::ui::theme::Theme;
@@ -146,7 +146,7 @@ impl Watch {
             let mb = |b: u64| b as f64 / 1_048_576.0;
             let memory = if r.memory_limit > 0 { format!("{:.0} / {:.0} MB", mb(r.memory), mb(r.memory_limit)) } else { format!("{:.0} MB", mb(r.memory)) };
             tip.push('\n');
-            tip.push_str(&tf!("CPU {cpu}% · RAM {memory}", cpu = format!("{:.0}", r.cpu), memory = memory));
+            tip.push_str(&tf!("CPU {cpu}%  RAM {memory}", cpu = format!("{:.0}", r.cpu), memory = memory));
         }
         tip
     }
@@ -162,8 +162,9 @@ pub fn switch(ui: &mut egui::Ui, theme: &Theme, remote: bool) -> Option<bool> {
         // Right to left: Server is drawn first, so it reads Local | Server.
         for (server, label, tip) in [(true, t!("Remote"), t!("Run, Restart and Stop act on the bot's remote, which the status bar shows")), (false, t!("Local"), t!("Run, Restart and Stop act on the bot on this computer"))] {
             let on = server == remote;
-            let ink = if on { if theme.dark { Color32::from_rgb(0, 24, 28) } else { Color32::WHITE } } else { theme.text };
-            let corner = if server { egui::CornerRadius { nw: 0, sw: 0, ne: 7, se: 7 } } else { egui::CornerRadius { nw: 7, sw: 7, ne: 0, se: 0 } };
+            let ink = if on { crate::ui::theme::contrast_ink(theme.accent) } else { theme.text };
+            let r = crate::ui::kit::RADIUS_MD as u8;
+            let corner = if server { egui::CornerRadius { nw: 0, sw: 0, ne: r, se: r } } else { egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 } };
             let b = egui::Button::new(RichText::new(label).size(12.5).color(ink)).corner_radius(corner).min_size(vec2(56.0, h));
             let fill = if on { theme.accent } else { theme.panel };
             if crate::ui::kit::styled_button(ui, theme, b, fill, Stroke::new(1.0, if on { theme.accent } else { theme.node_border })).on_hover_text(tip).clicked() && !on {

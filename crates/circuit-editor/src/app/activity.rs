@@ -551,7 +551,7 @@ impl CircuitApp {
             self.side_folded = if folded { None } else { Some(lower) };
         }
         let head = head.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(if split { t!("Drag to move this view; click to fold it away") } else { t!("Drag to move this view: onto the lower half, the activity bar, or out as a tab") });
-        let (mut out, mut close, mut swap, mut connect) = (false, false, false, false);
+        let (mut out, mut close, mut swap) = (false, false, false);
         let mut view_menu = |ui: &mut egui::Ui| {
             if split {
                 if crate::ui::kit::menu_item(ui, if lower { t!("Move to the upper half") } else { t!("Move to the lower half") }, None, true).clicked() {
@@ -630,7 +630,7 @@ impl CircuitApp {
             }
             Tab::Console => {
                 self.ed.ui_rects.insert("console".into(), ui.max_rect());
-                panels::console(ui, &mut self.ed);
+                panels::console(ui, &mut self.ed, &mut self.bot.hosting);
             }
             Tab::Problems => panels::problems(ui, &mut self.ed, problems),
             Tab::Plugin(plugin, panel) => self.plugin_host.panel_ui(ui, &mut self.ed, &plugin, &panel, running),
@@ -649,29 +649,8 @@ impl CircuitApp {
                 }
                 self.bot.live.tab(ui, &mut self.ed);
             }
-            Tab::ServerConsole => match &mut self.bot.hosting.console {
-                Some(c) => c.tab(ui, &self.ed),
-                // Not connected (no server chosen yet, or another project).
-                None => {
-                    let t = &self.ed.theme;
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(t!("Not connected to a remote.")).size(12.5).color(t.text_muted));
-                            ui.add_space(6.0);
-                            if crate::ui::kit::secondary_button(ui, t, t!("Connect")).clicked() {
-                                connect = true;
-                            }
-                        });
-                    });
-                }
-            },
             _ => {}
         }
-        }
-        if connect {
-            self.bot.hosting.open_console(&mut self.ed);
         }
         if swap {
             std::mem::swap(&mut self.ed.prefs.side_shown, &mut self.ed.prefs.side_lower);

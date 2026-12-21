@@ -169,6 +169,8 @@ pub struct HostingUi {
     sign_in: Option<calagopus::SignIn>,
     servers: Option<Receiver<Result<Vec<calagopus::Server>, String>>>,
     pub console: Option<ConsoleView>,
+    /// Whether the unified Console panel is showing the remote server stream.
+    pub console_remote: bool,
     /// Server is picked beside Run: Run, Restart and Stop act on the server.
     pub remote: bool,
     /// The server's state while `remote`.
@@ -188,7 +190,7 @@ pub struct HostingUi {
 
 impl HostingUi {
     pub fn new() -> Self {
-        HostingUi { draft: None, job: None, log: VecDeque::new(), outcome: None, seen_saves: None, again: false, sign_in: None, servers: None, console: None, remote: false, watch: None, controllable: None, power: None, ears: None, view_at: None, link: None }
+        HostingUi { draft: None, job: None, log: VecDeque::new(), outcome: None, seen_saves: None, again: false, sign_in: None, servers: None, console: None, console_remote: false, remote: false, watch: None, controllable: None, power: None, ears: None, view_at: None, link: None }
     }
 
     /// The project's panel link as it is now: its fingerprint, and the API
@@ -241,6 +243,8 @@ impl HostingUi {
         self.again = false;
         self.sign_in = None;
         self.servers = None;
+        self.console = None;
+        self.console_remote = false;
         self.power = None;
         self.link = None;
         self.controllable = None;
@@ -420,8 +424,12 @@ impl HostingUi {
 
     /// Server picked (and possible) or not; the server's state read while it is.
     fn poll_remote(&mut self, ed: &mut Editor, ctx: &egui::Context) {
+        let can = self.can_control(ed);
+        if !can {
+            self.console_remote = false;
+        }
         let picked = ed.project.as_ref().is_some_and(|p| ed.prefs.remote_bots.contains(&p.root.display().to_string()));
-        self.remote = picked && self.can_control(ed);
+        self.remote = picked && can;
         let h = settings_of(ed);
         let link = if self.remote { self.link(ed, &h).and_then(|(id, key)| Some((id, key?))) } else { None };
         match &link {
@@ -798,12 +806,33 @@ impl HostingUi {
         });
     }
 
-    /// Bot › Remote console, for a Calagopus server.
-    pub fn open_console(&mut self, ed: &mut Editor) {
+    /// Bot › Remote console, for a Calagopus server. Returns true when the
+    /// remote console is connected and ready to show inside the Console panel.
+    pub fn open_console(&mut self, ed: &mut Editor) -> bool {
         if !self.restore_console(ed) {
             ed.log(Level::Warn, t!("The remote console is for a Calagopus server: choose one in Bot › Remote… first."));
             self.open(ed);
+            return false;
         }
+        self.console_remote = true;
+        true
+    }
+
+    /// The remote server's name and live status dot colour for the unified
+    /// Console switcher, when this project has a controllable panel server.
+    pub fn remote_console_badge(&mut self, ed: &Editor, theme: &crate::ui::theme::Theme) -> Option<(String, egui::Color32)> {
+        if !self.can_control(ed) {
+            return None;
+        }
+        let h = settings_of(ed);
+        let name = self.console.as_ref().map(|c| c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| if h.server_name.is_empty() { h.server.clone() } else { h.server_name });
+        let state = self.console.as_ref().map(|c| c.state.as_str()).filter(|s| !s.is_empty()).or_else(|| self.watch.as_ref().map(|w| w.state())).unwrap_or("");
+        let dot = match state {
+            "running" => theme.action,
+            "starting" | "stopping" => theme.warning,
+            _ => theme.text_muted,
+        };
+        Some((name, dot))
     }
 
     /// Connects the console to the project's Calagopus server, quietly: false
@@ -1177,6 +1206,8 @@ pub struct ConsoleView {
     /// Each line's height, wrapped at `wrap_width` (NaN: not worked out yet).
     heights: VecDeque<f32>,
     wrap_width: f32,
+    font_size: f32,
+    line_spacing: f32,
     state: String,
     stats: Option<(u64, u64, f64)>,
     connected: bool,
@@ -1193,7 +1224,7 @@ pub struct ConsoleView {
 impl ConsoleView {
     pub(crate) fn new(panel: calagopus::Panel, server: String, name: String, link: String) -> ConsoleView {
         let console = calagopus::Console::open(panel.clone(), server.clone());
-        ConsoleView { console, panel, server, name, lines: VecDeque::new(), heights: VecDeque::new(), wrap_width: 0.0, state: String::new(), stats: None, connected: false, problem: None, action: None, link, heard: Vec::new() }
+        ConsoleView { console, panel, server, name, lines: VecDeque::new(), heights: VecDeque::new(), wrap_width: 0.0, font_size: 0.0, line_spacing: 0.0, state: String::new(), stats: None, connected: false, problem: None, action: None, link, heard: Vec::new() }
     }
 
     /// What the Ears listen for, since they last took it.
@@ -1280,84 +1311,91 @@ impl ConsoleView {
         });
     }
 
-    /// The console tab (in the main area or the side bar). It takes the room
-    /// it's given and no more: in a small area the lines get fewer, and in a
-    /// narrow one the buttons go under the name.
-    pub fn tab(&mut self, ui: &mut egui::Ui, ed: &Editor) {
+    /// The server identity, state tag and resource telemetry for the unified
+    /// Console toolbar.
+    pub fn status_items(&self, ui: &mut egui::Ui, theme: &crate::ui::theme::Theme) {
+        ui.label(RichText::new(&self.name).font(crate::ui::fonts::semibold(ui.ctx(), 13.0)).color(theme.text));
+        let (label, color) = match self.state.as_str() {
+            "running" => (t!("running"), theme.action),
+            "starting" => (t!("starting"), theme.warning),
+            "stopping" => (t!("stopping"), theme.warning),
+            "offline" => (t!("offline"), theme.text_muted),
+            _ => (t!("…"), theme.text_muted),
+        };
+        kit::pill(ui, label, color);
+        self.stats_label(ui, theme);
+    }
+
+    /// The live output stream (or calm empty/connecting state) rendered directly
+    /// under the unified Console toolbar.
+    pub fn body(&mut self, ui: &mut egui::Ui, ed: &Editor) {
         let theme = ed.theme.clone();
-        let narrow = ui.available_width() < 520.0;
-        egui::Frame::new().fill(theme.panel).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&self.name).size(14.0).strong().color(theme.text));
-                let (label, color) = match self.state.as_str() {
-                    "running" => (t!("running"), theme.action),
-                    "starting" => (t!("starting"), theme.warning),
-                    "stopping" => (t!("stopping"), theme.warning),
-                    "offline" => (t!("offline"), theme.text_muted),
-                    _ => (t!("…"), theme.text_muted),
-                };
-                kit::pill(ui, label, color);
-                if !narrow {
-                    self.stats_label(ui, &theme);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.power_buttons(ui, &theme, true));
-                }
+        if let Some(p) = &self.problem {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(path) = ed.reg.icons.get("alert") {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
+                        egui::Image::from_uri(crate::editor::file_uri(path)).tint(theme.warning).paint_at(ui, egui::Rect::from_center_size(r.center(), egui::vec2(14.0, 14.0)));
+                    }
+                    ui.label(RichText::new(p).size(12.0).color(theme.warning));
+                });
             });
-            if narrow {
-                if self.stats.is_some() {
-                    self.stats_label(ui, &theme);
-                }
-                ui.horizontal_wrapped(|ui| self.power_buttons(ui, &theme, false));
-            }
-            if let Some(p) = &self.problem {
-                ui.label(RichText::new(p).size(12.0).color(theme.warning));
-            } else if !self.connected {
+        } else if !self.connected {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(RichText::new(t!("Connecting to the console…")).size(12.0).color(theme.text_muted));
                 });
-            }
-            ui.add_space(6.0);
-            let font = crate::ui::fonts::console(ui.ctx(), 12.5);
-            // What's left, less the box's own margins (8 above and below)
-            // and the tab's margin under it (10): never more, so the tab
-            // never asks for more room than it has.
-            let h = (ui.available_height() - 26.0).max(0.0);
-            egui::Frame::new().fill(theme.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                let dark = ui.visuals().dark_mode;
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let (lines, heights, wrap_width) = (&self.lines, &mut self.heights, &mut self.wrap_width);
-                egui::ScrollArea::vertical().id_salt("server-console").min_scrolled_height(0.0).max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show_viewport(ui, |ui, view| {
-                    // Long lines wrap at the console's width. How tall each
-                    // one is gets worked out once (again only when the width
-                    // changes); only the lines in view are drawn, so a long
-                    // console stays quick.
-                    let width = ui.available_width().max(40.0);
-                    if (width - *wrap_width).abs() > 0.5 {
-                        *wrap_width = width;
-                        heights.iter_mut().for_each(|h| *h = f32::NAN);
-                    }
-                    for (line, height) in lines.iter().zip(heights.iter_mut()) {
-                        if height.is_nan() {
-                            *height = ui.fonts_mut(|f| f.layout_job(line_job(line, &font, theme.text, dark, width))).size().y;
-                        }
-                    }
-                    let total: f32 = heights.iter().sum();
-                    ui.set_height(total);
-                    let origin = ui.max_rect().min;
-                    let mut y = 0.0;
-                    for (line, height) in lines.iter().zip(heights.iter()) {
-                        if y + height >= view.min.y {
-                            let galley = ui.fonts_mut(|f| f.layout_job(line_job(line, &font, theme.text, dark, width)));
-                            // As wide as its text, so it starts at the left edge.
-                            let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, y), egui::vec2(galley.size().x.min(width), *height));
-                            ui.put(rect, egui::Label::new(galley));
-                        }
-                        y += height;
-                        if y > view.max.y {
-                            break;
-                        }
-                    }
+            });
+        }
+        if self.lines.is_empty() {
+            if self.connected && self.problem.is_none() {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 12)).show(ui, |ui| {
+                    let msg = if matches!(self.state.as_str(), "offline" | "") {
+                        t!("Server is offline. Press Start or Run to see live output.")
+                    } else {
+                        t!("Waiting for output…")
+                    };
+                    ui.label(RichText::new(msg).size(12.5).color(theme.text_muted));
                 });
+            }
+            return;
+        }
+        let font = crate::ui::fonts::console(ui.ctx(), ed.prefs.console_font_size);
+        let spacing = ed.prefs.console_line_spacing.max(0.0);
+        let dark = ui.visuals().dark_mode;
+        let h = ui.available_height().max(0.0);
+        egui::ScrollArea::vertical().id_salt("server-console").min_scrolled_height(0.0).max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show_viewport(ui, |ui, view| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let width = ui.available_width().max(40.0);
+                if (width - self.wrap_width).abs() > 0.5 || (ed.prefs.console_font_size - self.font_size).abs() > 0.05 || (spacing - self.line_spacing).abs() > 0.05 {
+                    self.wrap_width = width;
+                    self.font_size = ed.prefs.console_font_size;
+                    self.line_spacing = spacing;
+                    self.heights.iter_mut().for_each(|h| *h = f32::NAN);
+                }
+                for (line, height) in self.lines.iter().zip(self.heights.iter_mut()) {
+                    if height.is_nan() {
+                        *height = ui.fonts_mut(|f| f.layout_job(line_job(line, &font, theme.text, dark, width))).size().y + spacing;
+                    }
+                }
+                let total: f32 = self.heights.iter().sum();
+                ui.set_height(total);
+                let origin = ui.max_rect().min;
+                let mut y = 0.0;
+                for (line, height) in self.lines.iter().zip(self.heights.iter()) {
+                    if y + height >= view.min.y {
+                        let galley = ui.fonts_mut(|f| f.layout_job(line_job(line, &font, theme.text, dark, width)));
+                        let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, y), egui::vec2(galley.size().x.min(width), *height));
+                        ui.put(rect, egui::Label::new(galley));
+                    }
+                    y += height;
+                    if y > view.max.y {
+                        break;
+                    }
+                }
             });
         });
     }
@@ -1367,28 +1405,49 @@ impl ConsoleView {
         if let Some((memory, limit, cpu)) = self.stats {
             let mb = |b: u64| b as f64 / 1_048_576.0;
             let memory = if limit > 0 { format!("{:.0} / {:.0} MB", mb(memory), mb(limit)) } else { format!("{:.0} MB", mb(memory)) };
-            ui.label(RichText::new(tf!("CPU {cpu}% · RAM {memory}", cpu = format!("{cpu:.0}"), memory = memory)).size(12.0).color(theme.text_muted));
+            ui.label(RichText::new(tf!("CPU {cpu}%  RAM {memory}", cpu = format!("{cpu:.0}"), memory = memory)).size(12.0).color(theme.text_muted));
         }
     }
 
-    /// Start, Restart, Stop and Kill; `reversed` for a right-to-left row.
-    fn power_buttons(&mut self, ui: &mut egui::Ui, theme: &crate::ui::theme::Theme, reversed: bool) {
+    /// Clear, Start, Restart, Stop and Kill; `reversed` for a right-to-left row.
+    pub fn power_buttons(&mut self, ui: &mut egui::Ui, theme: &crate::ui::theme::Theme, reversed: bool) {
         let busy = self.action.is_some();
         let offline = matches!(self.state.as_str(), "offline" | "");
-        let mut order = ["start", "restart", "stop", "kill"];
+        let has_lines = !self.lines.is_empty();
+        let mut order = ["clear", "start", "restart", "stop", "kill"];
         if reversed {
             order.reverse();
         }
         ui.add_enabled_ui(!busy, |ui| {
             for action in order {
-                let clicked = match action {
-                    "start" => ui.add_enabled_ui(offline, |ui| kit::primary_button(ui, theme, t!("Start"))).inner.clicked(),
-                    "restart" => kit::secondary_button(ui, theme, t!("Restart")).clicked(),
-                    "stop" => kit::secondary_button(ui, theme, t!("Stop")).clicked(),
-                    _ => kit::danger_button(ui, theme, t!("Kill")).on_hover_text(t!("Ends it at once, without letting it save")).clicked(),
-                };
-                if clicked {
-                    self.power(action);
+                match action {
+                    "clear" if has_lines => {
+                        if kit::button(ui, theme, t!("Clear")).clicked() {
+                            self.lines.clear();
+                            self.heights.clear();
+                        }
+                    }
+                    "clear" => {}
+                    "start" => {
+                        if ui.add_enabled_ui(offline, |ui| kit::primary_button(ui, theme, t!("Start"))).inner.clicked() {
+                            self.power("start");
+                        }
+                    }
+                    "restart" => {
+                        if kit::secondary_button(ui, theme, t!("Restart")).clicked() {
+                            self.power("restart");
+                        }
+                    }
+                    "stop" => {
+                        if kit::secondary_button(ui, theme, t!("Stop")).clicked() {
+                            self.power("stop");
+                        }
+                    }
+                    _ => {
+                        if kit::danger_button(ui, theme, t!("Kill")).on_hover_text(t!("Ends it at once, without letting it save")).clicked() {
+                            self.power("kill");
+                        }
+                    }
                 }
             }
         });
@@ -1505,7 +1564,7 @@ mod tests {
             let mut used = egui::Rect::NOTHING;
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))), ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| {
-                view.tab(ui, &ed);
+                view.body(ui, &ed);
                 used = ui.min_rect();
             });
             out.textures_delta.clear();
@@ -1516,7 +1575,7 @@ mod tests {
         view.push(vec![calagopus::Piece { text: "Logged in and ready to answer slash commands in every server. ".repeat(4), style: Default::default() }]);
         let mut tall = |width: f32| {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0))), ..Default::default() };
-            let mut out = ctx.run_ui(raw, |ui| view.tab(ui, &ed));
+            let mut out = ctx.run_ui(raw, |ui| view.body(ui, &ed));
             out.textures_delta.clear();
             *view.heights.back().unwrap()
         };

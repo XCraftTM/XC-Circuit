@@ -207,7 +207,7 @@ impl DockViewer<Tab> for Viewer<'_> {
             Tab::Git => {}
             Tab::Host => self.bot.host.open = false,
             Tab::Live => self.bot.live.open = false,
-            Tab::ServerConsole => self.bot.hosting.console = None,
+            Tab::Console | Tab::ServerConsole => self.bot.hosting.console = None,
             Tab::WorkspaceExport => self.ed.ws_export = None,
             Tab::WorkspaceImport => self.ed.ws_import = None,
             Tab::Side(view) => self.closed_side.push(*view),
@@ -243,7 +243,7 @@ impl DockViewer<Tab> for Viewer<'_> {
                 }
             }
             Tab::Inspector => panels::inspector(ui, self.ed),
-            Tab::Console => panels::console(ui, self.ed),
+            Tab::Console => panels::console(ui, self.ed, &mut self.bot.hosting),
             Tab::Problems => panels::problems(ui, self.ed, &self.problems),
             Tab::Settings => crate::pages::settings::ui(ui, self.ed, self.settings, &mut self.asks),
             Tab::Backups => crate::pages::restore::ui(ui, self.ed, self.restore, self.running),
@@ -280,11 +280,8 @@ impl DockViewer<Tab> for Viewer<'_> {
             Tab::Git => self.bot.git.side(ui, self.ed),
             Tab::Host => self.bot.host.tab(ui, self.ed),
             Tab::Live => self.bot.live.tab(ui, self.ed),
-            Tab::ServerConsole => {
-                if let Some(c) = &mut self.bot.hosting.console {
-                    c.tab(ui, self.ed);
-                }
-            }
+            // Legacy separate tab from earlier layouts: removed on sync.
+            Tab::ServerConsole => {}
             Tab::WorkspaceExport => crate::editor::exchange::export_tab(ui, self.ed),
             Tab::WorkspaceImport => crate::editor::exchange::import_tab(ui, self.ed),
             Tab::PluginPage(id) => {

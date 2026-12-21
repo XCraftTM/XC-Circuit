@@ -54,11 +54,11 @@ fn the_default_layout_leaves_the_side_bar_s_views_to_the_activity_bar() {
 fn activity_bar_keys_come_back_as_the_same_tab() {
     use crate::editor::prefs::SideView;
     let side = SideView::ALL.map(Tab::Side);
-    for tab in side.into_iter().chain([Tab::Inspector, Tab::Console, Tab::Problems, Tab::ServerConsole, Tab::Git, Tab::Host, Tab::Live, Tab::Plugin("my.plugin".into(), "stats".into())]) {
+    for tab in side.into_iter().chain([Tab::Inspector, Tab::Console, Tab::Problems, Tab::Git, Tab::Host, Tab::Live, Tab::Plugin("my.plugin".into(), "stats".into())]) {
         let key = tab.side_key().expect("it can");
         assert_eq!(Tab::from_side_key(&key), Some(tab));
     }
-    for tab in [Tab::Canvas("main".into()), Tab::Settings, Tab::BotSettings, Tab::Start, Tab::EmbedBuilder] {
+    for tab in [Tab::Canvas("main".into()), Tab::Settings, Tab::BotSettings, Tab::Start, Tab::EmbedBuilder, Tab::ServerConsole] {
         assert_eq!(tab.side_key(), None, "{tab:?}");
     }
     assert_eq!(Tab::from_side_key("nonsense"), None);
@@ -236,8 +236,8 @@ fn the_side_bar_shows_a_second_view_below() {
     assert_eq!(p.side_split, 0.85);
 }
 
-/// A builder opens as a tab beside the workspaces, the remote's console
-/// with the panels at the bottom; neither floats over the canvas.
+/// A builder opens as a tab beside the workspaces, and panels at the bottom;
+/// neither floats over the canvas.
 #[test]
 fn builders_open_in_the_middle_and_the_remote_console_at_the_bottom() {
     let mut dock = default_layout();
@@ -245,13 +245,12 @@ fn builders_open_in_the_middle_and_the_remote_console_at_the_bottom() {
     let embed = Tab::Builder(crate::builders::Kind::Embed, 1);
     place_panel(&mut dock, embed.clone());
     place_panel(&mut dock, Tab::BotSettings);
-    place_panel(&mut dock, Tab::ServerConsole);
     assert!(dock.windows.is_empty(), "nothing floats");
     let all = leaves(&dock);
     let middle = all.iter().find(|l| l.contains(&Tab::Canvas("main".into()))).unwrap();
     assert!(middle.contains(&embed) && middle.contains(&Tab::BotSettings), "{middle:?}");
     let bottom = all.iter().find(|l| l.contains(&Tab::Console)).unwrap();
-    assert!(bottom.contains(&Tab::ServerConsole), "{bottom:?}");
+    assert!(bottom.contains(&Tab::Problems), "{bottom:?}");
     assert_eq!(super::chrome::window_key(&Tab::Export), "Export");
 }
 
