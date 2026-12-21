@@ -84,7 +84,7 @@ module.exports = {
     name: "Create Role",
     description: "Makes a new role in a server. The bot needs Manage Roles.",
     author: "XC Team",
-    version: "1.1.2",
+    version: "1.2.0",
   },
   search: {
     category: "roles",
@@ -101,6 +101,8 @@ module.exports = {
     server: { type: "discord.guild", pin: "only", required: true, description: "Where to create it." },
     name: { type: "text", required: true, default: "New role", description: "The role's name." },
     color: { type: "color", default: "#99AAB5", description: "The name color in the member list: picked, or a hex color (#FF5CA8 or FF5CA8) from an input or ${…}." },
+    color2: { type: "text", default: "", advanced: true, label: "Second color (gradient)", description: "Optional second hex color for an enhanced role gradient (requires server perk). Empty = single color." },
+    holographic: { type: "boolean", default: false, advanced: true, label: "Holographic style", description: "Use Discord's holographic role style instead of custom colors (requires server perk)." },
     hoist: { type: "boolean", default: false, label: "Show separately", description: "List its members in their own group." },
     mentionable: { type: "boolean", default: false, description: "Anyone can @mention it." },
     permissions: { type: "multiselect", default: [], choices: PERMISSIONS, description: "What the role may do. None picked: nothing beyond @everyone." },
@@ -112,16 +114,25 @@ module.exports = {
     role: { type: "discord.role", description: "The new role." },
   },
   async run({ fields: f }) {
-    const role = await f.server.roles.create({
+    const primary = hexColor(f.color);
+    const secondary = hexColor(f.color2);
+    const opts = {
       name: String(f.name || "New role").slice(0, 100),
-      color: hexColor(f.color),
       hoist: Boolean(f.hoist),
       mentionable: Boolean(f.mentionable),
       permissions: permissionList(f.permissions),
       unicodeEmoji: f.emoji || undefined,
       position: f.position > 0 ? Math.floor(f.position) : undefined,
       reason: f.reason || undefined,
-    });
+    };
+    if (f.holographic) {
+      opts.colors = { primaryColor: 11127295, secondaryColor: 16759788, tertiaryColor: 16761760 };
+    } else if (secondary !== undefined) {
+      opts.colors = { primaryColor: primary ?? 0, secondaryColor: secondary };
+    } else if (primary !== undefined) {
+      opts.color = primary;
+    }
+    const role = await f.server.roles.create(opts);
     return { role };
   },
 };

@@ -59,7 +59,7 @@ module.exports = {
     name: "Send Message",
     description: "Replies to a command or button, or sends, replies to and edits messages in channels.",
     author: "XC Team",
-    version: "3.7.0",
+    version: "3.8.0",
   },
   search: {
     category: "send",
@@ -105,6 +105,32 @@ module.exports = {
     mentions: { type: "select", pin: false, default: "all", advanced: true, label: "Who gets pinged", choices: MENTIONS, description: "Which mentions in the text notify people." },
     replyPing: { type: "boolean", default: true, advanced: true, label: "Ping the author", show: { mode: ["msgReply"] }, description: "Notify the person being replied to." },
     silent: { type: "boolean", default: false, advanced: true, description: "Send without a notification sound (@silent)." },
+    voiceMessage: {
+      type: "boolean",
+      default: false,
+      advanced: true,
+      label: "Voice message",
+      show: { mode: ["send", "msgReply", "dm", "reply", "followup"] },
+      description: "Send an attached .ogg audio file as a Discord voice message (IsVoiceMessage flag). Cannot include text or embeds.",
+    },
+    durationSecs: {
+      type: "number",
+      default: 5,
+      min: 0.1,
+      max: 1200,
+      advanced: true,
+      label: "Voice duration (s)",
+      show: { voiceMessage: [true] },
+      description: "Length of the voice message in seconds.",
+    },
+    waveform: {
+      type: "text",
+      default: "",
+      advanced: true,
+      label: "Voice waveform (base64)",
+      show: { voiceMessage: [true] },
+      description: "Optional base64 waveform bytes (up to 256 samples). Empty uses a flat preview.",
+    },
     noEmbeds: { type: "boolean", default: false, advanced: true, label: "No link previews", description: "Don't show previews of links in the text." },
     tts: { type: "boolean", default: false, advanced: true, label: "Read aloud", description: "Text to speech, for people who have it on." },
     stickers: { type: "text", default: "", advanced: true, description: "Sticker ids to send, comma separated (up to 3)." },
@@ -139,13 +165,23 @@ module.exports = {
   },
   async run({ fields, ctx }) {
     const layout = fields.format === "layout" && !DEFERS.includes(fields.mode) ? fields.layout || { components: [] } : null;
-    const flagList = [fields.private && "Ephemeral", fields.silent && "SuppressNotifications", !layout && fields.noEmbeds && "SuppressEmbeds", layout && "IsComponentsV2"].filter(
+    const voiceMessage = Boolean(fields.voiceMessage) && !layout && !DEFERS.includes(fields.mode);
+    const flagList = [fields.private && "Ephemeral", fields.silent && "SuppressNotifications", !layout && !voiceMessage && fields.noEmbeds && "SuppressEmbeds", layout && "IsComponentsV2", voiceMessage && "IsVoiceMessage"].filter(
       Boolean,
     );
     const flags = flagList.length ? flagList : undefined;
     // A drawn picture ({ attachment: <bytes>, name }) goes as it is, keeping its name.
     const files = (fields.files || []).flat().filter(Boolean).map((f) => (Buffer.isBuffer(f.attachment) ? f : f.url ?? f.attachment ?? f));
-    const payload = { content: fields.text || undefined, embeds: fields.embeds?.length ? fields.embeds : undefined, flags, files: files.length ? files : undefined };
+    if (voiceMessage) {
+      if (!files.length) throw new Error("Voice message needs an .ogg audio file connected to Files");
+      const first = files[0];
+      const attachment = typeof first === "object" && first !== null && "attachment" in first ? first.attachment : first;
+      const name = typeof first === "object" && first !== null && first.name ? first.name : "voice-message.ogg";
+      const waveform = String(fields.waveform || "").trim() || Buffer.alloc(32, 128).toString("base64");
+      const durationSecs = Math.max(0.1, Number(fields.durationSecs) || 5);
+      files[0] = { attachment, name, duration_secs: durationSecs, waveform };
+    }
+    const payload = { content: voiceMessage ? undefined : fields.text || undefined, embeds: !voiceMessage && fields.embeds?.length ? fields.embeds : undefined, flags, files: files.length ? files : undefined };
     if (fields.tts) payload.tts = true;
     const stickers = String(fields.stickers || "").split(",").map((s) => s.trim()).filter(Boolean);
     if (stickers.length) payload.stickers = stickers.slice(0, 3);

@@ -55,6 +55,8 @@ const INFO = {
   isThread: ["Is a thread", "boolean", (c) => THREADS.includes(c.type)],
   isVoice: ["Is a voice channel", "boolean", (c) => VOICE.includes(c.type)],
   isCategory: ["Is a category", "boolean", (c) => c.type === 4],
+  isMedia: ["Is a media channel", "boolean", (c) => c.type === 16],
+  isSpoiler: ["Is a spoiler channel", "boolean", (c) => Boolean(c.flags?.has ? c.flags.has(2097152) : (Number(c.flags?.bitfield ?? c.flags ?? 0) & 2097152) !== 0)],
   members: ["Members", "list<discord.member>", members],
   memberCount: ["Member count", "number", (c) => (THREADS.includes(c.type) ? c.memberCount ?? members(c).length : members(c).length)],
   channels: ["Channels in the category", "list<discord.channel>", (c) => items(c.children).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))],
@@ -77,7 +79,7 @@ module.exports = {
     name: "Channel Info",
     description: "Reads one piece of information about a channel or thread: its name, kind, topic, category, members, last message and more.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "channels",

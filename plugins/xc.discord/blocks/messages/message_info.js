@@ -1,3 +1,9 @@
+const snapshotList = (m) => {
+  const s = m.messageSnapshots;
+  if (!s) return [];
+  return typeof s.values === "function" ? [...s.values()] : Array.isArray(s) ? s : [];
+};
+
 const INFO = {
   content: ["Text", "text", (m) => m.content],
   id: ["Id", "text", (m) => m.id],
@@ -12,7 +18,22 @@ const INFO = {
   server: ["Server", "discord.guild?", (m) => m.guild],
   editedAt: ["Edited at", "date", (m) => m.editedAt],
   pinned: ["Is pinned", "boolean", (m) => m.pinned],
-  isReply: ["Is a reply", "boolean", (m) => Boolean(m.reference?.messageId)],
+  isReply: ["Is a reply", "boolean", (m) => Boolean(m.reference?.messageId) && snapshotList(m).length === 0],
+  isForwarded: ["Is forwarded", "boolean", (m) => snapshotList(m).length > 0],
+  forwardedText: ["Forwarded text", "text", (m) => snapshotList(m).map((s) => s.content || "").filter(Boolean).join("\n")],
+  forwardedEmbeds: ["Forwarded embeds", "list<object>", (m) => snapshotList(m).flatMap((s) => (s.embeds || []).map((e) => (typeof e.toJSON === "function" ? e.toJSON() : e)))],
+  forwardedAttachments: ["Forwarded attachment URLs", "list<text>", (m) => snapshotList(m).flatMap((s) => (s.attachments ? [...s.attachments.values()].map((a) => a.url) : []))],
+  snapshots: [
+    "Forwarded snapshots",
+    "list<object>",
+    (m) =>
+      snapshotList(m).map((s) => ({
+        content: s.content || "",
+        embeds: (s.embeds || []).map((e) => (typeof e.toJSON === "function" ? e.toJSON() : e)),
+        attachments: s.attachments ? [...s.attachments.values()].map((a) => ({ name: a.name, url: a.url, size: a.size, contentType: a.contentType || "" })) : [],
+        createdAt: s.createdAt ?? null,
+      })),
+  ],
   replyTo: ["Replied-to message", "discord.message?", (m) => (m.reference?.messageId ? m.fetchReference().catch(() => null) : null)],
   roleMentions: ["Mentioned roles", "list<discord.role>", (m) => [...m.mentions.roles.values()]],
   channelMentions: ["Mentioned channels", "list<discord.channel>", (m) => [...m.mentions.channels.values()]],
@@ -30,7 +51,7 @@ module.exports = {
     name: "Message Info",
     description: "Reads one piece of information about a message.",
     author: "XC Team",
-    version: "2.0.0",
+    version: "2.1.0",
   },
   search: {
     category: "messages",

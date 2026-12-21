@@ -4,8 +4,8 @@ const ACTIONS = {
   sync: "Sync permissions with its category",
   follow: "Follow an announcement channel",
 };
-const TYPES = { all: "All", text: "Text", voice: "Voice", category: "Categories", announcement: "Announcement", forum: "Forum", stage: "Stage", thread: "Threads" };
-const TYPE_NUMBERS = { text: [0], voice: [2], category: [4], announcement: [5], forum: [15, 16], stage: [13], thread: [10, 11, 12] };
+const TYPES = { all: "All", text: "Text", voice: "Voice", category: "Categories", announcement: "Announcement", forum: "Forum", media: "Media", stage: "Stage", thread: "Threads" };
+const TYPE_NUMBERS = { text: [0], voice: [2], category: [4], announcement: [5], forum: [15], media: [16], stage: [13], thread: [10, 11, 12] };
 
 module.exports = {
   id: "discord.channel_tools",
@@ -14,7 +14,7 @@ module.exports = {
     name: "Channel Tools",
     description: "Lists a server's channels (by kind), copies a channel with its permissions, syncs a channel's permissions with its category, or follows an announcement channel so its posts appear in another channel. Changes need Manage Channels (following: Manage Webhooks).",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "channels",

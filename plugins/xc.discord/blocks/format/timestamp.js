@@ -1,4 +1,14 @@
-const STYLES = { R: "Relative (in 5 minutes)", t: "Short time (16:20)", T: "Long time (16:20:30)", d: "Short date (20/04/2026)", D: "Long date (20 April 2026)", f: "Date and time", F: "Day, date and time" };
+const STYLES = {
+  R: "Relative (in 5 minutes)",
+  t: "Short time (16:20)",
+  T: "Long time (16:20:30)",
+  d: "Short date (20/04/2026)",
+  D: "Long date (20 April 2026)",
+  s: "Short date and time (20/04/2026, 16:20)",
+  S: "Short date and long time (20/04/2026, 16:20:30)",
+  f: "Date and time",
+  F: "Day, date and time",
+};
 
 module.exports = {
   id: "discord.timestamp",
@@ -7,7 +17,7 @@ module.exports = {
     name: "Timestamp",
     description: "A time that each reader sees in their own time zone and language, such as “in 5 minutes”.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "format",

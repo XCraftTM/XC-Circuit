@@ -5,7 +5,7 @@
 
 const numbered = (first, more, count, extra) => ({ 1: first, ...Object.fromEntries(Array.from({ length: count - 1 }, (_, i) => [String(i + 2), `${more} ${i + 2}`])), ...extra });
 
-const PARTS = { content: "Text", embed: "Embed", components: "Buttons and menus", layout: "Layout (Components V2)", attachment: "Attachment", mentions: "Mentions" };
+const PARTS = { content: "Text", forwarded: "Forwarded message text", embed: "Embed", components: "Buttons and menus", layout: "Layout (Components V2)", attachment: "Attachment", mentions: "Mentions" };
 const EMBED_PARTS = {
   description: ["Description", "text"],
   title: ["Title", "text"],
@@ -330,6 +330,11 @@ function read(message, v) {
       const list = values(m[v.mention in MENTIONS ? v.mention : "users"]);
       return { value: list, found: list.length > 0 };
     }
+    case "forwarded": {
+      const snaps = values(message.messageSnapshots);
+      const text = snaps.map((s) => s.content || "").filter(Boolean).join("\n");
+      return { value: text, found: snaps.length > 0 && Boolean(text) };
+    }
     default:
       return { value: String(message.content ?? ""), found: Boolean(message.content) };
   }
@@ -382,7 +387,7 @@ module.exports = {
     name: "Read From Message",
     description: "Takes one thing out of a message, picked step by step: its text, a part of an embed, a button or menu, its layout, an attachment or who it mentions. A last step can pull the mentions, links or numbers out of a text, or what matches a pattern.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "messages",
@@ -427,6 +432,7 @@ module.exports = {
       layout: ["layoutKind"],
       attachment: ["attachment", "attachmentPart"],
       mentions: ["mention"],
+      forwarded: [],
       content: [],
     };
     const shown = new Set(own[v.part] || []);

@@ -566,6 +566,81 @@ assert.deepStrictEqual(
   assert.strictEqual(sentPayload.files.length, 1);
 }
 
+// 2025-2026 Discord blocks: timestamps s/S, role gradients/counts, voice status,
+// voice messages, forwarded snapshots, per-server bot profile, incident actions, guild search.
+{
+  // Timestamp s and S styles
+  assert.strictEqual(run("discord.timestamp", { date: 1700000000000, style: "s" }).text, "<t:1700000000:s>");
+  assert.strictEqual(run("discord.timestamp", { date: 1700000000000, style: "S" }).text, "<t:1700000000:S>");
+
+  // Role gradient & holographic colors + fetchMemberCounts
+  let createdOpts = null;
+  const fakeGuild = {
+    id: "g1",
+    roles: {
+      cache: new Map([["r1", { id: "r1", position: 2 }]]),
+      create: async (o) => ((createdOpts = o), { id: "r2", ...o }),
+      fetchMemberCounts: async () => new Map([["r1", 42]]),
+    },
+    members: {
+      me: { id: "bot1" },
+      editMe: async (o) => ({ id: "bot1", ...o }),
+    },
+    setIncidentActions: async (b) => b,
+    client: {
+      rest: {
+        put: async (route, body) => ({ route, body }),
+        get: async (route, opts) => ({ route, opts, total_results: 1, messages: [[{ id: "m99", content: "found", hit: true }]] }),
+      },
+    },
+  };
+  await all["discord.create_role"].run({ fields: { ...defaults("discord.create_role"), server: fakeGuild, name: "Grad", color: "#112233", color2: "#445566" }, ctx: {} });
+  assert.deepStrictEqual(createdOpts.colors, { primaryColor: 0x112233, secondaryColor: 0x445566 });
+  await all["discord.create_role"].run({ fields: { ...defaults("discord.create_role"), server: fakeGuild, name: "Holo", holographic: true }, ctx: {} });
+  assert.strictEqual(createdOpts.colors.tertiaryColor, 16761760);
+  const roleList = await all["discord.list_roles"].run({ fields: { ...defaults("discord.list_roles"), server: fakeGuild, fetchCounts: true }, ctx: {} });
+  assert.deepStrictEqual(roleList.memberCounts, { r1: 42 });
+  const exact = await all["discord.role_info"].run({ fields: { role: { id: "r1", guild: fakeGuild, members: new Map() }, info: "exactMembers" }, ctx: {} });
+  assert.strictEqual(exact.result, 42);
+
+  // Voice Channel Status
+  let vcPut = null;
+  const vc = { id: "vc1", client: { rest: { put: async (r, b) => (vcPut = [r, b]) } } };
+  await all["discord.voice_status"].run({ fields: { channel: vc, status: "Gaming" }, ctx: {} });
+  assert.deepStrictEqual(vcPut, ["/channels/vc1/voice-status", { body: { status: "Gaming" } }]);
+
+  // Voice Message flag & attachment metadata
+  let voicePayload = null;
+  await all["discord.send_message"].run({
+    fields: { ...defaults("discord.send_message"), mode: "send", channel: { id: "c1", send: async (p) => ((voicePayload = p), { id: "vm1" }) }, voiceMessage: true, durationSecs: 12, files: [{ attachment: Buffer.from("OggS"), name: "clip.ogg" }] },
+    ctx: {},
+  });
+  assert.ok(voicePayload.flags.includes("IsVoiceMessage"));
+  assert.strictEqual(voicePayload.files[0].duration_secs, 12);
+  assert.ok(voicePayload.files[0].waveform.length > 0);
+  assert.strictEqual(voicePayload.content, undefined);
+
+  // Forwarded message snapshots
+  const fwdMsg = { content: "", messageSnapshots: new Map([["0", { content: "Forwarded hello", embeds: [], attachments: new Map([["1", { url: "https://cdn/f.png", name: "f.png", size: 10 }]]) }]]) };
+  assert.strictEqual((await all["discord.message_info"].run({ fields: { message: fwdMsg, info: "isForwarded" }, ctx: {} })).result, true);
+  assert.strictEqual((await all["discord.message_info"].run({ fields: { message: fwdMsg, info: "forwardedText" }, ctx: {} })).result, "Forwarded hello");
+  assert.strictEqual(run("discord.read_message", { message: fwdMsg, part: "forwarded" }).result, "Forwarded hello");
+
+  // Per-server bot profile
+  const prof = await all["discord.set_bot_profile"].run({ fields: { ...defaults("discord.set_bot_profile"), scope: "server", server: fakeGuild, nick: "Helper", bio: "Hi!" }, ctx: { discord: { client: { user: { id: "bot1" } } } } });
+  assert.strictEqual(prof.member.nick, "Helper");
+  assert.strictEqual(prof.member.bio, "Hi!");
+
+  // Guild Incident Actions
+  const inc = await all["discord.incident_actions"].run({ fields: { ...defaults("discord.incident_actions"), server: fakeGuild, invites: "pause", dms: "resume", minutes: 30 }, ctx: {} });
+  assert.ok(inc.invitesDisabledUntil instanceof Date && inc.dmsDisabledUntil === null);
+
+  // Guild Message Search
+  const searched = await all["discord.search_messages"].run({ fields: { ...defaults("discord.search_messages"), server: fakeGuild, query: "found" }, ctx: {} });
+  assert.strictEqual(searched.total, 1);
+  assert.strictEqual(searched.messages[0].id, "m99");
+}
+
 console.log(`${Object.keys(all).length} Discord blocks checked\ndiscord blocks test passed`);
 })().catch((e) => {
   console.error(e);

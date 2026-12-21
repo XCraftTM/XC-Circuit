@@ -86,7 +86,7 @@ module.exports = {
     name: "Edit Role",
     description: "Changes a role's name, color, permissions and more. Empty fields stay as they are.",
     author: "XC Team",
-    version: "1.1.2",
+    version: "1.2.0",
   },
   search: {
     category: "roles",
@@ -103,6 +103,8 @@ module.exports = {
     role: { type: "discord.role", pin: "only", required: true, description: "The role to change." },
     name: { type: "text", default: "", description: "New name. Empty keeps it." },
     color: { type: "text", default: "", description: "New color in hex, such as #FF5CA8 or FF5CA8. Empty keeps it." },
+    color2: { type: "text", default: "", advanced: true, label: "Second color (gradient)", description: "Optional second hex color for an enhanced role gradient (requires server perk). Empty keeps it." },
+    holographic: { type: "boolean", default: false, advanced: true, label: "Holographic style", description: "Switch the role to Discord's holographic style (requires server perk)." },
     hoist: { type: "select", pin: false, default: "keep", choices: KEEP, label: "Show separately", description: "List its members in their own group." },
     mentionable: { type: "select", pin: false, default: "keep", choices: KEEP, description: "Anyone can @mention it." },
     permissions: { type: "multiselect", default: [], choices: PERMISSIONS, description: "Replaces all its permissions. None picked keeps them." },
@@ -116,7 +118,17 @@ module.exports = {
   async run({ fields: f }) {
     const edit = { reason: f.reason || undefined };
     if (f.name) edit.name = String(f.name).slice(0, 100);
-    if (hexColor(f.color) !== undefined) edit.color = hexColor(f.color);
+    if (f.holographic) {
+      edit.colors = { primaryColor: 11127295, secondaryColor: 16759788, tertiaryColor: 16761760 };
+    } else {
+      const primary = hexColor(f.color);
+      const secondary = hexColor(f.color2);
+      if (secondary !== undefined) {
+        edit.colors = { primaryColor: primary ?? f.role.colors?.primaryColor ?? f.role.color ?? 0, secondaryColor: secondary };
+      } else if (primary !== undefined) {
+        edit.color = primary;
+      }
+    }
     if (tri(f.hoist) !== undefined) edit.hoist = tri(f.hoist);
     if (tri(f.mentionable) !== undefined) edit.mentionable = tri(f.mentionable);
     if (permissionList(f.permissions).length) edit.permissions = permissionList(f.permissions);
