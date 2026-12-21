@@ -918,9 +918,12 @@ fn body(ui: &mut Ui, theme: &Theme, edit: &mut SlashEdit, issues: &[String], tra
         // The list, the selected command, and on the right how it looks in Discord.
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(230.0, h), top_down, |ui| {
-                if command_list(ui, theme, edit, issues, trash) {
-                    edit.picked = true;
-                }
+                ScrollArea::vertical().id_salt("slash-command-list").max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 10.0).max(180.0));
+                    if command_list(ui, theme, edit, issues, trash) {
+                        edit.picked = true;
+                    }
+                });
             });
             let r = ui.min_rect();
             ui.painter().vline(r.right() + 8.0, r.y_range(), Stroke::new(1.0, theme.line));

@@ -515,12 +515,14 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     if apply {
         let Some(edit) = ed.layout_edits.iter().find(|e| e.id == id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.clone());
-        if close {
-            ed.layout_edits.retain(|e| e.id != id);
-        }
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
             n.values.insert(key, value);
             ed.edited = true;
+            if close {
+                ed.layout_edits.retain(|e| e.id != id);
+            }
+        } else {
+            ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
         ed.layout_edits.retain(|e| e.id != id);
@@ -875,24 +877,25 @@ fn button_editor(ui: &mut Ui, theme: &Theme, b: &mut Value) {
         .labelled_by(name);
         if picked != style {
             b["style"] = json!(picked);
-            let m = b.as_object_mut().unwrap();
-            // Each kind of button has its own target: an id, a web page or a SKU.
-            match picked {
-                5 => {
-                    m.remove("custom_id");
-                    m.remove("sku_id");
-                    m.entry("url").or_insert(json!("https://"));
-                }
-                6 => {
-                    m.remove("custom_id");
-                    m.remove("url");
-                    m.remove("label");
-                    m.entry("sku_id").or_insert(json!(""));
-                }
-                _ => {
-                    m.remove("url");
-                    m.remove("sku_id");
-                    m.entry("custom_id").or_insert(json!("button"));
+            if let Some(m) = b.as_object_mut() {
+                // Each kind of button has its own target: an id, a web page or a SKU.
+                match picked {
+                    5 => {
+                        m.remove("custom_id");
+                        m.remove("sku_id");
+                        m.entry("url").or_insert(json!("https://"));
+                    }
+                    6 => {
+                        m.remove("custom_id");
+                        m.remove("url");
+                        m.remove("label");
+                        m.entry("sku_id").or_insert(json!(""));
+                    }
+                    _ => {
+                        m.remove("url");
+                        m.remove("sku_id");
+                        m.entry("custom_id").or_insert(json!("button"));
+                    }
                 }
             }
         }
@@ -924,7 +927,9 @@ fn emoji_line(ui: &mut Ui, v: &mut Value) {
             match parse_emoji(&text) {
                 Some(e) => v["emoji"] = e,
                 None => {
-                    v.as_object_mut().unwrap().remove("emoji");
+                    if let Some(m) = v.as_object_mut() {
+                        m.remove("emoji");
+                    }
                 }
             }
         }
@@ -938,7 +943,9 @@ pub(crate) fn number(ui: &mut Ui, v: &mut Value, key: &str, label: &str) {
         match text.trim().parse::<u64>() {
             Ok(n) => v[key] = json!(n),
             Err(_) => {
-                v.as_object_mut().unwrap().remove(key);
+                if let Some(m) = v.as_object_mut() {
+                    m.remove(key);
+                }
             }
         }
     }
@@ -961,15 +968,16 @@ pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_moda
         .labelled_by(name);
         if picked != current {
             sel["type"] = json!(picked);
-            let m = sel.as_object_mut().unwrap();
-            m.remove("default_values");
-            if picked == kind::STRING_SELECT {
-                m.entry("options").or_insert(json!([{ "label": "First", "value": "first" }]));
-            } else {
-                m.remove("options");
-            }
-            if picked != 8 {
-                m.remove("channel_types");
+            if let Some(m) = sel.as_object_mut() {
+                m.remove("default_values");
+                if picked == kind::STRING_SELECT {
+                    m.entry("options").or_insert(json!([{ "label": "First", "value": "first" }]));
+                } else {
+                    m.remove("options");
+                }
+                if picked != 8 {
+                    m.remove("channel_types");
+                }
             }
         }
         if !in_modal {
@@ -1048,7 +1056,9 @@ pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_moda
                     if ui.add(crate::ui::kit::TextLine::new(&mut ids).hint(t!("Ids, separated by commas")).width(w)).labelled_by(name).changed() {
                         let list: Vec<Value> = ids.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|id| json!({ "id": id, "type": what })).collect();
                         if list.is_empty() {
-                            sel.as_object_mut().unwrap().remove("default_values");
+                            if let Some(m) = sel.as_object_mut() {
+                                m.remove("default_values");
+                            }
                         } else {
                             sel["default_values"] = Value::Array(list);
                         }

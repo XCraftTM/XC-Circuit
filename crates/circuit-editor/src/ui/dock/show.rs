@@ -233,8 +233,11 @@ impl<T: Clone + PartialEq + Hash + std::fmt::Debug> Dock<T> {
                         // Resizing at its edges, and a thin border.
                         crate::app::titlebar::frame_edges(ui.ctx(), theme);
                     }
-                    // Its key presses, for the app's shortcuts (Ctrl+S, F5 …).
-                    keys.extend(ui.ctx().input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { pressed: true, .. })).cloned().collect::<Vec<_>>()));
+                    // Its key presses, for the app's shortcuts (Ctrl+S, F5 …),
+                    // unless a text input inside the detached window has focus.
+                    if !ui.ctx().text_edit_focused() {
+                        keys.extend(ui.ctx().input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { pressed: true, .. })).cloned().collect::<Vec<_>>()));
+                    }
                     ui.ctx().input(|i| (i.viewport().close_requested(), i.viewport().inner_rect))
                 });
                 p.os = false;

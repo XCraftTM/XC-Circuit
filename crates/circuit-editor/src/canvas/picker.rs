@@ -69,11 +69,12 @@ pub struct PendingWire {
     pub pin: String,
     pub dir: Dir,
     pub ty: PinType,
+    pub multi: bool,
 }
 
 impl From<&PinEnd> for PendingWire {
     fn from(e: &PinEnd) -> Self {
-        Self { node: e.node.clone(), pin: e.pin.clone(), dir: e.dir, ty: e.ty.clone() }
+        Self { node: e.node.clone(), pin: e.pin.clone(), dir: e.dir, ty: e.ty.clone(), multi: e.multi }
     }
 }
 
@@ -654,6 +655,10 @@ fn place(ed: &mut Editor, picker: &Picker, block_id: &str, pin: Option<String>) 
     let at = picker.scene_pos - vec2(20.0, 16.0);
     let Some(new_id) = ed.add_node(&picker.ws, block_id, at) else { return };
     let (Some(pending), Some(pin)) = (&picker.pending, pin) else { return };
+    let to_multi = match pending.dir {
+        Dir::Out => ed.reg.block(block_id).and_then(|d| d.fields.get(&pin)).is_some_and(|f| f.multi),
+        Dir::In => pending.multi,
+    };
     let Some(ws) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&picker.ws)) else { return };
     let link = match pending.dir {
         Dir::Out => Link { from: PinRef::new(&pending.node, &pending.pin), to: PinRef::new(&new_id, &pin) },
@@ -662,7 +667,7 @@ fn place(ed: &mut Editor, picker: &Picker, block_id: &str, pin: Option<String>) 
     let action = pending.ty.is_action();
     let pin_node = link.to.node.clone();
     let pin_name = link.to.pin.clone();
-    ws.connect(link, !action);
+    ws.connect(link, !action && !to_multi);
     if !action
         && let Some(n) = ws.nodes.get_mut(&pin_node)
         && !n.pins.contains(&pin_name)

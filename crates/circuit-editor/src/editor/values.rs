@@ -584,17 +584,22 @@ fn mode(scope: &Scope, typed: &str) -> Mode {
         return Mode::Browse;
     }
     let lower = typed.to_lowercase();
-    // The longest value name the text continues with a dot.
+    // Match the longest value token/alias followed by a `.` without byte-slicing
+    // by a lowercased length (which panics on non-ASCII chars like `İ` or `K`).
     let base = scope
         .values()
         .flat_map(|v| std::iter::once((v.token.clone(), v)).chain(v.alias.clone().map(|a| (a, v))))
-        .filter(|(name, v)| v.class.is_some() && lower.starts_with(&format!("{}.", name.to_lowercase())))
-        .max_by_key(|(name, _)| name.len());
-    let Some((name, v)) = base else { return Mode::Search(lower) };
+        .filter_map(|(name, v)| {
+            v.class.as_ref()?;
+            let want = name.to_lowercase();
+            // Walk dot-separated prefixes of `typed` directly on its own UTF-8 char boundaries.
+            typed.match_indices('.').find_map(|(dot, _)| (typed[..dot].to_lowercase() == want).then_some((name.len(), &typed[dot + 1..], v)))
+        })
+        .max_by_key(|(len, _, _)| *len);
+    let Some((_, rest, v)) = base else { return Mode::Search(lower) };
     // Follow the members named after it, up to the last dot.
     let mut class = v.class.clone().unwrap();
     let mut prefix = v.token.clone();
-    let rest = &typed[name.len() + 1..];
     let mut parts = path_parts(rest);
     let last = parts.pop().unwrap_or_default().to_lowercase();
     for part in parts {
@@ -1047,5 +1052,8 @@ mod tests {
         assert!(scope.members("Map<Role>").iter().any(|m| m.name == "get" && m.class.as_deref() == Some("Role")));
         assert!(scope.members("Collection<Text>").iter().any(|m| m.name == "first" && m.ty == "Text" && m.class.is_none()), "items without members");
         assert_eq!(path_parts("a.get(\"1.2\").b"), ["a", "get(\"1.2\")", "b"]);
+        // Non-ASCII characters whose lowercase form changes byte length (İ, K) never panic.
+        assert!(matches!(mode(&scope, "İ.foo"), Mode::Search(_)));
+        assert!(matches!(mode(&scope, "Kuser.name"), Mode::Search(_)));
     }
 }

@@ -123,7 +123,7 @@ impl CircuitApp {
                         Ok(about) => {
                             ctx.request_repaint();
                             // About a quarter of a second: what it opened has drawn and windows have faded in.
-                            self.agent_shots.push(AgentShot { pending, about, wait: 15, image: None });
+                            self.agent_shots.push(AgentShot { pending, about, wait: 15, image: None, started: std::time::Instant::now() });
                             continue;
                         }
                         Err(e) => serde_json::json!({ "result": crate::mcp::tool_result(Err(e)) }),
@@ -226,10 +226,16 @@ impl CircuitApp {
         // Where the canvas was drawn: this frame's parts aren't drawn yet, so the last frame's.
         let canvas = self.ed.ui_rects.get("canvas").or_else(|| self.ed.ui_rects_before.get("canvas")).copied();
         let ppp = ctx.pixels_per_point();
+        let timeout = std::time::Duration::from_secs(10);
         for shot in std::mem::take(&mut self.agent_shots) {
             let image = shot.image.as_ref().and_then(|s| s.lock().ok().and_then(|g| g.clone()));
             let Some(image) = image else {
-                self.agent_shots.push(shot);
+                if shot.started.elapsed() > timeout {
+                    let err = crate::mcp::tool_result(Err("Timed out waiting for a screenshot (is XC Circuit minimised or hidden?).".into()));
+                    shot.pending.answer(serde_json::json!({ "result": err }));
+                } else {
+                    self.agent_shots.push(shot);
+                }
                 continue;
             };
             let answer = match canvas.filter(|r| r.width() > 20.0 && r.height() > 20.0) {
@@ -342,6 +348,8 @@ pub(super) struct AgentShot {
     wait: u8,
     /// Where the picture arrives, once asked for.
     image: Option<Shared>,
+    /// When the screenshot was requested, so occluded windows time out cleanly.
+    started: std::time::Instant,
 }
 
 type Shared = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>;

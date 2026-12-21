@@ -453,9 +453,14 @@ pub fn setting_row(ui: &mut Ui, theme: &Theme, title: &str, description: &str, c
             })
             .inner
         };
-        // Stacked, the control's own width is what it took on its line.
+        // Stacked, wrapped multi-line controls report a smaller wrapped width
+        // than their single-line width; only shrink `control_w` when the control
+        // actually stayed on one line without hitting the wrap limit, avoiding
+        // infinite stacked <-> unstacked oscillation.
+        let single_line_h = crate::ui::inputs::input_height(ui).max(ui.spacing().interact_size.y).max(34.0) + 6.0;
         let width = if stacked { drawn.width().min(inner) } else { drawn.width() };
-        if (width - control_w).abs() > 0.5 {
+        let may_update = !stacked || width > control_w || (drawn.height() <= single_line_h && drawn.width() + 2.0 < inner);
+        if may_update && (width - control_w).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(measured, width));
             ui.ctx().request_repaint();
         }
@@ -1017,5 +1022,20 @@ mod tests {
         });
         assert!(!frames[3..].contains(&true), "{frames:?}");
         assert!(lefts[3..].windows(2).all(|w| w[0] == w[1]), "the control stays where it is: {lefts:?}");
+    }
+
+    /// A setting row whose controls wrap onto two lines when stacked settles
+    /// without oscillating between stacked and side-by-side forever.
+    #[test]
+    fn wrapped_setting_row_settles() {
+        let theme = Theme::fallback();
+        let frames = asks_again(420.0, |ui| {
+            setting_row(ui, &theme, "Multi control", "Some description", |ui| {
+                ui.allocate_space(vec2(140.0, 28.0));
+                ui.allocate_space(vec2(140.0, 28.0));
+                ui.allocate_space(vec2(140.0, 28.0));
+            });
+        });
+        assert!(!frames[4..].contains(&true), "wrapped setting_row must settle: {frames:?}");
     }
 }

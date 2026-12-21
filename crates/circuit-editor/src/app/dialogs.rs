@@ -479,54 +479,71 @@ impl CircuitApp {
         }
     }
 
-    /// Undo, clipboard and selection shortcuts, unless a text box has focus.
+    /// Undo, clipboard and selection shortcuts, unless a text box or modal dialog has focus.
     pub(super) fn edit_shortcuts(&mut self, ctx: &egui::Context) {
+        let focused = self.dock.focused().cloned();
         // The settings and data tabs undo changes to them; others a workspace.
-        self.ed.undo_project = self.dock.focused().is_some_and(|t| matches!(t, Tab::SlashCommands | Tab::BotSettings));
-        if ctx.text_edit_focused() || self.ed.picker.is_some() {
+        self.ed.undo_project = matches!(focused, Some(Tab::SlashCommands | Tab::BotSettings));
+        let modal_open = self.new_project.is_some()
+            || self.setup.is_some()
+            || self.palette.is_some()
+            || self.updater.show
+            || self.updates_open
+            || self.show_about
+            || self.confirm_close
+            || self.crash_offer.is_some()
+            || self.ed.ask_delete_workspaces.is_some()
+            || self.ed.plugin_ask
+            || self.ed.recovery_offer.is_some();
+        if modal_open || ctx.text_edit_focused() || self.ed.picker.is_some() || self.ed.recording_shortcut(ctx) {
             return;
         }
-        if self.ed.recording_shortcut(ctx) {
-            return;
-        }
+        let on_canvas = matches!(focused, Some(Tab::Canvas(_) | Tab::Inspector));
+        let on_ws_list = matches!(focused, Some(Tab::Side(SideView::Workspaces))) || (on_canvas && ctx.cumulative_frame_nr() <= self.ed.ws_list_frame + 1);
         let keys = self.ed.prefs.shortcuts.clone();
         let hit = |action| keymap::consume(ctx, &keys, action);
-        if hit(Hotkey::Redo) {
-            self.redo();
-        } else if hit(Hotkey::Undo) {
-            self.undo();
+        if on_canvas || self.ed.undo_project {
+            if hit(Hotkey::Redo) {
+                self.redo();
+            } else if hit(Hotkey::Undo) {
+                self.undo();
+            }
         }
-        if hit(Hotkey::Duplicate) {
-            self.ed.duplicate();
+        if on_canvas {
+            if hit(Hotkey::Duplicate) {
+                self.ed.duplicate();
+            }
+            if hit(Hotkey::SelectAll) {
+                self.ed.select_all();
+            }
         }
-        if hit(Hotkey::SelectAll) {
-            self.ed.select_all();
-        }
-        if hit(Hotkey::Delete) {
+        if (on_canvas || on_ws_list) && hit(Hotkey::Delete) {
             // Workspaces selected in the list (while it's on screen) go, after asking; else blocks.
             let list_shown = ctx.cumulative_frame_nr() <= self.ed.ws_list_frame + 1;
             if list_shown && !self.ed.ws_selection.is_empty() {
                 self.ed.ask_delete_workspaces = Some(self.ed.ws_selection.clone());
-            } else {
+            } else if on_canvas {
                 self.ed.delete_selection();
             }
         }
-        let events = ctx.input(|i| i.events.clone());
-        for e in events {
-            match e {
-                egui::Event::Copy => {
-                    self.ed.copy(ctx);
-                }
-                egui::Event::Cut => {
-                    if self.ed.copy(ctx) {
-                        self.ed.delete_selection();
+        if on_canvas {
+            let events = ctx.input(|i| i.events.clone());
+            for e in events {
+                match e {
+                    egui::Event::Copy => {
+                        self.ed.copy(ctx);
                     }
+                    egui::Event::Cut => {
+                        if self.ed.copy(ctx) {
+                            self.ed.delete_selection();
+                        }
+                    }
+                    egui::Event::Paste(text) => {
+                        let at = self.ed.active_workspace.as_ref().and_then(|k| self.ed.views.get(k)).and_then(|v| v.pointer);
+                        self.ed.paste(&text, at);
+                    }
+                    _ => {}
                 }
-                egui::Event::Paste(text) => {
-                    let at = self.ed.active_workspace.as_ref().and_then(|k| self.ed.views.get(k)).and_then(|v| v.pointer);
-                    self.ed.paste(&text, at);
-                }
-                _ => {}
             }
         }
     }

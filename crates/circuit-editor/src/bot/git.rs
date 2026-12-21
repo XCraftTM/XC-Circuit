@@ -223,6 +223,31 @@ pub struct GitUi {
     seen: Option<(PathBuf, u64)>,
 }
 
+impl GitUi {
+    /// Resets per-project repository state when closing or switching projects.
+    pub fn project_changed(&mut self) {
+        self.root = None;
+        self.state = None;
+        self.address.clear();
+        self.message.clear();
+        self.busy = None;
+        self.jobs.clear();
+        self.conflicts.clear();
+        self.keep.clear();
+        self.conflict_words.clear();
+        self.said = None;
+        self.step = 0;
+        self.removing = false;
+        self.disconnecting = false;
+        self.history.clear();
+        self.show_history = false;
+        self.checked = false;
+        self.secrets.clear();
+        self.secrets_ok = false;
+        self.seen = None;
+    }
+}
+
 /// The place an address is at: `github.com` for
 /// `https://github.com/you/bot.git`. `None` for an address that isn't HTTPS
 /// (or HTTP): the SSH form (`git@github.com:you/bot.git`) isn't spoken.

@@ -75,6 +75,8 @@ pub struct PinEnd {
     pub pin: String,
     pub dir: Dir,
     pub ty: PinType,
+    /// Whether this pin accepts multiple incoming wires (when `dir == Dir::In`).
+    pub multi: bool,
     /// A wire picked up from its input: dropped on empty canvas it is deleted,
     /// Esc puts it back.
     pub picked_up: Option<Link>,
@@ -631,7 +633,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
             let resp = cui.interact(Rect::from_center_size(spot.pos, Vec2::splat(pin_hit)), cui.scope_id().with(("zpin", &zid, &spot.pin)), Sense::click_and_drag());
             kit::describe(&resp, egui::Role::Button, &spot.label);
             if resp.drag_started() {
-                start_drag = Some(PinEnd { node: zid.clone(), pin: spot.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), picked_up: None });
+                start_drag = Some(PinEnd { node: zid.clone(), pin: spot.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), multi: false, picked_up: None });
             }
             resp.on_hover_ui(|ui| pin_tooltip(ui, spot, reg, theme));
         }
@@ -1218,9 +1220,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ws_key: &str) {
                     Some(link) => {
                         ws.links.retain(|l| *l != link);
                         *edited = true;
-                        PinEnd { node: link.from.node.clone(), pin: link.from.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), picked_up: Some(link) }
+                        PinEnd { node: link.from.node.clone(), pin: link.from.pin.clone(), dir: Dir::Out, ty: spot.ty.clone(), multi: false, picked_up: Some(link) }
                     }
-                    None => PinEnd { node: id.clone(), pin: spot.pin.clone(), dir: spot.dir, ty: spot.ty.clone(), picked_up: None },
+                    None => PinEnd { node: id.clone(), pin: spot.pin.clone(), dir: spot.dir, ty: spot.ty.clone(), multi: spot.multi, picked_up: None },
                 });
             } else if resp.clicked() && spot.dir == Dir::In && !spot.ty.is_action() && !connected {
                 toggle_pin = Some((id.clone(), spot.pin.clone()));

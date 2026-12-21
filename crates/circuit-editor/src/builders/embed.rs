@@ -487,12 +487,14 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     if apply {
         let Some(edit) = ed.embed_edits.iter().find(|e| e.id == id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());
-        if close {
-            ed.embed_edits.retain(|e| e.id != id);
-        }
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
             n.values.insert(key, value);
             ed.edited = true;
+            if close {
+                ed.embed_edits.retain(|e| e.id != id);
+            }
+        } else {
+            ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
         ed.embed_edits.retain(|e| e.id != id);

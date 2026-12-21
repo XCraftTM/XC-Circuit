@@ -59,6 +59,31 @@ impl CircuitApp {
         }
     }
 
+    /// Clears per-project drafts, panels and tabs when closing or switching projects.
+    fn clear_project_ui(&mut self) {
+        self.bot.settings = None;
+        self.bot.export = None;
+        self.bot.hosting.project_changed();
+        self.bot.git.project_changed();
+        self.restore = Default::default();
+        self.stored = Default::default();
+        self.closed_tabs.clear();
+        close_tabs(&mut self.dock, |t| {
+            matches!(
+                t,
+                Tab::Builder(..)
+                    | Tab::SlashCommands
+                    | Tab::BotSettings
+                    | Tab::Export
+                    | Tab::Hosting
+                    | Tab::ServerConsole
+                    | Tab::WorkspaceExport
+                    | Tab::WorkspaceImport
+                    | Tab::Backups
+            )
+        });
+    }
+
     /// Saves and closes the project; the start page shows.
     pub(super) fn close_project(&mut self) {
         if self.ed.project.is_none() {
@@ -66,22 +91,24 @@ impl CircuitApp {
         }
         if self.ed.unsaved_now() {
             self.ed.save();
+            self.ed.finish_saving();
+            if self.ed.unsaved() {
+                return;
+            }
         }
         // A live session is this project's: it ends with it.
         self.bot.live.leave_for(None);
         self.bot.stop(&mut self.ed);
         clear_canvases(&mut self.dock);
-        self.closed_tabs.clear();
         let root = self.ed.project.as_ref().map(|p| p.root.clone());
         self.ed.close_project();
-        self.bot.hosting.project_changed();
+        self.clear_project_ui();
         // A guest's copy of a session's project is only for the session.
         if let Some(root) = root.filter(|r| crate::bot::live::is_session_copy(r)) {
             let _ = std::fs::remove_dir_all(root);
         }
         self.plugin_host.sync(&mut self.ed, self.bundled_plugins.as_deref());
         self.watcher.watch(&self.ed.watch_dirs());
-        self.stored = Default::default();
     }
 
     pub(super) fn start_page_pick(&mut self, pick: crate::pages::start_page::Pick) {
@@ -99,17 +126,20 @@ impl CircuitApp {
     pub(super) fn load_project(&mut self, dir: &Path) {
         if self.ed.unsaved_now() {
             self.ed.save();
+            self.ed.finish_saving();
+            if self.ed.unsaved() {
+                return;
+            }
         }
         // Another project: a live session (of the one open now) ends; not
         // when this is a guest's copy of the session's project arriving.
         self.bot.live.leave_for(Some(dir));
         self.bot.stop(&mut self.ed);
         clear_canvases(&mut self.dock);
-        self.closed_tabs.clear();
         let before = self.ed.project.as_ref().map(|p| p.root.clone());
         self.ed.open_project(dir);
         if self.ed.project.as_ref().map(|p| &p.root) != before.as_ref() {
-            self.bot.hosting.project_changed();
+            self.clear_project_ui();
         }
         // A guest's copy of a session's project another project took the place of.
         if let Some(old) = before.filter(|r| crate::bot::live::is_session_copy(r) && r != dir && self.ed.project.as_ref().is_some_and(|p| p.root != *r)) {
@@ -123,7 +153,6 @@ impl CircuitApp {
         }
         self.plugin_host.sync(&mut self.ed, self.bundled_plugins.as_deref());
         self.watcher.watch(&self.ed.watch_dirs());
-        self.stored = Default::default();
         // Its first canvas right away, where the old ones were.
         self.apply_actions();
     }

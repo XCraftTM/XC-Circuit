@@ -276,7 +276,7 @@ fn outline_points(shape: &str, r: Rect, radius: f32) -> Vec<Pos2> {
         }
         return pts;
     }
-    let rad = radius.clamp(0.0, r.width().min(r.height()) / 2.0);
+    let rad = radius.clamp(0.0, (r.width().min(r.height()) / 2.0).max(0.0));
     if rad < 0.5 {
         return vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
     }
@@ -360,7 +360,7 @@ pub fn paint(painter: &Painter, rect: Rect, d: &CanvasData) -> Vec<Rect> {
     let s = &d.samples;
     let mut boxes = Vec::with_capacity(d.layers.len());
     for l in &d.layers {
-        let r = Rect::from_min_size(rect.min + vec2(l.x, l.y) * scale, vec2(l.w, l.h) * scale);
+        let r = Rect::from_min_size(rect.min + vec2(l.x, l.y) * scale, vec2(l.w.max(0.0), l.h.max(0.0)) * scale);
         if l.hidden {
             boxes.push(r);
             continue;
@@ -634,12 +634,14 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
     if apply {
         let Some(edit) = ed.canvas_edits.iter().find(|e| e.id == id) else { return };
         let (ws, node, key, value) = (edit.ws.clone(), edit.node.clone(), edit.key.clone(), edit.draft.to_value());
-        if close {
-            ed.canvas_edits.retain(|e| e.id != id);
-        }
         if let Some(n) = ed.project.as_mut().and_then(|p| p.workspaces.get_mut(&ws)).and_then(|w| w.nodes.get_mut(&node)) {
             n.values.insert(key, value);
             ed.edited = true;
+            if close {
+                ed.canvas_edits.retain(|e| e.id != id);
+            }
+        } else {
+            ed.log(crate::editor::Level::Error, t!("That block is no longer in the workspace, so the changes couldn't be applied."));
         }
     } else if cancel {
         ed.canvas_edits.retain(|e| e.id != id);
@@ -693,7 +695,7 @@ fn left_panel(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit, icons: &Icons) 
     let heading = kit::section(ui, theme, t!("Start from")).id;
     let mut start = None;
     kit::labelled(ui, heading, |ui| {
-        crate::ui::kit::dropdown(ui, Id::unique("canvas-start"), 220.0, t!("Choose a design…"), |ui| {
+        crate::ui::kit::dropdown(ui, ui.scope_id().with("canvas-start"), 220.0, t!("Choose a design…"), |ui| {
             for (i, (name, _)) in starters().iter().enumerate() {
                 if kit::option(ui, false, crate::i18n::t(name)).clicked() {
                     start = Some(i);
@@ -714,7 +716,7 @@ fn left_panel(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit, icons: &Icons) 
         kit::called(ui, t!("Height"), |ui| kit::Number::new(&mut d.height).range(16.0..=4096.0).suffix(" px").width(64.0).show(ui, theme));
     });
     kit::labelled(ui, heading, |ui| {
-        crate::ui::kit::dropdown(ui, Id::unique("canvas-sizes"), 220.0, t!("Common sizes"), |ui| {
+        crate::ui::kit::dropdown(ui, ui.scope_id().with("canvas-sizes"), 220.0, t!("Common sizes"), |ui| {
             for (name, w, h) in SIZES {
                 if kit::option(ui, d.width == w && d.height == h, crate::i18n::t(name)).clicked() {
                     (d.width, d.height) = (w, h);
@@ -726,7 +728,7 @@ fn left_panel(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit, icons: &Icons) 
     crate::ui::kit::line(ui, |ui| {
         let mut clear = d.background.trim().is_empty();
         if !clear {
-            kit::labelled(ui, heading, |ui| colour_edit(ui, theme, Id::unique("canvas-bg"), &mut d.background));
+            kit::labelled(ui, heading, |ui| colour_edit(ui, theme, ui.scope_id().with("canvas-bg"), &mut d.background));
         }
         if kit::checkbox(ui, theme, &mut clear, t!("See-through")).changed() {
             d.background = if clear { String::new() } else { "#2B2D31".into() };
@@ -999,7 +1001,8 @@ fn properties(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit) {
     kit::checkbox(ui, theme, &mut l.locked, t!("Locked: not moved by dragging in the picture"));
     ui.add_space(6.0);
 
-    let id = |k: &str| Id::unique(("canvas-prop", i, k.to_string()));
+    let scope = ui.scope_id();
+    let id = |k: &str| scope.with(("canvas-prop", i, k));
     match l.kind.as_str() {
         "text" => {
             labelled(ui, theme, t!("Text"), |ui| ui.add(crate::ui::kit::TextArea::new(("canvas-text", i), &mut l.text).hint("Hello ${user.username}").rows(3)));
@@ -1154,6 +1157,13 @@ mod tests {
                 assert!(boxes.iter().all(|b| b.is_finite()));
                 paint_on_block(ui.painter(), pos2(0.0, 0.0), 272.0, d);
             }
+            // Negative width/height from hand-edited JSON never panics on radius clamping.
+            let mut weird = CanvasData::default();
+            let mut neg = Layer::new("rect", &weird);
+            (neg.w, neg.h, neg.radius) = (-50.0, -20.0, Some(16.0));
+            weird.layers.push(neg);
+            let boxes = paint(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0)), &weird);
+            assert_eq!(boxes.len(), 1);
         });
         out.textures_delta.clear();
     }

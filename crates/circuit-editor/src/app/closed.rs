@@ -65,10 +65,17 @@ impl CircuitApp {
         while let Some(closed) = self.closed_tabs.pop() {
             let Closed { tab, draft, place } = closed;
             // Open again meanwhile, or about something that is gone.
+            let node_missing = |ws: &str, node: &str| self.ed.workspace(ws).is_none_or(|w| !w.nodes.contains_key(node));
             let gone = match &tab {
                 Tab::Canvas(key) => self.ed.workspace(key).is_none(),
                 Tab::Plugin(plugin, panel) => self.plugin_host.panel_title(plugin, panel).is_none(),
                 Tab::PluginPage(id) => !self.ed.reg.plugins.iter().chain(self.ed.reg.disabled.iter()).any(|p| p.manifest.id == *id),
+                _ => false,
+            } || match &draft {
+                Draft::Embed(d) => node_missing(&d.ws, &d.node),
+                Draft::Layout(d) => node_missing(&d.ws, &d.node),
+                Draft::Modal(d) => node_missing(&d.ws, &d.node),
+                Draft::Canvas(d) => node_missing(&d.ws, &d.node),
                 _ => false,
             };
             // A builder for the same field was opened again meanwhile: that one stays.

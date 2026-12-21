@@ -505,7 +505,9 @@ impl<T: Clone + PartialEq> Dock<T> {
                 Some(r) => r.left(),
                 None => place.tab_rects.last().map_or(place.bar.left() + 2.0, |r| r.right()),
             };
-            let x = x.clamp(place.bar.left() + 1.0, place.bar.right() - 1.0);
+            let lo = place.bar.left() + 1.0;
+            let hi = (place.bar.right() - 1.0).max(lo);
+            let x = x.clamp(lo, hi);
             let preview = Rect::from_min_max(egui::pos2(x - 1.0, place.bar.top() + 4.0), egui::pos2(x + 1.0, place.bar.bottom() - 4.0));
             return Some(Drop { target: Target::Tabs { anchor, index }, preview, line: true });
         }

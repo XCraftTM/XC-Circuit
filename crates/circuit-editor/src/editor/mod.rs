@@ -374,6 +374,33 @@ impl Editor {
         self.log_plugin_summary();
     }
 
+    /// Clears all per-project transient UI/editor state when closing or switching projects.
+    fn clear_project_state(&mut self) {
+        self.plugins_waiting.clear();
+        self.plugins_refused.clear();
+        self.plugin_ask = false;
+        self.history.clear();
+        self.recovery_offer = None;
+        self.edited = false;
+        self.selected = None;
+        self.selected_wire = None;
+        self.multi.clear();
+        self.views.clear();
+        self.picker = None;
+        self.active_workspace = None;
+        self.activity.clear();
+        self.embed_edits.clear();
+        self.layout_edits.clear();
+        self.modal_edits.clear();
+        self.canvas_edits.clear();
+        self.slash_edit = None;
+        self.ws_selection.clear();
+        self.ws_anchor = None;
+        self.ask_delete_workspaces = None;
+        self.ws_export = None;
+        self.ws_import = None;
+    }
+
     pub fn open_project(&mut self, root: &Path) {
         // Its files may still be being written.
         self.finish_saving();
@@ -384,18 +411,10 @@ impl Editor {
                     self.log(Level::Error, format!("Couldn't read workspaces/{stem}.json, so it isn't open. The file is left as it is: {why}"));
                 }
                 let first = project.workspaces.keys().next().cloned();
+                self.clear_project_state();
                 self.recovery_offer = self.backups.read_recovery(&project);
                 self.history.reset_saved(&project);
                 self.project = Some(project);
-                self.edited = false;
-                self.selected = None;
-                self.multi.clear();
-                self.views.clear();
-                self.ws_export = None;
-                self.ws_import = None;
-                // Another project: its own plugins are asked about anew.
-                self.plugins_waiting.clear();
-                self.plugin_ask = false;
                 self.reload_plugins();
                 // A project of the layout before: brought to this one now
                 // (the plugins are loaded, so its private settings are known),
@@ -435,29 +454,7 @@ impl Editor {
     pub fn close_project(&mut self) {
         let Some(project) = self.project.take() else { return };
         self.log(Level::Info, format!("Closed {}", project.meta.name));
-        self.plugins_waiting.clear();
-        self.plugins_refused.clear();
-        self.plugin_ask = false;
-        self.history.clear();
-        self.recovery_offer = None;
-        self.edited = false;
-        self.selected = None;
-        self.selected_wire = None;
-        self.multi.clear();
-        self.views.clear();
-        self.picker = None;
-        self.active_workspace = None;
-        self.activity.clear();
-        self.embed_edits.clear();
-        self.layout_edits.clear();
-        self.modal_edits.clear();
-        self.ws_selection.clear();
-        self.ws_anchor = None;
-        self.ask_delete_workspaces = None;
-        self.canvas_edits.clear();
-        self.slash_edit = None;
-        self.ws_export = None;
-        self.ws_import = None;
+        self.clear_project_state();
         // Without the project's own plugins (DemoBot has one).
         self.reload_plugins();
         self.refresh_define_ctx();
@@ -636,7 +633,10 @@ impl Editor {
         }
         self.shapes.clear();
         self.history.clear();
+        self.views.clear();
+        self.clear_selection();
         self.edited = true;
+        self.refresh_define_ctx();
         self.log(Level::Success, "Your unsaved changes are back. Save to keep them.");
     }
 

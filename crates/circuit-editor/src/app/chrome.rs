@@ -67,7 +67,7 @@ impl CircuitApp {
         match target {
             Some(dir) => self.switch_project(&dir),
             None => {
-                close_tabs(&mut self.dock, |t| matches!(t, Tab::Canvas(_)));
+                self.close_project();
             }
         }
         if let Some(dock) = self.dock_before_tour.take() {

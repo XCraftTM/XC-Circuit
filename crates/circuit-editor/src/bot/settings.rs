@@ -776,8 +776,9 @@ fn setting_ui(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, roo
         }
         Kind::Slider { min, max, step, suffix } => {
             kit::setting_row(ui, theme, &label, &description, |ui| {
-                let mut v = f.value.trim().parse::<f64>().unwrap_or(min).clamp(min, max);
-                let mut slider = kit::Slider::new(&mut v, min..=max).suffix(suffix);
+                let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+                let mut v = f.value.trim().parse::<f64>().unwrap_or(lo).clamp(lo, hi);
+                let mut slider = kit::Slider::new(&mut v, lo..=hi).suffix(suffix);
                 if let Some(s) = step {
                     slider = slider.step(s);
                 }

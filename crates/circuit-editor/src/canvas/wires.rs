@@ -107,7 +107,7 @@ pub(super) fn drag_link(d: &PinEnd, node: &str, spot: &PinSpot) -> Link {
 pub(super) fn connect(ws: &mut Workspace, d: &PinEnd, node: &str, spot: &PinSpot) {
     let (from, to, to_multi) = match d.dir {
         Dir::Out => (PinRef::new(&d.node, &d.pin), PinRef::new(node, &spot.pin), spot.multi),
-        Dir::In => (PinRef::new(node, &spot.pin), PinRef::new(&d.node, &d.pin), false),
+        Dir::In => (PinRef::new(node, &spot.pin), PinRef::new(&d.node, &d.pin), d.multi),
     };
     let is_action = d.ty.is_action();
     let to_node = to.node.clone();

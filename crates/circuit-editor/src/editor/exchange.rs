@@ -271,9 +271,13 @@ pub fn export_tab(ui: &mut Ui, ed: &mut Editor) {
 /// Asks where to save, then writes the file.
 fn run_export(ed: &mut Editor) {
     let (Some(project), Some(draft)) = (ed.project.as_ref(), ed.ws_export.as_ref()) else { return };
-    let keys: Vec<String> = draft.chosen.iter().filter(|(_, on)| **on).map(|(k, _)| k.clone()).collect();
+    let keys: Vec<String> = draft.chosen.iter().filter(|(k, on)| **on && project.workspaces.contains_key(*k)).map(|(k, _)| k.clone()).collect();
+    if keys.is_empty() {
+        ed.log(Level::Warn, t!("None of the selected workspaces are in the project any more."));
+        return;
+    }
     let commands: HashSet<String> = used_commands(project, draft).into_iter().map(|(r, _)| r).filter(|r| !draft.skipped_commands.contains(r)).collect();
-    let base = if keys.len() == 1 { project.workspaces[&keys[0]].name.clone() } else { project.meta.name.clone() };
+    let base = if keys.len() == 1 { project.workspaces.get(&keys[0]).map_or(project.meta.name.clone(), |w| w.name.clone()) } else { project.meta.name.clone() };
     let name: String = base.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' }).collect();
     let Some(mut path) = rfd::FileDialog::new()
         .set_title(t!("Export workspaces"))

@@ -353,7 +353,11 @@ fn editor(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsView, 
     kit::setting_row(ui, theme, t!("Graphics"), &about, |ui| {
         let chosen = crate::app::graphics::chosen();
         let options = [("auto", t!("Automatic")), ("opengl", t!("OpenGL")), ("glow", t!("Older OpenGL"))];
-        let shown = options.iter().find(|(s, _)| *s == chosen).map_or(t!("Automatic"), |(_, n)| *n);
+        let shown = if chosen == "software" {
+            t!("Automatic (software fallback)")
+        } else {
+            options.iter().find(|(s, _)| *s == chosen).map_or(t!("Automatic"), |(_, n)| *n)
+        };
         crate::ui::kit::dropdown(ui, egui::Id::unique("settings-graphics"), 200.0, shown, |ui| {
             for (stage, name) in options {
                 if crate::ui::kit::option(ui, chosen == stage, name).clicked() && chosen != stage {
@@ -621,9 +625,25 @@ fn shortcuts(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVie
     // Recording: the next key (with Ctrl, Shift, Alt) or side button is it; Esc cancels.
     if let Some((action, slot)) = view.recording {
         ed.recording_frame = Some(ui.ctx().cumulative_pass_nr());
-        let events = ui.ctx().input_mut(|i| std::mem::take(&mut i.events));
-        let pressed = events.iter().find_map(Shortcut::from_event);
-        let cancelled = events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+        let mut pressed = None;
+        let mut cancelled = false;
+        ui.ctx().input_mut(|i| {
+            i.events.retain(|e| {
+                if let Some(s) = Shortcut::from_event(e) {
+                    if pressed.is_none() {
+                        pressed = Some(s);
+                    }
+                    return false;
+                }
+                if matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }) {
+                    cancelled = true;
+                    return false;
+                }
+                // Consume key presses while recording without swallowing clicks,
+                // scrolling, or window close events.
+                !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))
+            });
+        });
         if let Some(new) = pressed {
             let mut list = keymap::shortcuts(&ed.prefs.shortcuts, action);
             list.retain(|s| *s != new);
@@ -642,7 +662,6 @@ fn shortcuts(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVie
         } else if cancelled {
             view.recording = None;
         }
-        ui.ctx().request_repaint();
     }
 
     ui.label(RichText::new(t!("Click a shortcut, then press the keys you want: any key, with Ctrl, Shift and Alt as you like, or the mouse's side buttons. Esc cancels. Each action can have two.")).size(12.5).color(theme.text_muted));

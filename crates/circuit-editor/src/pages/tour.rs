@@ -525,7 +525,8 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor, tour: &mut Tour, bot_running: 
                 }
                 ui.add_space(12.0);
                 if tour.step + 1 == STEPS.len() {
-                    for (label, exit) in [(t!("Open the DemoBot example"), Exit::DemoBot), (t!("Start a new project"), Exit::NewProject), (t!("Back to my project"), Exit::Return)] {
+                    let return_label = if tour.before.is_some() { t!("Back to my project") } else { t!("Back to Start") };
+                    for (label, exit) in [(t!("Open the DemoBot example"), Exit::DemoBot), (t!("Start a new project"), Exit::NewProject), (return_label, Exit::Return)] {
                         let primary = exit == Exit::DemoBot;
                         let b = if primary { crate::ui::kit::primary_button(ui, &theme, label) } else { crate::ui::kit::secondary_button(ui, &theme, label) };
                         if b.clicked() {
@@ -561,8 +562,16 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor, tour: &mut Tour, bot_running: 
 /// A spot for the card beside `target`: right, left, below, above, or inside.
 fn place_card(screen: Rect, target: Rect, size: egui::Vec2) -> Pos2 {
     let gap = 16.0;
-    let clamp_y = |y: f32| y.clamp(screen.top() + 8.0, screen.bottom() - size.y - 8.0);
-    let clamp_x = |x: f32| x.clamp(screen.left() + 8.0, screen.right() - size.x - 8.0);
+    let clamp_y = |y: f32| {
+        let lo = screen.top() + 8.0;
+        let hi = (screen.bottom() - size.y - 8.0).max(lo);
+        y.clamp(lo, hi)
+    };
+    let clamp_x = |x: f32| {
+        let lo = screen.left() + 8.0;
+        let hi = (screen.right() - size.x - 8.0).max(lo);
+        x.clamp(lo, hi)
+    };
     if target.right() + gap + size.x < screen.right() {
         pos2(target.right() + gap, clamp_y(target.top()))
     } else if target.left() - gap - size.x > screen.left() {
