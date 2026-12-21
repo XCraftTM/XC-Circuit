@@ -49,7 +49,7 @@ The blocks below are chosen so these common bots can be built without code:
 | Member Joins / Leaves | ✅ | member, server | GuildMembers intent |
 | Reaction Added | ✅ | reaction, message, user, emoji | |
 | Select Menu Used | ✅ | interaction, custom id, values (list), user | string, user, role, channel menus |
-| Modal Submitted | ✅ | interaction, custom id, fields (object), user, each of the form's inputs (typed: text, list of members, roles, channels, values or files) | answers by input id |
+| Modal Submitted | ✅ | interaction, custom id, fields (object), user, each of the form's inputs (typed: text, boolean, list of members, roles, channels, values or files) | answers by input id (including radio groups, checkbox groups and checkboxes) |
 | Autocomplete | ✅ | interaction, option, typed text | answered with Respond to Autocomplete |
 | Context Menu Used | ✅ | interaction, target user or message | needs context menus in the Slash Commands editor |
 | Message Edited | ✅ | before, after, author | before only when cached |
@@ -74,7 +74,7 @@ The blocks below are chosen so these common bots can be built without code:
 
 | Block | Status | Fields → Outputs | Notes |
 |---|---|---|---|
-| Send Message | ✅ | mode, format, text, embeds, components, private → message | reply, edit, follow-up, defer, send, reply to message, edit message; format Layout sends a Build Layout message |
+| Send Message | ✅ | mode, format, text, embeds, components, voice message, private → message | reply, edit, follow-up, defer, send, reply to message, edit message; format Layout sends a Build Layout message; supports voice messages |
 | Build Layout (Components V2) | ✅ | layout designer → layout | containers, text, sections, media galleries, files, separators, buttons and select menus |
 | Build Embed | ✅ | embed designer → embed | |
 | Button | ✅ | label, style, custom id, url, emoji → component | |
@@ -99,8 +99,9 @@ The blocks below are chosen so these common bots can be built without code:
 | Get Reactions | ✅ | message, emoji → users, count | starboards, giveaways |
 | Create Poll | ✅ | channel, question, answers, duration, multi → message | |
 | End Poll / Poll Results | ✅ | message → answers with counts | |
-| Send via Webhook | ✅ | channel or webhook URL, name, avatar, text, embeds | |
+| Send via Webhook | ✅ | channel or webhook URL, name, avatar, format, text, embeds, layout | supports Components V2 layouts too |
 | Publish Message | ✅ | message | announcement channels |
+| Search Messages | ✅ | server, query, author, channel, has → messages, total | server message search |
 
 ## Members and users
 
@@ -121,11 +122,11 @@ The blocks below are chosen so these common bots can be built without code:
 | Block | Status | Notes |
 |---|---|---|
 | Find Role | ✅ | by id or name → role |
-| Create Role | ✅ | name, color, hoist, mentionable, permissions → role |
+| Create Role | ✅ | name, color, gradient color, holographic, hoist, mentionable, permissions → role |
 | Edit Role | ✅ | role, the same fields |
 | Delete Role | ✅ | |
-| List Roles | ✅ | server → list |
-| Role Info | ✅ | members count, color, position, permissions |
+| List Roles | ✅ | server, exact member counts → list |
+| Role Info | ✅ | members count (cached and exact), colors, position, permissions |
 
 ## Channels, threads and the server
 
@@ -133,8 +134,8 @@ The blocks below are chosen so these common bots can be built without code:
 |---|---|---|
 | Channel Info | ✅ | name, kind, topic, category or thread's channel, slowmode, members, channels in a category, active threads, last and pinned messages, voice bitrate and limit, forum tags |
 | Find Channel | ✅ | by id or name |
-| Create Channel | ✅ | type (text, voice, category, announcement, forum, stage), name, category, topic → channel |
-| Edit Channel | ✅ | name, topic, slowmode, NSFW, category, position |
+| Create Channel | ✅ | type (text, voice, category, announcement, forum, stage, media), name, category, topic, spoiler → channel |
+| Edit Channel | ✅ | name, topic, slowmode, NSFW, spoiler, category, position |
 | Delete Channel | ✅ | |
 | Set Channel Permissions | ✅ | channel, role or member, allow/deny permissions |
 | Lock / Unlock Channel | ✅ | shortcut for denying Send Messages to everyone |
@@ -142,7 +143,9 @@ The blocks below are chosen so these common bots can be built without code:
 | Thread actions | ✅ | archive, lock, add or remove member |
 | Create Forum Post | ✅ | forum, title, text, tags |
 | Server Info | ✅ | member count, owner, created, boosts, icon |
-| Create Invite | ✅ | channel, max uses, max age → invite URL |
+| Create Invite | ✅ | channel, max uses, max age, roles, guest invite, target users → invite URL |
+| Pause Invites & DMs | ✅ | server, minutes → pauses/resumes invites and DMs |
+| Voice Channel Status | ✅ | voice channel, status → sets or clears voice channel status |
 | Audit Log | ✅ | server, action type, limit → entries (who did it) |
 | Scheduled Events | ✅ | create, edit, list |
 | Emojis and stickers | ✅ | create, delete, list |
@@ -155,7 +158,7 @@ The blocks below are chosen so these common bots can be built without code:
 |---|---|---|
 | Set Bot Status | ✅ | status, activity |
 | Bot Info | ✅ | ping, uptime, server count, user |
-| Set Bot Name / Avatar | ✅ | rate limited by Discord |
+| Set Bot Name / Avatar | ✅ | global or per-server (nickname, avatar, banner, bio); rate limited by Discord |
 
 ## Formatting (values)
 
@@ -209,5 +212,9 @@ The blocks below are chosen so these common bots can be built without code:
 
 Everything planned here is built. Since this list was written: dedicated pin types for threads,
 voice channels, invites, polls and webhooks; privileged intents in Bot settings; errors that
-name the missing permission; creating stickers; and Components V2 in forms (Form Field, File
-Upload and Form Text, and select menus in Show Modal).
+name the missing permission; creating stickers; Components V2 in forms (Form Field, File
+Upload with `file_types`, Form Text, Radio Groups, Checkbox Groups, Checkboxes, and select menus
+in Show Modal) and webhooks; and 2025–2026 Discord features (voice channel statuses, incident
+actions, message search, voice messages, forwarded message snapshots, role gradient/holographic
+colors and exact member counts, per-server bot profiles, guest/role invites, media and spoiler
+channels, and short date/time timestamp styles).

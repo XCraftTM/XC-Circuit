@@ -51,7 +51,7 @@ Besides the [type strings](#type-strings), a field's `type` can name an editor:
 | `color` | swatch with a colour picker, or (with its `${}` button) `${…}` text for a colour from the bot; like other fields it can also be a pin | `"#RRGGBB"`; from a pin or `${…}`, any hex colour with or without `#` (`#FF5CA8`, `FF5CA8`, `#F5A`), which the block reads as a colour |
 | `embed` | the Embed Builder (Discord) | embed object |
 | `layout` | the Layout Builder, and the message on the block (Discord) | Components V2: `{ components: [ … ] }` |
-| `modal` | the Modal Builder, and the form on the block (Discord) | Discord's modal JSON: `{ title, custom_id, components: [ … ] }`, with questions (type 18 around a text input, select menu or file upload) and texts (type 10) |
+| `modal` | the Modal Builder, and the form on the block (Discord) | Discord's modal JSON: `{ title, custom_id, components: [ … ] }`, with questions (type 18 around a text input, select menu, file upload, radio group, checkbox group or checkbox) and texts (type 10) |
 | `slash-command-ref` | a slash command of the project (Discord) | its name |
 | `canvas` | the Canvas Builder, and the picture on the block | a design: `{ width, height, background, layers, samples }` ([Build Canvas](/explanations/canvas)) |
 

@@ -35,7 +35,7 @@ token  = { type = "secret", group = "Connection", label = "Bot token", required 
 prefix = { type = "text", group = "Messages", label = "Text command prefix", default = "!", pattern = '\S{1,5}', patternHint = "1 to 5 characters, without spaces." }
 
 [dependencies]
-"@fluxerjs/core" = "^3.3.0"
+"@fluxerjs/core" = "^3.5.0"
 ```
 
 ## Keys

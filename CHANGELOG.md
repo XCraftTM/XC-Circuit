@@ -2,6 +2,36 @@
 
 All notable changes to XC™ Circuit. Versions follow [semantic versioning](https://semver.org); while in Early Access (0.x), a new minor version may change how things work. Projects are upgraded automatically when they open.
 
+## Unreleased
+
+### Added
+- **New Discord modal inputs**: the Modal Builder, `Show Modal`, `Modal Submitted`, and `Form Field` now support Radio Groups (pick one option, type 21), Checkbox Groups (pick several options, type 22), single Checkboxes (yes/no, type 23), and File Upload allowed file types (`file_types`). `Modal Submitted` gives each radio group, checkbox group and checkbox its own typed output (`text`, `list<text>`, `boolean`).
+- **Components V2 in Discord webhooks & updated Layout Builder**: `Send via Webhook` can now send Components V2 layouts (`IsComponentsV2` + `withComponents`). The Layout Builder fixes Premium buttons, adds Mentionable Select default values, adds Announcement Thread and Media channel types, and checks Container, Section and File rules.
+- **2025–2026 Discord bot blocks & options**:
+  - New blocks: **Voice Channel Status** (set or clear a voice channel's status text), **Pause Invites & DMs** (server incident actions), and **Search Messages** (server message search).
+  - Updated blocks: **Timestamp** adds short date+time (`s`, `S`) styles; **Create Role** and **Edit Role** add gradient (`color2`) and holographic colors; **Role Info** and **List Roles** read exact member counts via `fetchMemberCounts()` without Server Members intent; **Set Bot Profile** supports per-server nickname, avatar, banner and bio; **Create Invite** adds roles, guest invites and target users; **Create/Edit/Info/Tools Channel** add Media channels and Spoiler channels; **Send Message** supports voice messages (duration and waveform); **Message Info** and **Read From Message** read forwarded message snapshots; **Slash Commands** add attachment `file_types` and sync all 52 Discord permissions; **Context Menu** supports contexts and install types.
+- **Fluxer Bot upgraded for `@fluxerjs/core` 3.5**:
+  - **Self-hosted instances & language**: Bot › Settings › Connection adds optional **Instance address** (uses `Client.fromDiscovery`) and **Language (locale)**.
+  - **Stage channels**: new **Stage Channel** action block (start, edit topic, end, read info, invite speaker, move to audience, become speaker, raise/lower hand) and **Stage Event** trigger (`start`, `update`, `end`, `counts`), plus `RequestToSpeak` permissions.
+  - **Announcements & Forums**: `Change Message` adds **Publish (crosspost announcement)**; new **Announcement Channel** block (follow and follower stats); new **Forum Tags & Threads** block (list/set tags, active server threads, archived channel threads); `Create Thread` supports applying forum tags.
+  - **Channel & message parity**: updated channel kinds (Announcement, Threads, Stage, Forum, Media, Link with URL), targeted single-user `fetchBan` in **Bans**, role icons in **Role Info**, and forwarded message snapshots in **Message Info**.
+
+### Changed
+- **Updated core libraries and bot packages**: upgraded the editor UI stack (`egui`/`eframe` 0.38.1), Git library (`git2` 0.22), TypeScript stripper (`oxc` 0.163), HTTP/TLS stack (`ureq` 3.6 + `rustls` 0.23.49 on pure `ring`), and bundled bot dependencies (`discord.js` ^14.28.1, `@fluxerjs/core` ^3.5.0, `@napi-rs/canvas`, database drivers, and music packages).
+
+### Fixed
+- **Editor stability and UI edge cases**: prevented crashes on multi-byte text selection/editing, clamped zoom/canvas edge cases, isolated per-project state when switching projects (console, undo/search, remote settings, dialogs), fixed Try Zone drag/delete edge cases, and prevented stale or malformed builder inputs from failing silently.
+- **Discord music package install**: resolved the `googlevideo` peer dependency conflict and updated music dependencies.
+
+### Security
+- **Hardened runtime, host, sync, runner and MCP**:
+  - Pinned resolved DNS IPs on outbound `HTTP Request` calls to close DNS-rebinding SSRF gaps, and confined Layout/Canvas file attachments inside the project folder.
+  - Hardened secret redaction across logs, errors, wire values and remote consoles (including JSON-escaped and truncated forms), and hardened exported `.env` and SQLite/database handling.
+  - Bound vault and live-session AEAD encryption to context metadata, hardened SFTP and Calagopus uploads, and validated project/workspace IDs and plugin paths.
+  - Hardened the XC Circuit Host (`0.3.3`) against URL/path confusion, oversized WebSocket frames, untrusted proxy headers and revoked devices.
+  - Isolated MCP `run_script` execution, protected private bot settings, and verified trusted project plugins by content digest.
+  - Bumped Vite in `docs/` to `^6.4.6` (GHSA-p4f5-76q4-ffq7).
+
 ## 0.3.3
 
 ### Changed
