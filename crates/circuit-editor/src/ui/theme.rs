@@ -159,7 +159,7 @@ impl Theme {
         v.extreme_bg_color = self.field;
         v.text_edit_bg_color = Some(self.field);
         v.faint_bg_color = self.panel_header;
-        v.code_bg_color = self.field;
+        v.code.bg_color = self.field;
         v.hyperlink_color = self.accent;
         v.warn_fg_color = self.warning;
         v.error_fg_color = self.error;

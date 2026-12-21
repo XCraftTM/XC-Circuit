@@ -357,8 +357,8 @@ type Shared = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorI
 /// A picture as base64 PNG, at most 1568 pixels on its longer side.
 fn shot_png(image: &egui::ColorImage) -> Result<String, String> {
     use base64::Engine as _;
-    let [w, h] = image.size;
-    let raw: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let [w, h] = image.resolution();
+    let raw: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
     let mut img = image::RgbaImage::from_raw(w as u32, h as u32, raw).ok_or("bad size")?;
     let longest = w.max(h) as f32;
     if longest > 1568.0 {
