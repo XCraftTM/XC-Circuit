@@ -1,0 +1,18 @@
+[package]
+name = "circuit-mcp"
+description = "MCP server (stdio + local bridge) and client installer for XC Circuit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "xc-circuit-mcp"
+path = "src/main.rs"
+
+[dependencies]
+dirs.workspace = true
+ring = "0.17"
+serde_json.workspace = true

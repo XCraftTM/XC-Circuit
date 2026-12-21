@@ -93,7 +93,8 @@ impl CircuitApp {
         if !self.plugin_host.has_tools() || cfg!(test) {
             self.agent_bridge = None;
         } else if self.agent_bridge.is_none() && self.agent_bridge_failed.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(30)) {
-            match crate::mcp::bridge::Bridge::start(ctx.clone()) {
+            let wake = ctx.clone();
+        match crate::mcp::bridge::Bridge::start(move || wake.request_repaint()) {
                 Ok(b) => self.agent_bridge = Some(b),
                 Err(e) => {
                     // Tried again in a while, not every frame.

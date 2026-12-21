@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 circuit-core.workspace = true
+circuit-mcp.workspace = true
 circuit-plugins.workspace = true
 circuit-runner.workspace = true
 circuit-sync.workspace = true

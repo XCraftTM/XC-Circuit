@@ -859,6 +859,7 @@ dependencies = [
  "base64",
  "chrono",
  "circuit-core",
+ "circuit-mcp",
  "circuit-plugins",
  "circuit-runner",
  "circuit-sync",
@@ -890,6 +891,15 @@ dependencies = [
  "winit",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "circuit-mcp"
+version = "0.3.3"
+dependencies = [
+ "dirs",
+ "ring",
+ "serde_json",
 ]
 
 [[package]]

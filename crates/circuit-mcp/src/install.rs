@@ -1,6 +1,7 @@
 //! Adding XC Circuit's MCP server to AI clients: Claude Desktop, Cursor and
 //! VS Code by their JSON settings files, Claude Code through its `claude`
-//! command. Each entry starts this program with `--mcp`.
+//! command. Each entry starts this program with `--mcp` (or the standalone
+//! `xc-circuit-mcp` binary when launched from it).
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,22 @@ pub fn program() -> Result<PathBuf, String> {
     })
 }
 
+/// The main GUI app executable: when running inside the standalone
+/// `xc-circuit-mcp` helper, resolves to the sibling `xc-circuit(.exe)`.
+pub fn app_program() -> Result<PathBuf, String> {
+    let exe = program()?;
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    if stem.eq_ignore_ascii_case("xc-circuit-mcp") {
+        let name = if cfg!(windows) { "xc-circuit.exe" } else { "xc-circuit" };
+        if let Some(sibling) = exe.parent().map(|d| d.join(name))
+            && sibling.is_file()
+        {
+            return Ok(sibling);
+        }
+    }
+    Ok(exe)
+}
+
 /// The server's entry for clients' `mcpServers`.
 fn entry(exe: &Path, vscode: bool) -> Value {
     let mut e = json!({ "command": exe.display().to_string(), "args": ["--mcp"] });
@@ -41,8 +58,6 @@ pub fn snippet() -> String {
     serde_json::to_string_pretty(&json!({ "mcpServers": { SERVER_NAME: entry(&exe, false) } })).unwrap_or_default()
 }
 
-/// A client's JSON settings files that hold MCP servers (more than one when
-/// it may read either), the key they go under, and whether the client is there.
 fn json_files(client: &str) -> Option<(Vec<PathBuf>, &'static str, bool)> {
     let config = dirs::config_dir()?;
     let home = dirs::home_dir()?;
@@ -50,7 +65,6 @@ fn json_files(client: &str) -> Option<(Vec<PathBuf>, &'static str, bool)> {
         "claude-desktop" => {
             let usual = config.join("Claude");
             let mut dirs = vec![usual.clone()];
-            // The Microsoft Store version keeps its settings in its own folder.
             if cfg!(windows)
                 && let Some(packages) = dirs::data_local_dir().map(|d| d.join("Packages"))
                 && let Ok(list) = std::fs::read_dir(packages)
@@ -65,7 +79,6 @@ fn json_files(client: &str) -> Option<(Vec<PathBuf>, &'static str, bool)> {
                 }
             }
             let present = dirs.iter().any(|d| d.is_dir());
-            // Every place it might read, that is there; the usual one when none is.
             let mut files: Vec<PathBuf> = dirs.iter().filter(|d| d.is_dir()).map(|d| d.join("claude_desktop_config.json")).collect();
             if files.is_empty() {
                 files.push(usual.join("claude_desktop_config.json"));
@@ -113,7 +126,6 @@ pub fn edited(text: Option<&str>, key: &str, entry: Option<Value>) -> Result<Str
     serde_json::to_string_pretty(&root).map(|t| t + "\n").map_err(|e| e.to_string())
 }
 
-/// Writes a settings file, keeping its first version beside it.
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -127,7 +139,6 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// Claude Code's `claude` command, when installed.
 fn claude_cli() -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
@@ -138,7 +149,6 @@ fn claude_cli() -> Option<PathBuf> {
     dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
 }
 
-/// Runs `claude` with `args`, without a console window. Its output when it worked.
 fn run_claude(cli: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = if cli.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
         let mut c = std::process::Command::new("cmd");
@@ -158,13 +168,10 @@ fn run_claude(cli: &Path, args: &[&str]) -> Result<String, String> {
     if out.status.success() { Ok(text) } else { Err(text) }
 }
 
-/// The command that adds the server to Claude Code, for pasting into a terminal.
 fn claude_code_command(exe: &Path) -> String {
     format!("claude mcp add --scope user {SERVER_NAME} -- \"{}\" --mcp", exe.display())
 }
 
-/// Every client: { id, name, state, detail }. State: "added", "outdated",
-/// "missing", or "absent" (the client isn't installed).
 pub fn clients() -> Value {
     let exe = program().unwrap_or_default();
     Value::Array(
@@ -173,7 +180,6 @@ pub fn clients() -> Value {
             .map(|(id, name)| {
                 let (state, detail) = match *id {
                     "claude-code" => {
-                        // Its user settings: ~/.claude.json, `mcpServers` at the top.
                         let file = dirs::home_dir().map(|h| h.join(".claude.json"));
                         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
                         let present = claude_cli().is_some() || text.is_some();
@@ -207,13 +213,11 @@ fn name_of(client: &str) -> Result<&'static str, String> {
     CLIENTS.iter().find(|(id, _)| *id == client).map(|(_, n)| *n).ok_or_else(|| format!("No AI client `{client}`"))
 }
 
-/// Adds the server to a client. Says what was done.
 pub fn install(client: &str) -> Result<String, String> {
     let name = name_of(client)?;
     let exe = program()?;
     if client == "claude-code" {
         let cli = claude_cli().ok_or_else(|| format!("Claude Code's `claude` command wasn't found. Run this in a terminal: {}", claude_code_command(&exe)))?;
-        // Replaced, when it's there from another copy of the app.
         let _ = run_claude(&cli, &["mcp", "remove", "--scope", "user", SERVER_NAME]);
         let exe_text = exe.display().to_string();
         run_claude(&cli, &["mcp", "add", "--scope", "user", SERVER_NAME, "--", &exe_text, "--mcp"]).map_err(|e| format!("Claude Code couldn't add it: {e}"))?;
@@ -233,7 +237,6 @@ pub fn install(client: &str) -> Result<String, String> {
     Ok(format!("Added XC Circuit to {name}.{restart}"))
 }
 
-/// Takes the server out of a client. Says what was done.
 pub fn remove(client: &str) -> Result<String, String> {
     let name = name_of(client)?;
     if client == "claude-code" {
@@ -270,10 +273,8 @@ mod tests {
         assert_eq!(state_in(Some(&removed), "mcpServers", &exe), "missing");
         assert!(serde_json::from_str::<Value>(&removed).unwrap()["mcpServers"]["other"].is_object());
 
-        // A new file; VS Code's own key and shape.
         let vs = edited(None, "servers", Some(entry(&exe, true))).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&vs).unwrap()["servers"][SERVER_NAME]["type"], "stdio");
-        // Files it can't read safely are left alone.
         assert!(edited(Some("{ // a comment\n }"), "servers", Some(entry(&exe, true))).is_err());
         assert!(edited(Some("[1]"), "servers", None).is_err());
     }

@@ -1,18 +1,18 @@
 //! The running app's end of the MCP server: a local connection that
-//! `xc-circuit --mcp` passes agents' requests through. It listens on
-//! 127.0.0.1 only, on a free port, and answers only who knows the token in
-//! the app's data folder ([`super::info_file`]). Requests wait in a queue
-//! the app answers between frames, with the plugins' tools.
+//! `xc-circuit --mcp` / `xc-circuit-mcp` passes agents' requests through.
+//! It listens on 127.0.0.1 only, on a free port, and answers only who knows
+//! the token in the app's data folder ([`super::info_file`]). Requests wait in
+//! a queue the app answers between frames, with the plugins' tools.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 
 /// How long an agent's request may wait for the app.
@@ -26,6 +26,8 @@ const HELLO_MAX: usize = 4 * 1024;
 const REQUEST_MAX: usize = 16 * 1024 * 1024;
 /// Connections at once, with or without a token; more are turned away.
 const CONNECTIONS_MAX: usize = 32;
+
+type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 /// A request from an agent, waiting for the app's answer.
 pub struct Pending {
@@ -50,15 +52,22 @@ pub struct Bridge {
     pub port: u16,
 }
 
+fn random_hex(bytes: usize) -> std::io::Result<String> {
+    let mut buf = vec![0u8; bytes];
+    SystemRandom::new().fill(&mut buf).map_err(|_| std::io::Error::other("system randomness unavailable"))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 impl Bridge {
     /// Listens on a free local port and writes how to reach it to the data
-    /// folder. `ctx` is woken for each request.
-    pub fn start(ctx: egui::Context) -> std::io::Result<Bridge> {
+    /// folder. `wake` is called whenever an agent connects, disconnects, or
+    /// queues a request (e.g. `move || ctx.request_repaint()`).
+    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Bridge> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         // 256 bits from the system's own generator.
-        let token = circuit_runner::hosting::random_hex(32).map_err(std::io::Error::other)?;
+        let token = random_hex(32)?;
         let file = super::info_file();
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -67,6 +76,7 @@ impl Bridge {
         let (tx, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let agents = Arc::new(AtomicUsize::new(0));
+        let wake: WakeFn = Arc::new(wake);
         let (stop2, agents2, token2) = (stop.clone(), agents.clone(), token.clone());
         // Connections open now, also the ones that haven't said their token.
         let open = Arc::new(AtomicUsize::new(0));
@@ -76,11 +86,11 @@ impl Bridge {
                     // Too many at once: closed again, as each has a thread of its own.
                     Ok(_) if open.load(Ordering::Relaxed) >= CONNECTIONS_MAX => {}
                     Ok((stream, _)) => {
-                        let (tx, stop, agents, token, ctx, open) = (tx.clone(), stop2.clone(), agents2.clone(), token2.clone(), ctx.clone(), open.clone());
+                        let (tx, stop, agents, token, wake, open) = (tx.clone(), stop2.clone(), agents2.clone(), token2.clone(), wake.clone(), open.clone());
                         open.fetch_add(1, Ordering::Relaxed);
                         let closed = open.clone();
                         let started = std::thread::Builder::new().name("mcp-agent".into()).spawn(move || {
-                            serve(stream, &token, &tx, &stop, &agents, &ctx, HELLO_WITHIN);
+                            serve(stream, &token, &tx, &stop, &agents, &*wake, HELLO_WITHIN);
                             open.fetch_sub(1, Ordering::Relaxed);
                         });
                         if started.is_err() {
@@ -119,7 +129,7 @@ impl Drop for Bridge {
 
 /// One agent's connection: its token first (within `hello_within`), then a
 /// request per line.
-fn serve(stream: TcpStream, token: &str, tx: &Sender<Pending>, stop: &AtomicBool, agents: &AtomicUsize, ctx: &egui::Context, hello_within: Duration) {
+fn serve(stream: TcpStream, token: &str, tx: &Sender<Pending>, stop: &AtomicBool, agents: &AtomicUsize, wake: &(dyn Fn() + Send + Sync), hello_within: Duration) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(hello_within));
     let Ok(mut out) = stream.try_clone() else { return };
@@ -135,13 +145,13 @@ fn serve(stream: TcpStream, token: &str, tx: &Sender<Pending>, stop: &AtomicBool
     // An agent may say nothing for hours between its requests.
     let _ = reader.get_ref().set_read_timeout(None);
     agents.fetch_add(1, Ordering::Relaxed);
-    ctx.request_repaint();
+    wake();
     while let Some(line) = read_line(&mut reader, REQUEST_MAX) {
         if stop.load(Ordering::Relaxed) {
             break;
         }
         let answer = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => match ask(tx, request, ANSWER_WITHIN, || ctx.request_repaint()) {
+            Ok(request) => match ask(tx, request, ANSWER_WITHIN, wake) {
                 Some(answer) => answer,
                 None => break,
             },
@@ -152,7 +162,7 @@ fn serve(stream: TcpStream, token: &str, tx: &Sender<Pending>, stop: &AtomicBool
         }
     }
     agents.fetch_sub(1, Ordering::Relaxed);
-    ctx.request_repaint();
+    wake();
 }
 
 /// Queues a request for the app (woken with `wake`) and waits for its answer,
@@ -231,15 +241,13 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (tx, agents) = (tx.clone(), counted.clone());
-                std::thread::spawn(move || serve(stream, "right-token", &tx, &AtomicBool::new(false), &agents, &egui::Context::default(), Duration::from_millis(300)));
+                std::thread::spawn(move || serve(stream, "right-token", &tx, &AtomicBool::new(false), &agents, &|| {}, Duration::from_millis(300)));
             }
         });
-        // What the app's side answers to a first line (None: it closed without a word).
         let said = |first: Option<&[u8]>| -> Option<Value> {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             if let Some(first) = first {
-                // It may close while a long line is still being sent.
                 let _ = stream.write_all(first);
             }
             let mut answer = String::new();
@@ -284,8 +292,6 @@ mod tests {
         assert!(!same("abc124", "abc123") && !same("abc12", "abc123") && !same("", "abc123"));
     }
 
-    /// The file with the token is for this user's eyes only, also one that
-    /// was there before with other rights.
     #[cfg(unix)]
     #[test]
     fn the_token_file_is_private() {
@@ -302,8 +308,6 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
-    /// A request the app answers in time gets its answer; one it didn't get
-    /// to (a dialog was open) is told so and is not done later.
     #[test]
     fn a_request_given_up_is_not_done_later() {
         let (tx, rx) = channel();
@@ -319,7 +323,6 @@ mod tests {
         assert!(woken.load(Ordering::Relaxed), "the app is woken for it");
         let rx = app.join().unwrap();
 
-        // Nobody answers: the agent hears it failed, and the app never sees it.
         let late = ask(&tx, json!({ "op": "call", "name": "add_block" }), Duration::from_millis(20), || {}).unwrap();
         assert!(late["error"].as_str().unwrap().contains("wasn't done"), "{late}");
         tx.send(Pending { request: json!({ "op": "list" }), reply: channel().0, given_up: Arc::default() }).unwrap();
@@ -327,7 +330,6 @@ mod tests {
         assert_eq!(left.len(), 1, "only the one still waited for");
         assert_eq!(left[0].request["op"], "list");
 
-        // The app closed: nothing to wait for.
         drop(rx);
         assert_eq!(ask(&tx, json!({}), Duration::from_secs(10), || {}), None);
     }

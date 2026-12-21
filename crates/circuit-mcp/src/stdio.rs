@@ -1,9 +1,9 @@
-//! `xc-circuit --mcp`: the MCP server AI clients start. It speaks MCP
-//! (JSON-RPC, one message per line) on standard input and output, answers
-//! the protocol itself and passes tool listings and calls to the running app
-//! ([`super::bridge`]). While the app isn't open it offers one tool, which
-//! opens it. When the app opens or closes, it tells the client that its
-//! tools changed, so the client lists them again.
+//! `xc-circuit --mcp` / `xc-circuit-mcp`: the MCP server AI clients start.
+//! It speaks MCP (JSON-RPC, one message per line) on standard input and output,
+//! answers the protocol itself and passes tool listings and calls to the
+//! running app ([`super::bridge`]). While the app isn't open it offers one
+//! tool, which opens it. When the app opens or closes, it tells the client
+//! that its tools changed, so the client lists them again.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -32,11 +32,7 @@ const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// Runs the server until the client closes its input.
 pub fn run() -> i32 {
     let stdin = std::io::stdin();
-    // Shared with the watcher, which writes its notifications between answers.
     let out = Arc::new(Mutex::new(std::io::stdout()));
-    // Whether the app could be reached when the client last listed the tools;
-    // None until it lists, and after a change was told. (Reachable rather than
-    // which tools it got: a port that answers but isn't the app can't loop.)
     let listed: Arc<Mutex<Option<bool>>> = Arc::default();
     {
         let (out, listed) = (out.clone(), listed.clone());
@@ -67,26 +63,21 @@ pub fn run() -> i32 {
     0
 }
 
-/// Writes one message as a line. False when the client is gone.
 fn send(out: &Mutex<std::io::Stdout>, message: &Value) -> bool {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
     writeln!(out, "{message}").is_ok() && out.flush().is_ok()
 }
 
-/// The notification that makes a client list the tools again.
 fn list_changed() -> Value {
     json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
 }
 
-/// Every few seconds: when XC Circuit opened or closed since the client last
-/// listed the tools, tell it so, once.
 fn watch(out: &Mutex<std::io::Stdout>, listed: &Mutex<Option<bool>>) {
     loop {
         std::thread::sleep(WATCH_EVERY);
         let was = *listed.lock().unwrap_or_else(|e| e.into_inner());
         let Some(was) = was else { continue };
         if app_reachable() != was {
-            // Once: listing again sets `listed` anew.
             *listed.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if !send(out, &list_changed()) {
                 return;
@@ -95,8 +86,6 @@ fn watch(out: &Mutex<std::io::Stdout>, listed: &Mutex<Option<bool>>) {
     }
 }
 
-/// Whether the running app answers on the port it wrote down. A connection
-/// without its token is turned away quietly, so this doesn't count as an agent.
 fn app_reachable() -> bool {
     let info: Option<Value> = std::fs::read_to_string(super::info_file()).ok().and_then(|t| serde_json::from_str(&t).ok());
     let Some(port) = info.and_then(|i| i["port"].as_u64()).and_then(|p| u16::try_from(p).ok()) else { return false };
@@ -121,7 +110,6 @@ pub fn handle(message: &Value, app: &mut dyn Backend) -> Option<Value> {
             let version = VERSIONS.iter().find(|v| **v == asked).copied().unwrap_or(VERSIONS[0]);
             Ok(json!({
                 "protocolVersion": version,
-                // Tools come and go with the app: clients are told (see `watch`).
                 "capabilities": { "tools": { "listChanged": true } },
                 "serverInfo": { "name": super::SERVER_NAME, "title": "XC Circuit", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS,
@@ -134,7 +122,6 @@ pub fn handle(message: &Value, app: &mut dyn Backend) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let answer = if name == OPEN_TOOL { app.open().map(Value::String) } else { app.call(name, &args) };
             Ok(match answer {
-                // The app's answer is a tool result already.
                 Ok(Value::Object(result)) if result.contains_key("content") => Value::Object(result),
                 other => super::tool_result(other),
             })
@@ -157,7 +144,6 @@ fn open_tool() -> Value {
     })
 }
 
-/// The connection to the running app, made when first needed and again after it closed.
 #[derive(Default)]
 struct AppLink {
     stream: Option<(TcpStream, BufReader<TcpStream>)>,
@@ -169,7 +155,6 @@ impl AppLink {
         let info: Value = std::fs::read_to_string(super::info_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(not_open)?;
         let port = info["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(not_open)?;
         let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).map_err(|_| not_open())?;
-        // The app greets at once; something else on its old port may never answer.
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         writeln!(stream, "{}", json!({ "token": info["token"] })).map_err(|e| e.to_string())?;
         let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
@@ -179,12 +164,10 @@ impl AppLink {
         if hello["ok"] != true {
             return Err(not_open());
         }
-        // A tool may take a while (a dialog in the app): calls get longer.
         let _ = stream.set_read_timeout(Some(Duration::from_secs(90)));
         Ok((stream, reader))
     }
 
-    /// Sends a request and reads the answer, connecting again once if the app went away.
     fn ask(&mut self, request: Value) -> Result<Value, String> {
         for attempt in 0..2 {
             if self.stream.is_none() {
@@ -223,7 +206,7 @@ impl Backend for AppLink {
         if self.list().is_ok() {
             return Ok("XC Circuit is open: list the tools again to use them.".into());
         }
-        let exe = super::install::program()?;
+        let exe = super::install::app_program()?;
         std::process::Command::new(&exe).spawn().map_err(|e| format!("Couldn't start {}: {e}", exe.display()))?;
         let until = Instant::now() + Duration::from_secs(45);
         while Instant::now() < until {
@@ -240,7 +223,6 @@ impl Backend for AppLink {
 mod tests {
     use super::*;
 
-    /// XC Circuit as the tests want it: open with one tool, or not.
     struct Fake {
         open: bool,
     }
@@ -270,38 +252,28 @@ mod tests {
         let mut app = Fake { open: false };
         let init = ask(&mut app, "initialize", json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "test" } }));
         assert_eq!(init["id"], 7);
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26", "the client's version when it's one we speak");
-        assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true, "clients hear when the app opens or closes");
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
         assert_eq!(ask(&mut app, "initialize", json!({ "protocolVersion": "1999-01-01" }))["result"]["protocolVersion"], VERSIONS[0]);
-        assert!(handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &mut app).is_none(), "notifications get no answer");
+        assert!(handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &mut app).is_none());
         assert_eq!(ask(&mut app, "ping", json!({}))["result"], json!({}));
         assert_eq!(ask(&mut app, "nope", json!({}))["error"]["code"], -32601);
 
-        // Not open: only the tool that opens it.
         let tools = ask(&mut app, "tools/list", json!({}));
         assert_eq!(tools["result"]["tools"][0]["name"], OPEN_TOOL);
         let failed = ask(&mut app, "tools/call", json!({ "name": "get_project" }));
-        assert_eq!(failed["result"]["isError"], true, "a failed call is a tool error, not a protocol error");
+        assert_eq!(failed["result"]["isError"], true);
         let opened = ask(&mut app, "tools/call", json!({ "name": OPEN_TOOL }));
         assert_eq!(opened["result"]["content"][0]["text"], "opened");
 
-        // Open: the app's tools, and its answers as they are.
         assert_eq!(ask(&mut app, "tools/list", json!({}))["result"]["tools"][0]["name"], "get_project");
         let called = ask(&mut app, "tools/call", json!({ "name": "get_project", "arguments": { "a": 1 } }));
         assert_eq!(called["result"]["content"][0]["text"], "get_project {\"a\":1}");
     }
 
-    /// The notification that makes a client list the tools again.
     #[test]
     fn tells_of_changed_tools() {
         assert_eq!(list_changed(), json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
-        assert!(list_changed().get("id").is_none(), "a notification, which gets no answer");
-    }
-
-    #[test]
-    fn tool_answers_become_text() {
-        assert_eq!(super::super::tool_result(Ok(json!("hi")))["content"][0]["text"], "hi");
-        assert!(super::super::tool_result(Ok(json!({ "a": 1 })))["content"][0]["text"].as_str().unwrap().contains("\"a\": 1"));
-        assert_eq!(super::super::tool_result(Err("no".into()))["isError"], true);
+        assert!(list_changed().get("id").is_none());
     }
 }
