@@ -4,6 +4,18 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+### Added
+- **Core list shaping (`Map List`, `Filter List` & `List Tools` upgrades)**: new **Map List** block (`core.map_list`) turns any list into formatted text, plucked properties, Select/Modal options (`{ label, value, description, emoji, default }`), Embed fields (`{ name, value, inline }`), Button data, or custom objects using `${item}`, `${index}` and `${number}`; new **Filter List** block (`core.filter_list`) filters lists by value or property; and **List Tools** adds *Sort descending*, *Sort by property* (e.g. `-xp`), *Flatten nested lists*, and *Page of items* (`"1, 25"`).
+- **Dynamic lists inside Visual Builders (Embed, Layout & Modal Builders)**:
+  - **Embed Builder (Discord & Fluxer)**: new **More fields from a list** (`${fields}`) input accepting `{ name, value, inline }` objects or `"Name | Value"` strings.
+  - **Layout Builder (Components V2)**: new **Options from list** on String Select menus, **Picked from list** on User/Role/Channel/Mentionable selects, **Buttons from list** (with prefix & style, auto-split into rows of 5) on Action Rows, **Pictures from list** on Media Galleries, and **Repeat for list** on Text & Section blocks (expanding `${item}`, `${index}`, `${number}` without creating spurious block pins).
+  - **Modal Builder**: new **Options from list** on String Select, Radio Group and Checkbox Group inputs, plus **Picked from list** on entity selects.
+  - Live previews display dynamic list badges, validation respects dynamic sources without false empty-list warnings, and the runtime adds `ctx.fillValue` (with TypeScript SDK parity) to evaluate `${…}` directly into real arrays/objects.
+- **Dynamic component & multi-item Discord/Fluxer blocks**:
+  - New **Buttons from List** block (`discord.buttons_from_list`) turns `list<text>`, objects, or Discord roles/channels/members straight into up to 25 buttons ready for **Send Message › Components**.
+  - **Select Menu** now skips its untouched `"red | Red / blue | Blue"` placeholder automatically when **Items** is connected, auto-reads Discord entities (`{ name, id }`), adds optional custom property mapping (`labelField`, `valueField`, `descriptionField`, `emojiField`), and adds dynamic **Picked at first** (`defaultValues`) for User/Role/Channel/Mentionable menus.
+  - **Create Poll** adds an **Items** list input (skipping untouched `Yes / No` defaults), and **Add Reaction**, **Add Role**, **Remove Role**, **Forum Tags**, **Create Forum Post**, **Send Message** (`stickers`), **Welcome Screen**, **Onboarding**, and Fluxer's **Change Message** & **Give or Take Role** now accept lists directly.
+
 ## 0.5.0
 
 A major workflow and polish release introducing the **Unified Portable Bot Folder (Layout 3)** alongside broad desktop UI and layout refinements:

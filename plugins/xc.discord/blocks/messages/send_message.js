@@ -153,7 +153,7 @@ module.exports = {
     name: "Send Message",
     description: "Replies to a command or button, or sends, replies to and edits messages in channels.",
     author: "XC Team",
-    version: "3.8.0",
+    version: "3.9.0",
   },
   search: {
     category: "send",
@@ -229,7 +229,7 @@ module.exports = {
     },
     noEmbeds: { type: "boolean", default: false, advanced: true, label: "No link previews", description: "Don't show previews of links in the text." },
     tts: { type: "boolean", default: false, advanced: true, label: "Read aloud", description: "Text to speech, for people who have it on." },
-    stickers: { type: "text", default: "", advanced: true, description: "Sticker ids to send, comma separated (up to 3)." },
+    stickers: { type: "any", default: "", advanced: true, description: "Sticker ids to send (comma separated, or a list of stickers/ids, up to 3)." },
     deleteAfter: {
       type: "number",
       default: 0,
@@ -299,8 +299,11 @@ module.exports = {
       files: files.length ? files : undefined,
     };
     if (fields.tts && !layout && !voiceMessage && SEND_LIKE_MODES.includes(mode)) payload.tts = true;
+    const rawStickers = fields.stickers;
     const stickers = !layout && !voiceMessage && STICKER_MODES.includes(mode)
-      ? String(fields.stickers || "").split(",").map((s) => s.trim()).filter(Boolean)
+      ? (Array.isArray(rawStickers)
+          ? rawStickers.flat(2).map((s) => (s && typeof s === "object" ? String(s.id ?? "").trim() : String(s ?? "").trim())).filter(Boolean)
+          : String(rawStickers || "").split(/[,\r\n]+/).map((s) => s.trim()).filter(Boolean))
       : [];
     if (stickers.length) payload.stickers = stickers.slice(0, 3);
     const parse = { users: ["users"], usersRoles: ["users", "roles"], none: [] }[fields.mentions];

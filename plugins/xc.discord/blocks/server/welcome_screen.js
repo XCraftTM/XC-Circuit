@@ -8,9 +8,25 @@ function parseEmoji(raw) {
   return custom ? custom[1] : s;
 }
 
-/** "channel id | description | emoji" lines to welcome channels. */
-function parseChannels(text) {
-  return String(text || "")
+/** "channel id | description | emoji" lines or a list of { channel/channelId, description, emoji } objects. */
+function parseChannels(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .flat(2)
+      .filter((x) => x != null)
+      .map((x) => {
+        if (typeof x === "object") {
+          const chRaw = x.channel && typeof x.channel === "object" ? x.channel.id : (x.channel ?? x.channelId ?? x.id ?? "");
+          const ch = String(chRaw).replace(/[<#>]/g, "").trim();
+          if (!ch) return null;
+          const desc = [...(String(x.description ?? "").trim() || "Check out this channel")].slice(0, 50).join("");
+          return { channel: ch, description: desc, emoji: parseEmoji(x.emoji) };
+        }
+        return parseChannels(String(x))[0] || null;
+      })
+      .filter(Boolean);
+  }
+  return String(raw || "")
     .split(/\r?\n/)
     .map((line) => line.split("|").map((s) => s.trim()))
     .filter(([channel]) => channel)
@@ -30,7 +46,7 @@ module.exports = {
     name: "Welcome Screen",
     description: "Reads or changes the welcome screen new members see in a Community server: its description and up to 5 recommended channels. The bot needs Manage Server.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "server",
@@ -49,11 +65,11 @@ module.exports = {
     enabled: { type: "boolean", pin: false, default: true, show: { action: ["set"] }, description: "Whether new members see it." },
     description: { type: "text", default: "", show: { action: ["set"] }, description: "The server description shown on it (up to 140 characters). Empty = keep." },
     channels: {
-      type: "textarea",
+      type: "any",
       default: "",
       show: { action: ["set"] },
       placeholder: "123456789012345678 | Read the rules | 📜",
-      description: "Up to 5 channels, one per line: channel id | what to do there | emoji. Empty = keep.",
+      description: "Up to 5 channels: one per line (channel id | what to do there | emoji), or a list of { channel, description, emoji } objects. Empty = keep.",
     },
   },
   outputs: {

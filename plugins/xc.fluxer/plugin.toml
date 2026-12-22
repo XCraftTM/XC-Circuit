@@ -1,13 +1,13 @@
 id          = "xc.fluxer"
 name        = "Fluxer Bot"
-version     = "1.5.0"
+version     = "1.6.0"
 author      = "XC Team"
 description = "Blocks, pin types and the build mode for Fluxer bots made with fluxer.js."
 
 [engines]
 circuit = "^1.0"
-# Its starters use project layout 3 and root-based file paths, which XC Circuit 0.5.0 or newer reads.
-app = "0.5.0"
+# Dynamic embed fields (`ctx.fillValue`) and multi-item role/reaction blocks need XC Circuit 0.6.0 or newer.
+app = "0.6.0"
 
 [dependencies]
 "xc.core" = "^1.0"

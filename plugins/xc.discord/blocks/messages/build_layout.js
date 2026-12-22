@@ -2,12 +2,178 @@
 // Discord's own JSON (made in the Layout Builder), so every component and
 // setting Discord has can be used. ${…} in its texts holds JavaScript.
 
-/** A copy of a JSON value with `fn` applied to every string. */
-function mapStrings(v, fn) {
+/** A copy of a JSON value with `fn` applied to every string (skipping keys in `skipKeys`). */
+function mapStrings(v, fn, skipKeys = null) {
   if (typeof v === "string") return fn(v);
-  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, fn)]));
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn, skipKeys));
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, skipKeys && skipKeys.has(k) ? x : mapStrings(x, fn, skipKeys)]));
+  }
   return v;
+}
+
+const DYNAMIC_KEYS = new Set(["repeat_from", "options_from", "default_values_from", "buttons_from", "button_id_prefix", "button_style", "items_from"]);
+
+function toArray(raw, ctx) {
+  if (typeof ctx?.util?.asList === "function") return ctx.util.asList(raw);
+  if (raw == null || raw === "") return [];
+  if (Array.isArray(raw)) return raw;
+  if (raw instanceof Map || (typeof raw === "object" && typeof raw.values === "function")) return [...raw.values()];
+  if (raw instanceof Set) return [...raw];
+  return [raw];
+}
+
+function evalList(expr, fields, ctx, extraVars = null) {
+  const vars = extraVars ? { ...fields, ...extraVars } : fields;
+  const val = ctx?.fillValue ? ctx.fillValue(expr, vars) : ctx?.fill ? ctx.fill(expr, vars) : expr;
+  return toArray(val, ctx);
+}
+
+/**
+ * Expands `repeat_from`, `options_from`, `default_values_from`, `buttons_from`
+ * and `items_from` across a layout tree and strips all internal helper keys,
+ * returning both expanded components and matching raw template entries for media trust checks.
+ */
+function expandLayout(list, fields, ctx, extraVars = null) {
+  const fill = (s) => (ctx?.fill ? ctx.fill(s, extraVars ? { ...fields, ...extraVars } : fields) : String(s ?? ""));
+  const h = ctx?.discord?.helpers;
+  const out = [];
+  const rawOut = [];
+  for (const orig of Array.isArray(list) ? list : []) {
+    if (!orig || typeof orig !== "object") continue;
+
+    // Repeatable Text (10) or Section (9): clone once per element with ${item}, ${index}, ${number}.
+    if ((orig.type === 10 || orig.type === 9) && typeof orig.repeat_from === "string" && orig.repeat_from.trim()) {
+      const items = evalList(orig.repeat_from, fields, ctx, extraVars);
+      const tpl = { ...orig };
+      delete tpl.repeat_from;
+      for (let i = 0; i < items.length; i++) {
+        const subVars = { ...(extraVars || {}), item: items[i], index: i, number: i + 1 };
+        const sub = expandLayout([tpl], fields, ctx, subVars);
+        out.push(...sub.components);
+        rawOut.push(...sub.raw);
+      }
+      continue;
+    }
+
+    // Action Row (1): handle `buttons_from` (auto-splitting >5 buttons across rows) or Select `options_from` / `default_values_from`.
+    if (orig.type === 1) {
+      const hasDynButtons = typeof orig.buttons_from === "string" && orig.buttons_from.trim();
+      if (hasDynButtons) {
+        const staticBtns = Array.isArray(orig.components)
+          ? orig.components.filter((x) => x && x.type === 2).map((x) => mapStrings(x, fill, DYNAMIC_KEYS))
+          : [];
+        const rawDyn = evalList(orig.buttons_from, fields, ctx, extraVars);
+        const prefix = typeof orig.button_id_prefix === "string" ? fill(orig.button_id_prefix) : "";
+        const defaultStyle = Number(orig.button_style) || 1;
+        const dynBtns = h?.parseButtonsList
+          ? h.parseButtonsList(rawDyn, { defaultStyle, idPrefix: prefix, max: Math.max(0, 25 - staticBtns.length) })
+          : rawDyn
+              .flat(2)
+              .filter((x) => x != null && String(x).trim())
+              .slice(0, Math.max(0, 25 - staticBtns.length))
+              .map((x, idx) =>
+                typeof x === "object" && (x.type === 2 || x.label || x.name)
+                  ? {
+                      type: 2,
+                      style: Number(x.style) || defaultStyle,
+                      label: String(x.label ?? x.name ?? "").slice(0, 80),
+                      ...(x.url ? { style: 5, url: String(x.url) } : { custom_id: String(x.custom_id ?? x.customId ?? `${prefix}${x.value ?? x.id ?? idx + 1}`).slice(0, 100) }),
+                    }
+                  : { type: 2, style: defaultStyle, label: String(x).slice(0, 80), custom_id: `${prefix}${String(x)}`.slice(0, 100) },
+              );
+        const allBtns = [...staticBtns, ...dynBtns];
+        for (let i = 0; i < allBtns.length; i += 5) {
+          const chunk = allBtns.slice(i, i + 5);
+          out.push({ type: 1, components: chunk });
+          rawOut.push({ type: 1, components: chunk });
+        }
+        continue;
+      }
+      const sub = expandLayout(orig.components, fields, ctx, extraVars);
+      const copy = { ...orig, components: sub.components };
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push({ ...orig, components: sub.raw });
+      continue;
+    }
+
+    // Media Gallery (12): merge static items with `items_from`.
+    if (orig.type === 12) {
+      const staticItems = Array.isArray(orig.items) ? orig.items.map((x) => mapStrings(x, fill, DYNAMIC_KEYS)) : [];
+      const rawStatic = Array.isArray(orig.items) ? [...orig.items] : [];
+      const dynItems = [];
+      const rawDyn = [];
+      if (typeof orig.items_from === "string" && orig.items_from.trim()) {
+        const listVal = evalList(orig.items_from, fields, ctx, extraVars);
+        const parsed = h?.parseMediaItemsList
+          ? h.parseMediaItemsList(listVal, { max: Math.max(0, 10 - staticItems.length) })
+          : listVal
+              .flat(2)
+              .filter(Boolean)
+              .slice(0, Math.max(0, 10 - staticItems.length))
+              .map((x) => (typeof x === "string" ? { media: { url: x } } : x?.media?.url ? x : x?.url ? { media: { url: x.url }, description: x.description, spoiler: Boolean(x.spoiler) } : null))
+              .filter(Boolean);
+        for (const p of parsed) {
+          dynItems.push(p);
+          // Mark dynamic media URLs as fromPeople so safeLocal enforces filesDir confinement.
+          rawDyn.push({ media: { url: "${dynamic}" } });
+        }
+      }
+      const copy = { ...orig, items: [...staticItems, ...dynItems].slice(0, 10) };
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push({ ...orig, items: [...rawStatic, ...rawDyn].slice(0, 10) });
+      continue;
+    }
+
+    // Select Menus (3, 5, 6, 7, 8): merge `options_from` (type 3) and `default_values_from` (types 5-8).
+    if ([3, 5, 6, 7, 8].includes(orig.type)) {
+      const copy = mapStrings(orig, fill, DYNAMIC_KEYS);
+      if (orig.type === 3 && typeof orig.options_from === "string" && orig.options_from.trim()) {
+        const staticOpts = Array.isArray(copy.options) ? copy.options : [];
+        const existing = new Set(staticOpts.map((o) => String(o?.value ?? o?.label ?? "").trim()).filter(Boolean));
+        const listVal = evalList(orig.options_from, fields, ctx, extraVars);
+        const dynOpts = h?.parseOptionsList
+          ? h.parseOptionsList(listVal, { max: Math.max(0, 25 - staticOpts.length), emojiAsJson: true, existingValues: existing })
+          : listVal
+              .flat(2)
+              .filter((x) => x != null)
+              .map((x) => (typeof x === "object" ? { label: String(x.label ?? x.name ?? x.value ?? x.id ?? ""), value: String(x.value ?? x.id ?? x.label ?? x.name ?? ""), ...(x.description ? { description: String(x.description) } : {}) } : { label: String(x), value: String(x) }))
+              .filter((o) => o.label && o.value && !existing.has(o.value));
+        copy.options = [...staticOpts, ...dynOpts].slice(0, 25);
+      }
+      if ([5, 6, 7, 8].includes(orig.type) && typeof orig.default_values_from === "string" && orig.default_values_from.trim()) {
+        const staticDefs = Array.isArray(copy.default_values) ? copy.default_values : [];
+        const listVal = evalList(orig.default_values_from, fields, ctx, extraVars);
+        const dynDefs = h?.parseDefaultValuesList ? h.parseDefaultValuesList(listVal, orig.type) : [];
+        const merged = [...staticDefs, ...dynDefs];
+        if (merged.length) copy.default_values = merged.slice(0, 25);
+      }
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push(orig);
+      continue;
+    }
+
+    // Container (17): recurse into children.
+    if (orig.type === 17) {
+      const sub = expandLayout(orig.components, fields, ctx, extraVars);
+      const copy = mapStrings({ ...orig, components: [] }, fill, DYNAMIC_KEYS);
+      copy.components = sub.components;
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push({ ...orig, components: sub.raw });
+      continue;
+    }
+
+    // Default (Text, Section, Button, File, Separator, Thumbnail …): fill strings & strip dynamic keys.
+    const copy = mapStrings(orig, fill, DYNAMIC_KEYS);
+    for (const k of DYNAMIC_KEYS) delete copy[k];
+    out.push(copy);
+    rawOut.push(orig);
+  }
+  return { components: out, raw: rawOut };
 }
 
 /** Calls `fn` with every { url } holder of pictures and files, nested ones included, plus component type and original raw url. */
@@ -187,7 +353,7 @@ module.exports = {
   info: {
     name: "Build Layout",
     author: "XC Team",
-    version: "1.0.1",
+    version: "1.1.0",
   },
   search: {
     category: "design",
@@ -227,8 +393,10 @@ module.exports = {
   run({ fields, ctx }) {
     const fs = require("fs");
     const path = require("path");
-    const rawComponents = (fields.layout && fields.layout.components) || [];
-    const components = mapStrings(rawComponents, (s) => ctx.fill(s, fields));
+    const rawInput = (fields.layout && fields.layout.components) || [];
+    const expanded = expandLayout(rawInput, fields, ctx);
+    const components = expanded.components;
+    const rawComponents = expanded.raw;
     // An accent colour given as ${…} text is hex by now: Discord wants a number.
     accentColors(components);
     // Pictures and files that are not on the web (file paths) are attached and
@@ -251,10 +419,19 @@ module.exports = {
     };
     const safeLocal = (url, fromPeople) => {
       if (!fromPeople) return url;
-      const root = path.resolve((ctx.runtime && ctx.runtime.dataDir) || process.cwd(), "files");
-      const full = path.resolve(root, url);
-      if (full !== root && !full.startsWith(root + path.sep)) {
-        throw new Error("A file filled in from ${…} in a layout must be a web address or inside the bot's files folder (data/files)");
+      const dataDir = path.resolve((ctx.runtime && ctx.runtime.dataDir) || process.cwd());
+      const root = path.resolve((ctx.runtime && ctx.runtime.filesDir) || path.join(dataDir, "files"));
+      const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+      const protectRoot = norm(root) === norm(dataDir);
+      const folderLabel = protectRoot ? "the bot's folder" : "the bot's files folder (data/files)";
+      let full;
+      if (ctx.util && typeof ctx.util.safeFilePath === "function") {
+        full = ctx.util.safeFilePath(root, url, { root: true, mode: "read", protectRoot });
+      } else {
+        full = path.resolve(root, url);
+        if (full !== root && !full.startsWith(root + path.sep)) {
+          throw new Error(`A file filled in from \${…} in a layout must be a web address or inside ${folderLabel}`);
+        }
       }
       let realRoot = root;
       try {
@@ -265,12 +442,12 @@ module.exports = {
         realFull = fs.realpathSync(full);
       } catch (e) {
         if (e && e.code === "ENOENT") {
-          throw new Error(`File "${url}" wasn't found in the bot's files folder (data/files).`);
+          throw new Error(`File "${url}" wasn't found in ${folderLabel}.`);
         }
         throw new Error(`Couldn't open file "${url}": ${e.message}`);
       }
       if (realFull !== realRoot && !realFull.startsWith(realRoot + path.sep)) {
-        throw new Error("A file filled in from ${…} in a layout must be a web address or inside the bot's files folder (data/files)");
+        throw new Error(`A file filled in from \${…} in a layout must be a web address or inside ${folderLabel}`);
       }
       if (!fs.statSync(realFull).isFile()) {
         throw new Error(`"${url}" is a folder, not a file.`);

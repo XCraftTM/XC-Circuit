@@ -1,11 +1,24 @@
 const ACTIONS = { list: "List a forum's tags", add: "Add a tag to a forum", remove: "Remove a tag from a forum", apply: "Set a post's tags" };
 
+/** Extracts tag names/ids from comma/newline text or a wired list of strings/objects. */
+function tagTokens(raw) {
+  if (raw == null || raw === "") return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .flat(2)
+      .filter((x) => x != null)
+      .map((x) => (typeof x === "object" ? String(x.id ?? x.name ?? "").trim() : String(x).trim()))
+      .filter(Boolean);
+  }
+  return String(raw)
+    .split(/[,\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 /** Tags of a forum by name (or id), deduplicated. */
 function tagIds(forum, names) {
-  const wanted = String(names || "")
-    .split(/[,\n]/)
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  const wanted = tagTokens(names).map((s) => s.toLowerCase());
   const seen = new Set();
   const ids = [];
   for (const w of wanted) {
@@ -26,7 +39,7 @@ module.exports = {
     name: "Forum Tags",
     description: "Lists, adds and removes a forum channel's tags, or sets which tags a post has (such as Solved for support forums). The bot needs Manage Channels, or Manage Threads to tag others' posts.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "channels",
@@ -49,7 +62,7 @@ module.exports = {
     action: { type: "select", pin: false, default: "apply", choices: ACTIONS, description: "What to do." },
     forum: { type: "discord.channel?", pin: "only", show: { action: ["list", "add", "remove"] }, description: "The forum channel." },
     post: { type: "discord.channel?", pin: "only", show: { action: ["apply"] }, description: "The forum post (thread)." },
-    tags: { type: "text", default: "", show: { action: ["add", "remove", "apply"] }, description: "Tag names, separated by commas. For apply: the post's tags afterwards (up to 5); empty = none." },
+    tags: { type: "any", default: "", show: { action: ["add", "remove", "apply"] }, description: "Tag names (comma separated) or a list of tag names/objects. For apply: the post's tags afterwards (up to 5); empty = none." },
     emoji: { type: "text", default: "", show: { action: ["add"] }, description: "An emoji for a new tag (optional)." },
     modOnly: { type: "boolean", pin: false, default: false, show: { action: ["add"] }, label: "Only moderators", description: "Only members who can manage threads can use it." },
   },
@@ -71,7 +84,7 @@ module.exports = {
     if (!forum?.availableTags) throw new Error("Connect a forum channel");
     let tags = [...forum.availableTags];
     if (f.action === "add") {
-      const names = String(f.tags || "").split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+      const names = tagTokens(f.tags);
       if (!names.length) throw new Error("Give at least one tag name to add");
       const emoji = String(f.emoji || "").trim();
       const custom = /<a?:\w+:(\d+)>/.exec(emoji);

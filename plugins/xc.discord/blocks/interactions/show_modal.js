@@ -3,12 +3,80 @@
 // older way, from Text Input, Form Field, File Upload and Form Text blocks
 // wired into Inputs, still work.
 
-/** A copy of a JSON value with `fn` applied to every string. */
-function mapStrings(v, fn) {
+const DYNAMIC_KEYS = new Set(["options_from", "default_values_from"]);
+
+/** A copy of a JSON value with `fn` applied to every string (skipping dynamic source keys). */
+function mapStrings(v, fn, skipKeys = null) {
   if (typeof v === "string") return fn(v);
-  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, fn)]));
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn, skipKeys));
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, skipKeys && skipKeys.has(k) ? x : mapStrings(x, fn, skipKeys)]));
+  }
   return v;
+}
+
+function evalDynamicList(expr, f, ctx) {
+  const val = ctx?.fillValue ? ctx.fillValue(expr, f) : ctx?.fill ? ctx.fill(expr, f) : expr;
+  if (typeof ctx?.util?.asList === "function") return ctx.util.asList(val);
+  if (val == null || val === "") return [];
+  if (Array.isArray(val)) return val;
+  if (val instanceof Map || (typeof val === "object" && typeof val.values === "function")) return [...val.values()];
+  if (val instanceof Set) return [...val];
+  return [val];
+}
+
+/** Expands `options_from` and `default_values_from` on modal Select/Radio/Checkbox inputs and strips helper keys. */
+function expandModalDynamic(list, f, ctx) {
+  const h = ctx?.discord?.helpers;
+  for (const c of Array.isArray(list) ? list : []) {
+    if (!c || typeof c !== "object") continue;
+    const input = c.component || c;
+    if (input && typeof input === "object") {
+      if ([3, 21, 22].includes(input.type) && typeof input.options_from === "string" && input.options_from.trim()) {
+        const maxOpts = input.type === 3 ? 25 : 10;
+        const staticOpts = Array.isArray(input.options) ? input.options : [];
+        const existing = new Set(staticOpts.map((o) => String(o?.value ?? o?.label ?? "").trim()).filter(Boolean));
+        const hasDefault = staticOpts.some((o) => Boolean(o?.default));
+        const rawList = evalDynamicList(input.options_from, f, ctx);
+        const allowEmoji = input.type === 3;
+        const dynOpts = h?.parseOptionsList
+          ? h.parseOptionsList(rawList, {
+              max: Math.max(0, maxOpts - staticOpts.length),
+              allowEmoji,
+              emojiAsJson: true,
+              singleDefault: input.type === 21,
+              existingValues: existing,
+              hasDefault,
+            })
+          : rawList
+              .flat(2)
+              .filter((x) => x != null)
+              .map((x) =>
+                typeof x === "object"
+                  ? { label: String(x.label ?? x.name ?? x.value ?? x.id ?? ""), value: String(x.value ?? x.id ?? x.label ?? x.name ?? ""), ...(x.description ? { description: String(x.description) } : {}) }
+                  : { label: String(x), value: String(x) },
+              )
+              .filter((o) => o.label && o.value && !existing.has(o.value));
+        input.options = [...staticOpts, ...dynOpts].slice(0, maxOpts);
+        if (input.type === 21 && input.options.length < 2) {
+          throw new Error(`The radio question "${c.label || input.custom_id}" needs at least 2 options, but the list gave ${input.options.length}.`);
+        }
+        if (input.type !== 21 && input.options.length < 1) {
+          throw new Error(`The question "${c.label || input.custom_id}" needs at least 1 option, but the list was empty.`);
+        }
+      }
+      if ([5, 6, 7, 8].includes(input.type) && typeof input.default_values_from === "string" && input.default_values_from.trim()) {
+        const staticDefs = Array.isArray(input.default_values) ? input.default_values : [];
+        const rawList = evalDynamicList(input.default_values_from, f, ctx);
+        const dynDefs = h?.parseDefaultValuesList ? h.parseDefaultValuesList(rawList, input.type) : [];
+        const merged = [...staticDefs, ...dynDefs];
+        if (merged.length) input.default_values = merged.slice(0, 25);
+      }
+      for (const k of DYNAMIC_KEYS) delete input[k];
+    }
+    if (Array.isArray(c.components)) expandModalDynamic(c.components, f, ctx);
+    for (const k of DYNAMIC_KEYS) delete c[k];
+  }
 }
 
 /**
@@ -139,7 +207,7 @@ module.exports = {
     description:
       "Opens a form designed in the Modal Builder: questions with a box to type into, a select menu, radio buttons, checkboxes or a file upload, and texts. It must be the first answer to a command, button or menu (no Send Message before it). Answers arrive at Modal Submitted.",
     author: "XC Team",
-    version: "1.2.0",
+    version: "1.3.0",
   },
   search: {
     category: "components",
@@ -202,8 +270,9 @@ module.exports = {
         return;
       }
       const { ModalBuilder } = require("discord.js");
-      const form = mapStrings(f.form || {}, (s) => (ctx?.fill ? ctx.fill(s, f) : s));
+      const form = mapStrings(f.form || {}, (s) => (ctx?.fill ? ctx.fill(s, f) : s), DYNAMIC_KEYS);
       if (!Array.isArray(form.components) || !form.components.length) throw new Error("The form has no questions: open the Modal Builder to add some");
+      expandModalDynamic(form.components, f, ctx);
       const title = String(form.title ?? "").trim() || "Form";
       const cid = String(form.custom_id ?? "").trim() || "form";
       form.title = [...title].slice(0, 45).join("");

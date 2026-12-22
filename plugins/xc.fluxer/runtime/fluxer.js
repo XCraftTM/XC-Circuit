@@ -589,7 +589,7 @@ function urlOf(raw, label, allowAttachment = true) {
  * An embed as Fluxer takes it, from the Embed Builder's design. Texts are
  * passed through `fill` (placeholders); the color may be #RRGGBB or 0..0xffffff.
  */
-function embed(design, fill = (s) => s) {
+function embed(design, fill = (s) => s, fillVal = null) {
   const e = design && typeof design === "object" ? design : {};
   const t = (s) => (s != null && s !== "" ? safeStr(fill(safeStr(s))) : "");
   const desc = t(e.description).slice(0, 4096);
@@ -638,6 +638,46 @@ function embed(design, fill = (s) => s) {
       inline: Boolean(f.inline),
     });
     if (fields.length >= 25) break;
+  }
+  if (typeof e.fields_from === "string" && e.fields_from.trim() && fields.length < 25) {
+    const rawList = typeof fillVal === "function" ? fillVal(e.fields_from) : fill(e.fields_from);
+    const list = Array.isArray(rawList) ? rawList.flat(2) : asArray(rawList).length ? asArray(rawList) : rawList == null || rawList === "" ? [] : [rawList];
+    let idx = 0;
+    for (const item of list) {
+      if (fields.length >= 25) break;
+      if (item == null) continue;
+      idx++;
+      let name = "";
+      let value = "";
+      let inline = true;
+      if (typeof item === "string") {
+        const sep = item.indexOf("|");
+        if (sep >= 0) {
+          name = item.slice(0, sep).trim();
+          value = item.slice(sep + 1).trim();
+        } else {
+          name = `#${idx}`;
+          value = item.trim();
+          inline = false;
+        }
+      } else if (typeof item === "object") {
+        const rawN = item.name ?? item.title ?? item.key ?? item.label;
+        const rawV = item.value ?? item.text ?? item.content ?? item.description;
+        name = rawN != null ? safeStr(rawN) : `#${idx}`;
+        value = rawV != null ? safeStr(rawV) : "";
+        if (typeof item.inline === "boolean") inline = item.inline;
+      } else {
+        name = `#${idx}`;
+        value = safeStr(item);
+        inline = false;
+      }
+      if (!name.trim() && !value.trim()) continue;
+      fields.push({
+        name: (name.trim() ? name : "\u200b").slice(0, 256),
+        value: (value.trim() ? value : "\u200b").slice(0, 1024),
+        inline: Boolean(inline),
+      });
+    }
   }
   if (fields.length) out.fields = fields;
   if (e.footer) {

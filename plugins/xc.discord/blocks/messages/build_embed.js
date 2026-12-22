@@ -30,7 +30,7 @@ module.exports = {
     name: "Build Embed",
     description: "Creates a rich embed. Design it in the Embed Builder; ${…} in its texts holds JavaScript.",
     author: "XC Team",
-    version: "2.0.2",
+    version: "2.1.0",
   },
   search: {
     category: "design",
@@ -97,14 +97,41 @@ module.exports = {
         ctx.log?.warn?.("Build Embed: Author icon URL needs an Author name to show in Discord (use Thumbnail URL for a standalone corner picture).");
       }
     }
+    const staticFields = [];
     for (const f of (e.fields || []).slice(0, 25)) {
       if (f && (f.name || f.value)) {
         const rawName = fill(f.name || "");
         const rawVal = fill(f.value || "");
         const name = (rawName.trim() ? rawName : "\u200b").slice(0, 256);
         const value = (rawVal.trim() ? rawVal : "\u200b").slice(0, 1024);
-        embed.addFields({ name, value, inline: Boolean(f.inline) });
+        staticFields.push({ name, value, inline: Boolean(f.inline) });
       }
+    }
+    const dynamicFields = [];
+    if (typeof e.fields_from === "string" && e.fields_from.trim()) {
+      const rawList = ctx?.fillValue ? ctx.fillValue(e.fields_from, fields) : fill(e.fields_from);
+      if (ctx?.discord?.helpers?.parseEmbedFieldsList) {
+        dynamicFields.push(...ctx.discord.helpers.parseEmbedFieldsList(rawList, { max: Math.max(0, 25 - staticFields.length) }));
+      } else {
+        const arr = Array.isArray(rawList) ? rawList.flat(2) : rawList == null || rawList === "" ? [] : [rawList];
+        for (let i = 0; i < arr.length && staticFields.length + dynamicFields.length < 25; i++) {
+          const item = arr[i];
+          if (item == null) continue;
+          if (typeof item === "string") {
+            const sep = item.indexOf("|");
+            const n = sep >= 0 ? item.slice(0, sep).trim() : `#${i + 1}`;
+            const v = sep >= 0 ? item.slice(sep + 1).trim() : item.trim();
+            if (n || v) dynamicFields.push({ name: (n || "\u200b").slice(0, 256), value: (v || "\u200b").slice(0, 1024), inline: sep >= 0 });
+          } else if (typeof item === "object") {
+            const n = String(item.name ?? item.title ?? item.key ?? `#${i + 1}`);
+            const v = String(item.value ?? item.text ?? item.content ?? "");
+            if (n.trim() || v.trim()) dynamicFields.push({ name: (n.trim() ? n : "\u200b").slice(0, 256), value: (v.trim() ? v : "\u200b").slice(0, 1024), inline: item.inline !== false });
+          }
+        }
+      }
+    }
+    for (const f of [...staticFields, ...dynamicFields].slice(0, 25)) {
+      embed.addFields(f);
     }
     if (e.footer) {
       const text = e.footer.text ? fill(e.footer.text).slice(0, 2048) : "";

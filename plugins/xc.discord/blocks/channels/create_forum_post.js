@@ -5,7 +5,7 @@ module.exports = {
     name: "Create Forum Post",
     description: "Starts a post in a forum channel, with tags.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "channels",
@@ -23,7 +23,7 @@ module.exports = {
     title: { type: "text", required: true, default: "New post", description: "The post's title." },
     text: { type: "textarea", default: "", description: "The first message." },
     embeds: { type: "list<discord.embed>", pin: "only", multi: true, description: "Embeds for the first message." },
-    tags: { type: "text", default: "", description: "Tag names, comma separated (they must exist in the forum)." },
+    tags: { type: "any", default: "", description: "Tag names (comma separated) or a list of tag names/ids (they must exist in the forum)." },
   },
   outputs: {
     thread: { type: "discord.thread", description: "The post (a thread)." },
@@ -37,7 +37,10 @@ module.exports = {
     const text = typeof f.text === "string" && f.text.trim() ? f.text : undefined;
     const embeds = (f.embeds || []).flat().filter(Boolean);
     if (!text && !embeds.length) throw new Error("Give the forum post some text or an embed for its first message");
-    const wanted = new Set(String(f.tags || "").split(/[,\n]/).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const rawTags = Array.isArray(f.tags)
+      ? f.tags.flat(2).map((x) => (x && typeof x === "object" ? String(x.id ?? x.name ?? "") : String(x ?? ""))).map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : String(f.tags || "").split(/[,\r\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const wanted = new Set(rawTags);
     const appliedTags = [...new Set(
       (f.forum.availableTags || [])
         .filter((t) => wanted.has(t.name.toLowerCase()) || wanted.has(String(t.id)))

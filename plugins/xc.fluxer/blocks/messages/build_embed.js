@@ -5,7 +5,7 @@ module.exports = {
     name: "Build Embed",
     description: "Creates a rich embed. Design it in the Embed Builder; ${…} in its texts holds JavaScript.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "design",
@@ -29,7 +29,11 @@ module.exports = {
     embed: { type: "fluxer.embed", description: "The finished embed. Connect it to Send Message." },
   },
   run({ fields, ctx }) {
-    const embed = ctx.fluxer.embed(fields.embed, (s) => ctx.fill(s, fields));
+    const embed = ctx.fluxer.embed(
+      fields.embed,
+      (s) => ctx.fill(s, fields),
+      ctx.fillValue ? (s) => ctx.fillValue(s, fields) : null,
+    );
     if (!embed.title && !embed.description && !embed.fields && !embed.image && !embed.thumbnail && !embed.author && !embed.footer) {
       throw new Error("The embed is empty: give it a title, text, a field, an author, a footer or a picture");
     }

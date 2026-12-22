@@ -8,7 +8,7 @@ module.exports = {
     name: "Onboarding",
     description: "Reads or changes a Community server's onboarding: whether it is on, the default channels, and the questions new members answer (each answer can give roles and channels). The bot needs Manage Server and Manage Roles.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "server",
@@ -32,11 +32,11 @@ module.exports = {
     mode: { type: "select", pin: false, default: "keep", choices: MODES, show: { action: ["set"] }, description: "Which choices count toward Discord's minimum of 7 channels." },
     defaultChannels: { type: "list<discord.channel>", pin: "only", multi: true, show: { action: ["set"] }, label: "Default channels", description: "Channels every member gets. None connected = keep." },
     prompts: {
-      type: "textarea",
+      type: "any",
       template: false,
       default: "",
       show: { action: ["set"] },
-      description: "The questions as JSON, replacing all of them. Empty = keep. Such as [{ \"title\": \"What games?\", \"options\": [{ \"title\": \"Minecraft\", \"roles\": [\"<role id>\"], \"channels\": [\"<channel id>\"] }] }]",
+      description: "The questions as a list of objects (from Map List / Make List) or JSON, replacing all of them. Empty = keep.",
     },
   },
   outputs: {
@@ -54,7 +54,7 @@ module.exports = {
       const edit = { enabled: Boolean(f.enabled) };
       if (f.mode !== "keep") edit.mode = f.mode === "advanced" ? 1 : 0;
       const channels = [f.defaultChannels].flat().filter(Boolean);
-      const hasPrompts = Boolean(String(f.prompts ?? "").trim());
+      const hasPrompts = Array.isArray(f.prompts) ? f.prompts.length > 0 : Boolean(String(f.prompts ?? "").trim());
       let current = null;
       if (!channels.length || !hasPrompts) {
         current = await s.fetchOnboarding();
@@ -66,10 +66,14 @@ module.exports = {
       }
       if (hasPrompts) {
         let parsed;
-        try {
-          parsed = JSON.parse(f.prompts);
-        } catch (e) {
-          throw new Error(`The questions aren't valid JSON: ${e.message}`);
+        if (Array.isArray(f.prompts) || (f.prompts && typeof f.prompts === "object")) {
+          parsed = f.prompts;
+        } else {
+          try {
+            parsed = JSON.parse(f.prompts);
+          } catch (e) {
+            throw new Error(`The questions aren't valid JSON: ${e.message}`);
+          }
         }
         const arr = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" ? [parsed] : null);
         if (!arr || !arr.every((p) => p && typeof p === "object" && !Array.isArray(p))) {

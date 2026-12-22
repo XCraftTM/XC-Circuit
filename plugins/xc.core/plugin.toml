@@ -1,14 +1,14 @@
 id          = "xc.core"
 name        = "Circuit Core"
-version     = "1.1.0"
+version     = "1.2.0"
 author      = "XC Team"
 description = "Mode-independent blocks (flow, text, math, logic, stored data, databases, debug), the icon set and the built-in themes."
 icon        = "icons/block.svg"
 
 [engines]
 circuit = "^1.0"
-# Root-based file blocks (`pick: "file"`, protected system files) and Layout 3 interface translations need XC Circuit 0.5.0 or newer.
-app = "0.5.0"
+# Dynamic list blocks (Map List, Filter List, List Tools upgrades) and dynamic builder translations need XC Circuit 0.6.0 or newer.
+app = "0.6.0"
 
 [contributes]
 blocks = ["blocks/**/*.{js,cjs,mjs,ts}"]

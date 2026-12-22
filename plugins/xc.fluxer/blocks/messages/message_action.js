@@ -15,7 +15,7 @@ module.exports = {
     name: "Change Message",
     description: "Deletes, pins, unpins or publishes (crossposts) a message, or adds and removes reactions.",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "messages",
@@ -40,29 +40,37 @@ module.exports = {
     message: { type: "fluxer.message", pin: "only", required: true, description: "The message." },
     action: { type: "select", pin: false, default: "delete", choices: ACTIONS, description: "What to do with it." },
     emoji: {
-      type: "text",
+      type: "any",
       default: "👍",
       show: { action: ["react", "unreact"] },
-      description: "An emoji such as 👍, or a custom one as <:name:id>.",
+      description: "One emoji (👍 or <:name:id>), several separated by commas/lines, or a list of emojis.",
     },
     reason: { type: "text", default: "", advanced: true, show: { action: ["delete"] }, description: "Why, for the server's audit log." },
   },
   async run({ fields, ctx }) {
     const m = fields.message;
     if (!m || typeof m !== "object") throw new Error("Connect the message");
-    const rawEmoji = (typeof fields.emoji === "object" ? "" : String(fields.emoji ?? "")).trim();
-    const emoji = ctx?.fluxer?.parseEmoji
-      ? ctx.fluxer.parseEmoji(rawEmoji)
-      : rawEmoji.replace(/^<(a?):([^:\s<>]+):(\d+)>$/, (_, a, n, id) => (a ? `a:${n}:${id}` : `${n}:${id}`));
-    if (["react", "unreact"].includes(fields.action) && !emoji) throw new Error("Type the emoji");
+    const parseOne = (raw) => {
+      const s = (raw && typeof raw === "object" ? (raw.id ? `${raw.animated ? "a:" : ""}${raw.name || "e"}:${raw.id}` : String(raw.name ?? "")) : String(raw ?? "")).trim();
+      if (!s) return "";
+      return ctx?.fluxer?.parseEmoji
+        ? ctx.fluxer.parseEmoji(s)
+        : s.replace(/^<(a?):([^:\s<>]+):(\d+)>$/, (_, a, n, id) => (a ? `a:${n}:${id}` : `${n}:${id}`));
+    };
+    const emojis = Array.isArray(fields.emoji)
+      ? fields.emoji.flat(2).map(parseOne).filter(Boolean)
+      : (typeof fields.emoji === "object" && fields.emoji != null ? [parseOne(fields.emoji)] : String(fields.emoji ?? "").split(/[\r\n,]+/).map(parseOne)).filter(Boolean);
+    if (["react", "unreact"].includes(fields.action) && !emojis.length) throw new Error("Type the emoji");
     const reason = (typeof fields.reason === "object" ? "" : String(fields.reason ?? "")).trim() || undefined;
     switch (fields.action) {
       case "react":
         if (typeof m.react !== "function") throw new Error("Can't add a reaction to this message");
-        return void (await m.react(emoji));
+        for (const e of emojis.slice(0, 20)) await m.react(e);
+        return;
       case "unreact":
         if (typeof m.removeReaction !== "function") throw new Error("Can't remove a reaction from this message");
-        return void (await m.removeReaction(emoji));
+        for (const e of emojis.slice(0, 20)) await m.removeReaction(e);
+        return;
       case "clearReactions":
         if (typeof m.removeAllReactions !== "function") throw new Error("Can't clear reactions on this message");
         return void (await m.removeAllReactions());

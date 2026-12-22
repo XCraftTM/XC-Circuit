@@ -575,6 +575,328 @@ function sleep(ms, signal) {
   });
 }
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function readDotPath(obj, pathStr) {
+  const parts = String(pathStr ?? "")
+    .split(".")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.length) return undefined;
+  let cur = obj;
+  for (const seg of parts) {
+    if (cur == null || typeof cur !== "object" || FORBIDDEN_KEYS.has(seg)) return undefined;
+    cur = cur instanceof Map ? cur.get(seg) : cur[seg];
+  }
+  return cur;
+}
+
+function toFlatList(raw) {
+  if (raw == null || raw === "") return [];
+  if (Array.isArray(raw)) return raw.flat(2).filter((x) => x != null);
+  if (raw instanceof Map || (typeof raw === "object" && typeof raw.values === "function" && typeof raw.get === "function")) {
+    return [...raw.values()].filter((x) => x != null);
+  }
+  if (raw instanceof Set) return [...raw].filter((x) => x != null);
+  if (typeof raw === "string") {
+    return raw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [raw];
+}
+
+function toJsonEmoji(raw) {
+  if (!raw) return undefined;
+  if (typeof raw === "object") {
+    if (raw.id != null) return { id: String(raw.id), name: raw.name ? String(raw.name) : undefined, animated: Boolean(raw.animated) };
+    if (raw.name) return { name: String(raw.name) };
+    return undefined;
+  }
+  const s = String(raw).trim();
+  if (!s) return undefined;
+  const m = /^<(a?):([^:\s<>]+):(\d+)>$/.exec(s);
+  if (m) return { id: m[3], name: m[2], animated: m[1] === "a" };
+  return { name: s };
+}
+
+function toBuilderEmoji(raw) {
+  if (!raw) return undefined;
+  if (typeof raw === "object") {
+    if (raw.id != null) return raw.animated ? `<a:${raw.name || "e"}:${raw.id}>` : `<:${raw.name || "e"}:${raw.id}>`;
+    if (raw.name) return String(raw.name);
+    return undefined;
+  }
+  const s = String(raw).trim();
+  return s || undefined;
+}
+
+/**
+ * Turns a list of strings ("value | Label | desc | emoji" or "Label"), plain
+ * objects ({ label, value, description, emoji, default }), or Discord entities
+ * (Role, Channel, Member, User, Guild) into clean Discord select/radio/checkbox options.
+ */
+function parseOptionsList(raw, opts = {}) {
+  const {
+    max = 25,
+    labelField = "",
+    valueField = "",
+    descriptionField = "",
+    emojiField = "",
+    allowEmoji = true,
+    emojiAsJson = false,
+    singleDefault = false,
+    existingValues = null,
+    hasDefault = false,
+  } = opts;
+  const seen = existingValues instanceof Set ? new Set(existingValues) : new Set();
+  let defaultUsed = Boolean(hasDefault);
+  const out = [];
+  for (const item of toFlatList(raw)) {
+    if (out.length >= max) break;
+    let label = "";
+    let value = "";
+    let description = "";
+    let emoji;
+    let isDefault = false;
+    if (typeof item === "string") {
+      const parts = item.split("|").map((s) => s.trim());
+      if (parts.length >= 2) {
+        value = parts[0] || parts[1] || "";
+        label = parts[1] || parts[0] || "";
+        description = parts[2] || "";
+        emoji = parts[3] || undefined;
+      } else {
+        label = item.trim();
+        value = label;
+      }
+    } else if (typeof item === "object") {
+      const mappedLabel = labelField ? readDotPath(item, labelField) : undefined;
+      const mappedValue = valueField ? readDotPath(item, valueField) : undefined;
+      const mappedDesc = descriptionField ? readDotPath(item, descriptionField) : undefined;
+      const mappedEmoji = emojiField ? readDotPath(item, emojiField) : undefined;
+      const rawLabel = mappedLabel ?? item.label ?? item.name ?? item.displayName ?? item.globalName ?? item.username ?? item.title ?? item.value ?? item.id;
+      const rawValue = mappedValue ?? item.value ?? item.id ?? item.label ?? item.name ?? item.username ?? item.title;
+      label = rawLabel != null ? String(rawLabel).trim() : "";
+      value = rawValue != null ? String(rawValue).trim() : label;
+      const rawDesc = mappedDesc ?? (typeof item.description === "string" ? item.description : typeof item.topic === "string" ? item.topic : "");
+      description = rawDesc != null ? String(rawDesc).trim() : "";
+      emoji = mappedEmoji ?? item.emoji;
+      isDefault = Boolean(item.default);
+    } else {
+      label = String(item).trim();
+      value = label;
+    }
+    label = [...label].slice(0, 100).join("");
+    value = [...value].slice(0, 100).join("");
+    if (!label || !value || seen.has(value)) continue;
+    seen.add(value);
+    const entry = { label, value };
+    if (description) entry.description = [...description].slice(0, 100).join("");
+    if (allowEmoji && emoji) {
+      const parsed = emojiAsJson ? toJsonEmoji(emoji) : toBuilderEmoji(emoji);
+      if (parsed) entry.emoji = parsed;
+    }
+    if (isDefault && (!singleDefault || !defaultUsed)) {
+      entry.default = true;
+      defaultUsed = true;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+/** Turns a list of objects ({ name, value, inline } / { title, text } / { key, value }) or strings into Discord embed fields. */
+function parseEmbedFieldsList(raw, { max = 25, defaultInline = true } = {}) {
+  const out = [];
+  let idx = 0;
+  for (const item of toFlatList(raw)) {
+    if (out.length >= max) break;
+    idx++;
+    let name = "";
+    let value = "";
+    let inline = defaultInline;
+    if (typeof item === "string") {
+      const sep = item.indexOf("|");
+      if (sep >= 0) {
+        name = item.slice(0, sep).trim();
+        value = item.slice(sep + 1).trim();
+      } else {
+        name = `#${idx}`;
+        value = item.trim();
+        inline = false;
+      }
+    } else if (typeof item === "object") {
+      const rawName = item.name ?? item.title ?? item.key ?? item.label;
+      const rawVal = item.value ?? item.text ?? item.content ?? item.description;
+      name = rawName != null ? String(rawName) : `#${idx}`;
+      value = rawVal != null ? String(rawVal) : "";
+      if (typeof item.inline === "boolean") inline = item.inline;
+    } else {
+      name = `#${idx}`;
+      value = String(item);
+      inline = false;
+    }
+    if (!name.trim() && !value.trim()) continue;
+    out.push({
+      name: (name.trim() ? name : "\u200b").slice(0, 256),
+      value: (value.trim() ? value : "\u200b").slice(0, 1024),
+      inline: Boolean(inline),
+    });
+  }
+  return out;
+}
+
+/** Turns a list of User/Role/Channel objects or IDs into Discord select `default_values` entries. */
+function parseDefaultValuesList(raw, menuType) {
+  const kindMap = { 5: "user", user: "user", 6: "role", role: "role", 8: "channel", channel: "channel" };
+  const fixed = kindMap[menuType];
+  const seen = new Set();
+  const out = [];
+  for (const item of toFlatList(raw)) {
+    if (out.length >= 25) break;
+    let type = fixed || "user";
+    let id = "";
+    if (typeof item === "object") {
+      id = parseId(item.id ?? item.user?.id);
+      if (!fixed) {
+        if (item.type === "role" || item.type === "user") type = item.type;
+        else if (item.hoist !== undefined || item.permissions !== undefined) type = "role";
+      }
+    } else {
+      const s = String(item).trim();
+      if (!fixed && s.startsWith("role:")) {
+        type = "role";
+        id = parseId(s.slice(5));
+      } else if (!fixed && s.startsWith("user:")) {
+        type = "user";
+        id = parseId(s.slice(5));
+      } else {
+        if (!fixed && /^<@&\d+>$/.test(s)) type = "role";
+        id = parseId(s);
+      }
+    }
+    if (!id) continue;
+    const key = `${type}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id, type });
+  }
+  return out;
+}
+
+const STYLE_NAME_TO_NUM = { primary: 1, blurple: 1, secondary: 2, grey: 2, gray: 2, success: 3, green: 3, danger: 4, red: 4, link: 5, premium: 6 };
+
+function buttonStyleNum(raw, fallback = 1) {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 6) return raw;
+  const s = String(raw ?? "").trim().toLowerCase();
+  return STYLE_NAME_TO_NUM[s] || fallback;
+}
+
+/** Turns strings, objects, Discord entities, or ButtonBuilders into raw Discord button JSON objects. */
+function parseButtonsList(raw, opts = {}) {
+  const { defaultStyle = 1, idPrefix = "", defaultEmoji = "", disabled = false, labelField = "", valueField = "", max = 25 } = opts;
+  const seenIds = new Set();
+  const out = [];
+  let idx = 0;
+  for (const item of toFlatList(raw)) {
+    if (out.length >= max) break;
+    idx++;
+    if (item && typeof item === "object" && (item.constructor?.name === "ButtonBuilder" || item.type === 2 || item.data?.type === 2)) {
+      const json = typeof item.toJSON === "function" ? { ...item.toJSON() } : item.data ? { ...item.data } : { ...item };
+      json.type = 2;
+      if (json.custom_id) {
+        if (seenIds.has(json.custom_id)) continue;
+        seenIds.add(json.custom_id);
+      }
+      out.push(json);
+      continue;
+    }
+    let label = "";
+    let value = "";
+    let style = buttonStyleNum(defaultStyle, 1);
+    let url = "";
+    let emoji = defaultEmoji || undefined;
+    let isDisabled = Boolean(disabled);
+    if (typeof item === "string") {
+      const parts = item.split("|").map((s) => s.trim());
+      if (parts.length >= 2) {
+        value = parts[0] || parts[1] || "";
+        label = parts[1] || parts[0] || "";
+        if (parts[2]) style = buttonStyleNum(parts[2], style);
+        if (parts[3]) emoji = parts[3];
+      } else {
+        label = item.trim();
+        value = label;
+      }
+      if (style === 5) url = value;
+    } else if (typeof item === "object") {
+      const mappedLabel = labelField ? readDotPath(item, labelField) : undefined;
+      const mappedValue = valueField ? readDotPath(item, valueField) : undefined;
+      const rawLabel = mappedLabel ?? item.label ?? item.name ?? item.displayName ?? item.username ?? item.title ?? item.value ?? item.id;
+      const rawVal = mappedValue ?? item.custom_id ?? item.customId ?? item.value ?? item.id ?? item.label ?? item.name;
+      label = rawLabel != null ? String(rawLabel).trim() : "";
+      value = rawVal != null ? String(rawVal).trim() : label;
+      if (item.style != null) style = buttonStyleNum(item.style, style);
+      if (item.url) {
+        url = String(item.url).trim();
+        style = 5;
+      } else if (style === 5) {
+        url = value;
+      }
+      if (item.emoji !== undefined) emoji = item.emoji;
+      if (typeof item.disabled === "boolean") isDisabled = item.disabled;
+    } else {
+      label = String(item).trim();
+      value = label;
+    }
+    const emojiObj = toJsonEmoji(emoji);
+    label = [...label].slice(0, 80).join("");
+    if (!label && !emojiObj) continue;
+    const btn = { type: 2, style };
+    if (label) btn.label = label;
+    if (emojiObj) btn.emoji = emojiObj;
+    if (isDisabled) btn.disabled = true;
+    if (style === 5) {
+      const valid = safeUrl(url, { label: "Button URL", allowAttachment: false });
+      if (!valid) continue;
+      btn.url = valid;
+    } else {
+      const hasExplicitId = typeof item === "object" && (item.custom_id || item.customId);
+      const rawId = hasExplicitId ? String(item.custom_id ?? item.customId).trim() : `${idPrefix}${value || idx}`;
+      const cid = [...rawId].slice(0, 100).join("");
+      if (!cid || seenIds.has(cid)) continue;
+      seenIds.add(cid);
+      btn.custom_id = cid;
+    }
+    out.push(btn);
+  }
+  return out;
+}
+
+/** Turns strings (URLs/file paths), Discord Attachments, or objects into Media Gallery item JSON objects. */
+function parseMediaItemsList(raw, { max = 10 } = {}) {
+  const out = [];
+  for (const item of toFlatList(raw)) {
+    if (out.length >= max) break;
+    if (typeof item === "string") {
+      const u = item.trim();
+      if (u) out.push({ media: { url: u } });
+    } else if (typeof item === "object") {
+      const u = String(item.media?.url ?? item.url ?? item.attachment ?? "").trim();
+      if (!u) continue;
+      const entry = { media: { url: u } };
+      if (typeof item.description === "string" && item.description.trim()) {
+        entry.description = [...item.description.trim()].slice(0, 1024).join("");
+      }
+      if (item.spoiler) entry.spoiler = true;
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 const helpers = {
   needGuild,
   needChannel,
@@ -591,6 +913,13 @@ const helpers = {
   buildActionRows,
   fetchMe,
   sleep,
+  parseOptionsList,
+  parseEmbedFieldsList,
+  parseDefaultValuesList,
+  parseButtonsList,
+  parseMediaItemsList,
+  toJsonEmoji,
+  toBuilderEmoji,
 };
 
 module.exports.helpers = helpers;
