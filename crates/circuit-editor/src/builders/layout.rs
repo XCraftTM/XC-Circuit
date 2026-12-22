@@ -159,7 +159,8 @@ fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>
             }
             kind::GALLERY => {
                 let items = list_of(c, "items");
-                if items.is_empty() || items.len() > 10 {
+                let has_dynamic = !text_of(c, "items_from").trim().is_empty();
+                if (!has_dynamic && items.is_empty()) || items.len() > 10 {
                     out.push(t!("A media gallery has 1 to 10 pictures.").into());
                 }
                 for item in items {
@@ -174,7 +175,8 @@ fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>
             }
             kind::ROW => {
                 let selects = children.iter().filter(|x| is_select(x)).count();
-                if children.is_empty() || children.len() > 5 || (selects > 0 && children.len() > 1) {
+                let has_dynamic = !text_of(c, "buttons_from").trim().is_empty();
+                if (!has_dynamic && children.is_empty()) || children.len() > 5 || (selects > 0 && (children.len() > 1 || has_dynamic)) {
                     out.push(t!("A row has 1 to 5 buttons, or one select menu.").into());
                 }
             }
@@ -216,7 +218,8 @@ pub(crate) fn check_select(c: &Value, out: &mut Vec<String>) {
         return;
     }
     let options = list_of(c, "options");
-    if max.is_some_and(|m| m as usize > options.len()) && !options.is_empty() {
+    let has_dynamic = !text_of(c, "options_from").trim().is_empty();
+    if !has_dynamic && max.is_some_and(|m| m as usize > options.len()) && !options.is_empty() {
         out.push(t!("A select menu can't let people pick more than it has options.").into());
     }
     let mut values: Vec<&str> = Vec::new();
@@ -292,7 +295,8 @@ fn check_interactive(c: &Value, out: &mut Vec<String>, ids: &mut Vec<String>) {
     }
     if ty(c) == kind::STRING_SELECT {
         let options = list_of(c, "options").len();
-        if options == 0 || options > 25 {
+        let has_dynamic = !text_of(c, "options_from").trim().is_empty();
+        if (!has_dynamic && options == 0) || options > 25 {
             out.push(t!("A select menu has 1 to 25 options.").into());
         }
     }
@@ -709,7 +713,14 @@ pub(crate) fn card(ui: &mut Ui, theme: &Theme, title: &str, i: usize, len: usize
 /// The controls for one component.
 fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
     match ty(c) {
-        kind::TEXT => text_area(ui, c, "content", t!("Markdown: # Heading, **bold**, -# small text, [link](https://…)")),
+        kind::TEXT => {
+            text_area(ui, c, "content", t!("Markdown: # Heading, **bold**, -# small text, [link](https://…)"));
+            ui.add_space(4.0);
+            line(ui, c, "repeat_from", "${items}", t!("Repeat for list"));
+            if !text_of(c, "repeat_from").trim().is_empty() {
+                kit::hint(ui, theme, t!("Repeats this block for each item. Use ${item}, ${index} and ${number}."));
+            }
+        }
         kind::SECTION => {
             let texts = list_mut(c, "components");
             let mut remove = None;
@@ -755,6 +766,11 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
                     accessory["type"] = json!(kind::THUMBNAIL);
                 }
                 media_editor(ui, theme, accessory, true);
+            }
+            ui.add_space(4.0);
+            line(ui, c, "repeat_from", "${items}", t!("Repeat for list"));
+            if !text_of(c, "repeat_from").trim().is_empty() {
+                kit::hint(ui, theme, t!("Repeats this block for each item. Use ${item}, ${index} and ${number}."));
             }
         }
         kind::CONTAINER => {
@@ -811,6 +827,11 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
             if items.len() < 10 && kit::button(ui, theme, t!("+ Add picture")).clicked() {
                 items.push(json!({ "media": { "url": "https://" } }));
             }
+            ui.add_space(4.0);
+            line(ui, c, "items_from", "${images}", t!("Pictures from list"));
+            if !text_of(c, "items_from").trim().is_empty() {
+                kit::hint(ui, theme, t!("List of image URLs, file paths, attachments, or { url, description, spoiler } objects."));
+            }
         }
         kind::FILE => {
             let file = object_mut(c, "file");
@@ -862,6 +883,28 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
             }
             if children.len() < 5 && kit::button(ui, theme, t!("+ Add button")).clicked() {
                 children.push(new_button(next + children.len()));
+            }
+            ui.add_space(4.0);
+            line(ui, c, "buttons_from", "${buttons}", t!("Buttons from list"));
+            if !text_of(c, "buttons_from").trim().is_empty() {
+                line(ui, c, "button_id_prefix", "btn:", t!("Custom id prefix"));
+                let style = c.get("button_style").and_then(Value::as_u64).unwrap_or(1);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(crate::ui::kit::input_height(ui));
+                    let name = label_column(ui, egui::Label::new(RichText::new(t!("Button style")).size(12.5)));
+                    let current = BUTTON_STYLES.iter().find(|s| s.0 == style).map(|s| crate::i18n::t(s.1)).unwrap_or(t!("Blurple"));
+                    let mut picked = style;
+                    crate::ui::kit::dropdown(ui, ui.scope_id().with("dyn-btn-style"), 190.0, current, |ui| {
+                        for (s, l) in BUTTON_STYLES.iter().filter(|(s, _)| *s != 6) {
+                            ui.selectable_value(&mut picked, *s, crate::i18n::t(l));
+                        }
+                    })
+                    .labelled_by(name);
+                    if picked != style {
+                        c["button_style"] = json!(picked);
+                    }
+                });
+                kit::hint(ui, theme, t!("List of texts, Button blocks, or { label, custom_id, style, emoji, url } objects (split into rows of 5)."));
             }
         }
         _ => {
@@ -1100,6 +1143,11 @@ pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_moda
                 let n = options.len() + 1;
                 options.push(json!({ "label": format!("Option {n}"), "value": format!("option{n}") }));
             }
+            ui.add_space(4.0);
+            line(ui, sel, "options_from", "${options}", t!("Options from list"));
+            if !text_of(sel, "options_from").trim().is_empty() {
+                kit::hint(ui, theme, t!("List of texts, { label, value, description, emoji } objects, or roles/channels/members."));
+            }
         }
         t => {
             if t == 8 {
@@ -1163,6 +1211,7 @@ pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_moda
                     }
                 }
             });
+            line(ui, sel, "default_values_from", "${ids}", t!("Picked from list"));
         }
     }
 }
@@ -1269,8 +1318,16 @@ fn preview_list(ui: &mut Ui, list: &[Value], width: f32) {
 fn preview_one(ui: &mut Ui, c: &Value, width: f32) {
     let children = list_of(c, "components");
     match ty(c) {
-        kind::TEXT => markdown(ui, text_of(c, "content"), width),
+        kind::TEXT => {
+            if !text_of(c, "repeat_from").trim().is_empty() {
+                ui.label(RichText::new(tf!("Repeats for {source}", source = text_of(c, "repeat_from").trim())).size(11.0).italics().color(discord::LINK));
+            }
+            markdown(ui, text_of(c, "content"), width);
+        }
         kind::SECTION => {
+            if !text_of(c, "repeat_from").trim().is_empty() {
+                ui.label(RichText::new(tf!("Repeats for {source}", source = text_of(c, "repeat_from").trim())).size(11.0).italics().color(discord::LINK));
+            }
             ui.horizontal_top(|ui| {
                 let side = 84.0;
                 ui.allocate_ui_with_layout(vec2(width - side - 12.0, 10.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -1312,21 +1369,27 @@ fn preview_one(ui: &mut Ui, c: &Value, width: f32) {
         }
         kind::GALLERY => {
             let items = list_of(c, "items");
-            let per_row = match items.len() {
-                1 => 1,
-                2 | 4 => 2,
-                _ => 3,
-            };
-            let gap = 4.0;
-            let w = ((width - gap * (per_row as f32 - 1.0)) / per_row as f32).floor();
-            let h = if per_row == 1 { 220.0 } else { w.min(160.0) };
-            for row in items.chunks(per_row) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for item in row {
-                        picture(ui, text_of(item.get("media").unwrap_or(&Value::Null), "url"), vec2(w, h), item.get("spoiler").and_then(Value::as_bool).unwrap_or(false));
-                    }
-                });
+            let dyn_items = text_of(c, "items_from").trim();
+            if !items.is_empty() {
+                let per_row = match items.len() {
+                    1 => 1,
+                    2 | 4 => 2,
+                    _ => 3,
+                };
+                let gap = 4.0;
+                let w = ((width - gap * (per_row as f32 - 1.0)) / per_row as f32).floor();
+                let h = if per_row == 1 { 220.0 } else { w.min(160.0) };
+                for row in items.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for item in row {
+                            picture(ui, text_of(item.get("media").unwrap_or(&Value::Null), "url"), vec2(w, h), item.get("spoiler").and_then(Value::as_bool).unwrap_or(false));
+                        }
+                    });
+                }
+            }
+            if !dyn_items.is_empty() {
+                picture(ui, &tf!("Pictures from {source}", source = dyn_items), vec2(width.min(280.0), 72.0), false);
             }
         }
         kind::FILE => {
@@ -1355,6 +1418,15 @@ fn preview_one(ui: &mut Ui, c: &Value, width: f32) {
                     } else {
                         preview_button(ui, x);
                     }
+                }
+                let dyn_btns = text_of(c, "buttons_from").trim();
+                if !dyn_btns.is_empty() {
+                    let label = tf!("+ Buttons from {source}", source = dyn_btns);
+                    let font = FontId::proportional(12.5);
+                    let galley = ui.painter().layout_no_wrap(label, font, discord::MUTED);
+                    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, galley.size().y + 12.0), egui::Sense::hover());
+                    ui.painter().rect(rect, 4.0, discord::DARK, Stroke::new(1.0, discord::BORDER), egui::StrokeKind::Inside);
+                    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, discord::MUTED);
                 }
             });
         }
@@ -1459,10 +1531,14 @@ fn preview_select(ui: &mut Ui, s: &Value, width: f32) {
         "" => t!("Make a selection").to_string(),
         p => p.to_string(),
     };
+    let dyn_opts = text_of(s, "options_from").trim();
     Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(4).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
         ui.set_width(width.min(400.0) - 26.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(placeholder).size(13.5).color(discord::MUTED));
+            if !dyn_opts.is_empty() {
+                ui.label(RichText::new(format!("· {dyn_opts}")).size(11.5).italics().color(discord::LINK));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 6.0), egui::Sense::hover());
                 ui.painter().add(egui::Shape::convex_polygon(vec![r.left_top(), r.right_top(), r.center_bottom()], discord::TEXT, Stroke::NONE));
@@ -1607,5 +1683,14 @@ mod tests {
         ] });
         let bp = problems(&bad_struct).join("\n");
         assert!(bp.contains("needs at least one component") && bp.contains("inside another container") && bp.contains("only hold Text") && bp.contains("file component needs"), "{bp}");
+
+        // Dynamic list sources allow empty static lists without false warnings.
+        let dyn_layout = json!({ "components": [
+            { "type": 1, "components": [{ "type": 3, "custom_id": "menu", "options": [], "options_from": "${opts}", "max_values": 5 }] },
+            { "type": 1, "components": [], "buttons_from": "${btns}" },
+            { "type": 12, "items": [], "items_from": "${pics}" },
+            { "type": 10, "repeat_from": "${rows}", "content": "${number}. ${item.name}" }
+        ] });
+        assert!(problems(&dyn_layout).is_empty(), "{:?}", problems(&dyn_layout));
     }
 }

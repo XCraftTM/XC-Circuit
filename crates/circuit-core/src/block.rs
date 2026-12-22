@@ -450,9 +450,9 @@ impl BlockShape {
             if hidden.contains(k) || !f.templated() || f.pin == PinMode::Only {
                 continue;
             }
-            let mut texts = Vec::new();
-            strings_in(values.get(k).or(f.default.as_ref()).unwrap_or(&Value::Null), &mut texts);
-            for name in texts.iter().flat_map(|t| placeholders(t)) {
+            let mut names = Vec::new();
+            collect_placeholders(values.get(k).or(f.default.as_ref()).unwrap_or(&Value::Null), &mut names, false);
+            for name in names {
                 if fields.contains_key(&name) || known.contains(&name) || extra.iter().any(|(_, n, _)| *n == name) {
                     continue;
                 }
@@ -514,13 +514,35 @@ fn merge_field(field: &FieldDef, patch: &Value) -> FieldDef {
     merged
 }
 
-/// Evaluates `show: { mode: ["edit", "reply"], private: true }`.
-/// Every string in a value, nested ones included, in order.
-fn strings_in<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+/// Collects `${…}` placeholder names from every string in `v`, in order.
+/// Inside an object with a non-empty `repeat_from` field (e.g. a repeated Text
+/// or Section in Build Layout), `item`, `index` and `number` are supplied per
+/// element at runtime, so they don't generate outer input pins.
+fn collect_placeholders(v: &Value, out: &mut Vec<String>, in_repeat: bool) {
     match v {
-        Value::String(s) => out.push(s),
-        Value::Array(a) => a.iter().for_each(|x| strings_in(x, out)),
-        Value::Object(m) => m.values().for_each(|x| strings_in(x, out)),
+        Value::String(s) => {
+            for name in placeholders(s) {
+                if in_repeat && matches!(name.as_str(), "item" | "index" | "number") {
+                    continue;
+                }
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| collect_placeholders(x, out, in_repeat)),
+        Value::Object(m) => {
+            let repeats = m.get("repeat_from").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+            if repeats && let Some(src) = m.get("repeat_from") {
+                collect_placeholders(src, out, in_repeat);
+            }
+            for (k, val) in m {
+                if repeats && k == "repeat_from" {
+                    continue;
+                }
+                collect_placeholders(val, out, in_repeat || repeats);
+            }
+        }
         _ => {}
     }
 }
@@ -617,6 +639,26 @@ mod tests {
         let shape = BlockShape::build_with(&def, values.as_object().unwrap(), None, &known);
         let keys: Vec<&str> = shape.fields.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["text", "xp", "card", "level"], "user comes from earlier blocks; the design's texts count too");
+
+        // Inside a repeated layout component (`repeat_from`), item/index/number
+        // come from each list element while outer names still become pins.
+        let layout_def: BlockDef = serde_json::from_value(json!({
+            "id": "t.layout", "name": "L", "kind": "action",
+            "fields": { "layout": { "type": "layout", "template": true } }
+        }))
+        .unwrap();
+        let layout_vals = json!({
+            "layout": {
+                "components": [{
+                    "type": 10,
+                    "repeat_from": "${shopItems}",
+                    "content": "${number}. ${item.name} (${index}) - ${currency}"
+                }]
+            }
+        });
+        let lshape = BlockShape::build_with(&layout_def, layout_vals.as_object().unwrap(), None, &HashSet::new());
+        let lkeys: Vec<&str> = lshape.fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(lkeys, ["layout", "shopItems", "currency"]);
     }
 
     #[test]

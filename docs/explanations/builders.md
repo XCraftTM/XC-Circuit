@@ -10,6 +10,7 @@ Select a **Build Embed** block and press **Edit embed…** (or **Open Embed Buil
 
 - **Colour**: pick from Discord presets, use the full colour picker, or click **`${}`** to compute the colour at run time (for example `${role.hexColor}`).
 - **Content**: author (with link and icon), title (with link), markdown description, up to 25 fields (inline or full width), thumbnail, large image, footer, and timestamp (current time or fixed date).
+- **Dynamic fields**: type a list expression such as `${rows}` in **More fields from a list** to append fields from a database query, **Map List**, or list of `{ name, value, inline }` objects / `"Name | Value"` strings. The block automatically gets a `${rows}` input pin.
 - **Live Discord limits**: the builder checks Discord's character and field limits as you type (ignoring `${…}` expressions, whose final length is only known when the bot runs).
 - **Values from earlier blocks**: click any value on the right (such as `#1.user` or `#1.server`) to insert it at the cursor, or click **Hide** to give the preview the full column.
 
@@ -20,6 +21,7 @@ Select a **Build Layout** block and press **Edit layout…** to build whole Disc
 ![Layout Builder designing a Discord Components V2 ticket panel](/screens/layout-builder.png)
 
 - **Components supported**: Containers (with accent colour and spoiler toggle), Markdown Text, Sections (with a thumbnail or button accessory), Media Galleries, File attachments, Separators, Action Rows with Buttons (every style, emoji, link and Premium), and Select Menus (string options, users, roles, channels — including Announcement Thread and Media channels — and mentionables with default values).
+- **Dynamic lists**: populate String Select menus (**Options from list**), entity select defaults (**Picked from list**), Action Rows (**Buttons from list**, auto-split into rows of 5), Media Galleries (**Pictures from list**), and repeat **Text** or **Section** blocks (**Repeat for list** with `${item}`, `${index}` and `${number}`). Any `${…}` name automatically becomes an input pin on **Build Layout**.
 - **Live Discord V2 preview**: shows your container accent bar, markdown formatting, select menus and button styles with `${…}` chips.
 - **Attachments**: local files inside your project folder referenced by Media Gallery or File components are attached automatically when sending.
 
@@ -41,7 +43,7 @@ Every modern Discord modal input is supported:
 | **File upload** | Upload files with optional allowed `file_types` (e.g. `image/png`) | `list<file>` |
 | **Text** | Markdown text explaining the form | — |
 
-When you connect a **Modal Submitted** event with the same **Custom id**, XC Circuit automatically adds one typed output pin per answer id — no manual parsing needed.
+When you connect a **Modal Submitted** event with the same **Custom id**, XC Circuit automatically adds one typed output pin per answer id — no manual parsing needed. String Select, Radio Group and Checkbox Group inputs also support **Options from list** (`${options}`), so forms can offer live choices from your bot's data, roles or channels.
 
 ## Slash Commands
 

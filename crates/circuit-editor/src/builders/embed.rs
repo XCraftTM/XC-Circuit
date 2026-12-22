@@ -89,7 +89,7 @@ pub fn problems(e: &EmbedData) -> Vec<String> {
         out.push(t!("Footer icon URL needs Footer text to show in Discord.").into());
     }
     // Discord refuses an embed with nothing to show.
-    let empty = [e.title.as_str(), &e.description, &e.image, &e.thumbnail, e.author.as_ref().map_or("", |a| a.name.as_str()), e.footer.as_ref().map_or("", |f| f.text.as_str())].iter().all(|s| s.trim().is_empty())
+    let empty = [e.title.as_str(), &e.description, &e.image, &e.thumbnail, &e.fields_from, e.author.as_ref().map_or("", |a| a.name.as_str()), e.footer.as_ref().map_or("", |f| f.text.as_str())].iter().all(|s| s.trim().is_empty())
         && e.fields.iter().all(|f| f.name.trim().is_empty() && f.value.trim().is_empty());
     if empty {
         out.push(t!("The embed is empty: give it a title, a description, a field or a picture.").into());
@@ -236,6 +236,16 @@ fn layout_at(painter: &Painter, e: &EmbedData, width: f32, max_desc_lines: Optio
         }
     }
     flush(&mut row, &mut y, &mut pieces, &mut right);
+    if !e.fields_from.trim().is_empty() {
+        let heading = marked(t!("Dynamic fields"), None, 11.5, STRONG, inner);
+        let src = marked(&tf!("From {source}", source = e.fields_from.trim()), None, 11.5, MUTED, inner);
+        let h_h = heading.size().y;
+        let s_h = src.size().y;
+        right = right.max(x0 + heading.size().x.max(src.size().x));
+        pieces.push((pos2(x0, y), heading));
+        pieces.push((pos2(x0, y + h_h + 2.0), src));
+        y += h_h + 2.0 + s_h + 8.0 * scale;
+    }
 
     let image_slot = (!e.image.trim().is_empty()).then(|| {
         let r = Rect::from_min_size(pos2(x0, y), vec2(inner, 90.0 * scale));
@@ -642,6 +652,14 @@ fn form(ui: &mut Ui, theme: &Theme, e: &mut EmbedData, set_time: &mut bool) {
     if e.fields.len() < 25 && kit::secondary_button(ui, theme, t!("+ Add field")).clicked() {
         e.fields.push(EmbedField { inline: true, ..Default::default() });
     }
+    ui.add_space(6.0);
+    kit::field(
+        ui,
+        theme,
+        t!("More fields from a list"),
+        Some(t!("Optional: ${items} with { name, value, inline } objects or \"Name | Value\" texts.")),
+        |ui| kit::text_input(ui, &mut e.fields_from, "${fields}", false),
+    );
     ui.add_space(12.0);
 
     kit::section(ui, theme, t!("Images"));
@@ -763,6 +781,7 @@ mod tests {
             description: "**${xp}** XP".into(),
             author: Some(NameIcon { name: "${user}".into(), icon: "${avatar}".into(), url: "https://a.example".into() }),
             fields: vec![EmbedField { name: "Level".into(), value: "${level}".into(), inline: true }],
+            fields_from: String::new(),
             footer: Some(FooterData { text: "DemoBot".into(), icon: String::new() }),
             image: "https://i.example/a.png".into(),
             thumbnail: String::new(),
@@ -804,6 +823,7 @@ mod tests {
         }
         assert!(!p.contains("The image"), "${{…}} is only known when it runs");
         assert!(problems(&EmbedData { color: "#FF0000".into(), ..Default::default() }).iter().any(|p| p.contains("empty")));
+        assert!(problems(&EmbedData { fields_from: "${rows}".into(), ..Default::default() }).is_empty());
         assert!(
             problems(&EmbedData {
                 title: "Hi".into(),

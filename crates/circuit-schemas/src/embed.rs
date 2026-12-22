@@ -28,6 +28,9 @@ pub struct EmbedData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<NameIcon>,
     pub fields: Vec<EmbedField>,
+    /// Optional `${…}` list expression supplying additional fields at runtime.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fields_from: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footer: Option<FooterData>,
     pub image: String,
@@ -124,6 +127,9 @@ impl EmbedData {
                     .collect(),
             );
         }
+        if !self.fields_from.is_empty() {
+            put("fields_from", json!(self.fields_from));
+        }
         if !self.image.is_empty() {
             put("image", json!({ "url": self.image }));
         }
@@ -183,6 +189,7 @@ impl EmbedData {
                     inline: f.get("inline").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .collect(),
+            fields_from: s(v, "fields_from"),
             footer: v.get("footer").map(|f| FooterData { text: s(f, "text"), icon: s(f, "icon_url") }),
             image: url_of("image"),
             thumbnail: url_of("thumbnail"),
@@ -205,6 +212,7 @@ mod tests {
             description: "**${xp}** XP".into(),
             author: Some(NameIcon { name: "${user}".into(), icon: "${avatar}".into(), url: "https://a.example".into() }),
             fields: vec![EmbedField { name: "Level".into(), value: "${level}".into(), inline: true }],
+            fields_from: String::new(),
             footer: Some(FooterData { text: "DemoBot".into(), icon: String::new() }),
             image: "https://i.example/a.png".into(),
             thumbnail: String::new(),
@@ -223,5 +231,10 @@ mod tests {
         assert_eq!((back.title.as_str(), back.color.as_str(), back.time.as_str(), back.timestamp), ("T", "#FF0000", "2026-12-24T18:00:00.000Z", false));
         assert_eq!(EmbedData::from_discord(&json!({ "embeds": [] })), Err(EmbedParseError::NoEmbeds));
         assert_eq!(EmbedData::from_discord(&json!([1])), Err(EmbedParseError::NotAnObject));
+
+        let dyn_embed = EmbedData { fields_from: "${rows}".into(), ..Default::default() };
+        let dv = dyn_embed.to_discord();
+        assert_eq!(dv["fields_from"], "${rows}");
+        assert_eq!(EmbedData::from_discord(&dv).unwrap().fields_from, "${rows}");
     }
 }

@@ -159,7 +159,8 @@ pub fn problems(form: &Value) -> Vec<String> {
                     }
                     kind::STRING_SELECT => {
                         let options = list_of(input, "options").len();
-                        if options == 0 || options > 25 {
+                        let has_dynamic = !text_of(input, "options_from").trim().is_empty();
+                        if (!has_dynamic && options == 0) || options > 25 {
                             out.push(t!("A select menu has 1 to 25 options.").into());
                         }
                         if input.get("disabled").and_then(Value::as_bool) == Some(true) {
@@ -198,14 +199,16 @@ pub fn problems(form: &Value) -> Vec<String> {
                     }
                     kind::RADIO_GROUP => {
                         let options = list_of(input, "options");
-                        if options.len() < 2 || options.len() > 10 {
+                        let has_dynamic = !text_of(input, "options_from").trim().is_empty();
+                        if (!has_dynamic && options.len() < 2) || options.len() > 10 {
                             out.push(t!("A radio group has 2 to 10 options.").into());
                         }
                         check_choice_options(options, true, &mut out);
                     }
                     kind::CHECKBOX_GROUP => {
                         let options = list_of(input, "options");
-                        if options.is_empty() || options.len() > 10 {
+                        let has_dynamic = !text_of(input, "options_from").trim().is_empty();
+                        if (!has_dynamic && options.is_empty()) || options.len() > 10 {
                             out.push(t!("A checkbox group has 1 to 10 options.").into());
                         }
                         let (min, max) = (num("min_values"), num("max_values"));
@@ -217,7 +220,7 @@ pub fn problems(form: &Value) -> Vec<String> {
                         {
                             out.push(t!("A checkbox group's least number to tick is above its most.").into());
                         }
-                        if max.is_some_and(|m| m as usize > options.len()) && !options.is_empty() {
+                        if !has_dynamic && max.is_some_and(|m| m as usize > options.len()) && !options.is_empty() {
                             out.push(t!("A checkbox group can't ask for more ticks than it has options.").into());
                         }
                         if is_required && min == Some(0) {
@@ -751,6 +754,11 @@ fn choice_options_editor(ui: &mut Ui, theme: &Theme, input: &mut Value, radio: b
         let n = options.len() + 1;
         options.push(json!({ "label": format!("Option {n}"), "value": format!("option{n}") }));
     }
+    ui.add_space(4.0);
+    line(ui, input, "options_from", "${options}", t!("Options from list"));
+    if !text_of(input, "options_from").trim().is_empty() {
+        kit::hint(ui, theme, t!("List of texts, { label, value, description } objects, or roles/channels/members (up to 10)."));
+    }
 }
 
 /// Required, which Discord takes as true when it is left out.
@@ -950,6 +958,18 @@ fn input_preview(ui: &mut Ui, input: &Value, width: f32) {
                         });
                     });
             }
+            let dyn_opts = text_of(input, "options_from").trim();
+            if !dyn_opts.is_empty() {
+                Frame::new()
+                    .fill(discord::DARK)
+                    .stroke(Stroke::new(1.0, discord::BORDER))
+                    .corner_radius(5)
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 22.0);
+                        ui.label(RichText::new(tf!("Dynamic options from {source}", source = dyn_opts)).size(12.0).italics().color(discord::LINK));
+                    });
+            }
         }
         kind::CHECKBOX => {
             let picked = input.get("default").and_then(Value::as_bool).unwrap_or(false);
@@ -971,10 +991,14 @@ fn input_preview(ui: &mut Ui, input: &Value, width: f32) {
                 "" => t!("Make a selection").to_string(),
                 p => p.to_string(),
             };
+            let dyn_opts = text_of(input, "options_from").trim();
             Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(4).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
                 ui.set_width(width - 22.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(placeholder).size(13.5).color(discord::MUTED));
+                    if !dyn_opts.is_empty() {
+                        ui.label(RichText::new(format!("· {dyn_opts}")).size(11.5).italics().color(discord::LINK));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(10.0, 6.0), egui::Sense::hover());
                         ui.painter().add(egui::Shape::convex_polygon(vec![r.left_top(), r.right_top(), r.center_bottom()], discord::TEXT, Stroke::NONE));
@@ -1094,5 +1118,12 @@ mod tests {
         ] });
         let ps = problems(&bad_sel).join("\n");
         assert!(ps.contains("can't be disabled") && ps.contains("at least 1 choice"), "{ps}");
+
+        let dyn_modal = json!({ "title": "Dynamic", "custom_id": "dyn", "components": [
+            { "type": 18, "label": "Pick", "component": { "type": 3, "custom_id": "p", "options": [], "options_from": "${opts}", "max_values": 3 } },
+            { "type": 18, "label": "Plan", "component": { "type": 21, "custom_id": "plan", "options": [], "options_from": "${plans}" } },
+            { "type": 18, "label": "Tags", "component": { "type": 22, "custom_id": "tags", "options": [], "options_from": "${tags}", "max_values": 4 } }
+        ] });
+        assert!(problems(&dyn_modal).is_empty(), "{:?}", problems(&dyn_modal));
     }
 }
