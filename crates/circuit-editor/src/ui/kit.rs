@@ -11,7 +11,7 @@ use eframe::egui::{self, Align, Color32, ComboBox, CursorIcon, FontId, Frame, La
 
 use crate::editor::file_uri;
 use crate::ui::fonts;
-pub use crate::ui::inputs::{TextArea, TextLine, input_height};
+pub use crate::ui::inputs::{TextArea, TextLine, compact_input_height, input_height};
 use crate::ui::theme::{Theme, contrast_ink, mix, with_alpha};
 
 /// Four-step corner radius scale used across the desktop interface:
@@ -72,15 +72,33 @@ pub fn styled_button(ui: &mut Ui, theme: &Theme, button: egui::Button, fill: Col
 
 pub fn primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     let ink = contrast_ink(theme.accent);
-    let button = egui::Button::new(RichText::new(text).font(fonts::semibold(ui.ctx(), 13.0)).color(ink)).corner_radius(RADIUS_MD as u8).min_size(vec2(96.0, ui.spacing().interact_size.y.max(32.0)));
+    let h = control_height(ui);
+    let button = egui::Button::new(RichText::new(text).font(fonts::semibold(ui.ctx(), 13.0)).color(ink)).corner_radius(RADIUS_MD as u8).min_size(vec2(96.0, h));
     styled_button(ui, theme, button, theme.accent, Stroke::NONE)
 }
 
-/// A compact chip for filtering a list (the block picker's kinds, the
-/// console's levels): tinted in `color` when chosen.
+/// The uniform height of compact controls inside panel toolbars (Console,
+/// Stored Data, Block Picker): matches `TextLine::compact()`.
+pub fn toolbar_height(ui: &Ui) -> f32 {
+    compact_input_height(ui).max(ui.spacing().interact_size.y)
+}
+
+/// A compact chip for tiny inline toggles (such as Inspector `pin`).
 pub fn filter_chip(ui: &mut Ui, theme: &Theme, label: &str, color: Color32, on: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), if on { color } else { theme.text_muted });
-    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::click());
+    let h = galley.size().y + 8.0;
+    chip_sized(ui, theme, label, color, on, galley, h)
+}
+
+/// A toolbar-height filter chip matching [`toolbar_button`] and `TextLine::compact()`.
+pub fn toolbar_chip(ui: &mut Ui, theme: &Theme, label: &str, color: Color32, on: bool) -> Response {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), if on { color } else { theme.text_muted });
+    let h = toolbar_height(ui);
+    chip_sized(ui, theme, label, color, on, galley, h)
+}
+
+fn chip_sized(ui: &mut Ui, theme: &Theme, label: &str, color: Color32, on: bool, galley: std::sync::Arc<egui::Galley>, h: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, h), Sense::click());
     let fill = if on {
         with_alpha(color, 30)
     } else if resp.hovered() {
@@ -92,6 +110,32 @@ pub fn filter_chip(ui: &mut Ui, theme: &Theme, label: &str, color: Color32, on: 
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, if on || resp.hovered() { color } else { theme.text_muted });
     describe_selected(&resp, Role::Button, on, label);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn compact_styled_button(ui: &mut Ui, theme: &Theme, text: RichText, fill: Color32, stroke: Stroke, min_w: f32) -> Response {
+    let h = toolbar_height(ui);
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = vec2(10.0, 2.0);
+    let button = egui::Button::new(text).wrap_mode(egui::TextWrapMode::Extend).corner_radius(RADIUS_MD as u8).min_size(vec2(min_w, h));
+    let resp = styled_button(ui, theme, button, fill, stroke);
+    ui.spacing_mut().button_padding = prev_pad;
+    resp
+}
+
+/// A compact framed button at [`toolbar_height`], matching [`toolbar_chip`] and `TextLine::compact()`.
+pub fn toolbar_button(ui: &mut Ui, theme: &Theme, text: impl Into<RichText>) -> Response {
+    compact_styled_button(ui, theme, text.into().size(12.5).color(theme.text), theme.panel, Stroke::new(1.0, theme.node_border), 0.0)
+}
+
+/// A compact accent primary button at [`toolbar_height`].
+pub fn toolbar_primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
+    let ink = contrast_ink(theme.accent);
+    compact_styled_button(ui, theme, RichText::new(text).font(fonts::semibold(ui.ctx(), 12.5)).color(ink), theme.accent, Stroke::NONE, 56.0)
+}
+
+/// A compact destructive button at [`toolbar_height`].
+pub fn toolbar_danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
+    compact_styled_button(ui, theme, RichText::new(text).size(12.5).color(theme.error), theme.panel, Stroke::new(1.0, theme.node_border), 0.0)
 }
 
 pub fn button(ui: &mut Ui, theme: &Theme, text: impl Into<RichText>) -> Response {
@@ -112,7 +156,7 @@ pub fn framed(ui: &mut Ui, theme: &Theme, text: RichText) -> Response {
 /// A framed square button showing an icon (or `fallback` text when the icon is
 /// missing), the same height as a text input. `tip` is shown on hover.
 pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Option<&Path>, fallback: &str, tip: &str) -> Response {
-    let side = ui.spacing().interact_size.y.max(34.0);
+    let side = control_height(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
     let fill = if resp.is_pointer_button_down_on() {
         mix(theme.panel, theme.text, 0.14)
@@ -172,7 +216,8 @@ pub fn link(ui: &mut Ui, theme: &Theme, text: &str, font: FontId) -> Response {
 }
 
 pub fn secondary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
-    styled_button(ui, theme, egui::Button::new(RichText::new(text).color(theme.text)).corner_radius(RADIUS_MD as u8).min_size(vec2(84.0, ui.spacing().interact_size.y.max(32.0))), theme.panel, Stroke::new(1.0, theme.node_border))
+    let h = control_height(ui);
+    styled_button(ui, theme, egui::Button::new(RichText::new(text).color(theme.text)).corner_radius(RADIUS_MD as u8).min_size(vec2(84.0, h)), theme.panel, Stroke::new(1.0, theme.node_border))
 }
 
 /// A row with a title, a description and a switch on the right, separated by a hairline.
@@ -353,7 +398,17 @@ pub fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn field_with_button(ui: &mut Ui, field: impl FnOnce(&mut Ui), button: impl FnOnce(&mut Ui)) {
-    let size = egui::vec2(ui.available_width(), crate::ui::inputs::input_height(ui).max(ui.spacing().interact_size.y));
+    let size = egui::vec2(ui.available_width(), control_height(ui));
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        button(ui);
+        field(ui);
+    });
+}
+
+/// Compact variant of [`field_with_button`] at [`toolbar_height`], for dense panel toolbars.
+pub fn compact_field_with_button(ui: &mut Ui, field: impl FnOnce(&mut Ui), button: impl FnOnce(&mut Ui)) {
+    let size = egui::vec2(ui.available_width(), toolbar_height(ui));
     ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         button(ui);
@@ -366,7 +421,7 @@ pub fn field_with_button(ui: &mut Ui, field: impl FnOnce(&mut Ui), button: impl 
 /// search field, say); `ui.close()` in `contents` closes it.
 pub fn search_dropdown<R>(ui: &mut Ui, id_salt: egui::Id, width: f32, selected: impl Into<egui::WidgetText>, contents: impl FnOnce(&mut Ui) -> R) -> Response {
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = crate::ui::inputs::input_height(ui);
+        ui.spacing_mut().interact_size.y = control_height(ui);
         let resp = ComboBox::from_id_salt(id_salt).width(width).height(420.0).selected_text(selected).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, contents).response;
         named(ui, resp)
     })
@@ -375,7 +430,7 @@ pub fn search_dropdown<R>(ui: &mut Ui, id_salt: egui::Id, width: f32, selected: 
 
 pub fn dropdown<R>(ui: &mut Ui, id_salt: egui::Id, width: f32, selected: impl Into<egui::WidgetText>, contents: impl FnOnce(&mut Ui) -> R) -> Response {
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = crate::ui::inputs::input_height(ui);
+        ui.spacing_mut().interact_size.y = control_height(ui);
         let resp = ComboBox::from_id_salt(id_salt).width(width).selected_text(selected).show_ui(ui, contents).response;
         named(ui, resp)
     })
@@ -395,7 +450,7 @@ pub fn multi_select<K: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, id_salt: e
     };
     let mut changed = false;
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = crate::ui::inputs::input_height(ui);
+        ui.spacing_mut().interact_size.y = control_height(ui);
         let resp = ComboBox::from_id_salt(id_salt).width(width).selected_text(summary).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             for (key, label) in options {
                 let mut on = picked.contains(key);

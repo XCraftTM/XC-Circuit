@@ -1541,29 +1541,29 @@ impl ConsoleView {
             for action in order {
                 match action {
                     "clear" if has_lines => {
-                        if kit::button(ui, theme, t!("Clear")).clicked() {
+                        if kit::toolbar_button(ui, theme, t!("Clear")).clicked() {
                             self.lines.clear();
                             self.heights.clear();
                         }
                     }
                     "clear" => {}
                     "start" => {
-                        if ui.add_enabled_ui(offline, |ui| kit::primary_button(ui, theme, t!("Start"))).inner.clicked() {
+                        if ui.add_enabled_ui(offline, |ui| kit::toolbar_primary_button(ui, theme, t!("Start"))).inner.clicked() {
                             self.power("start");
                         }
                     }
                     "restart" => {
-                        if kit::secondary_button(ui, theme, t!("Restart")).clicked() {
+                        if kit::toolbar_button(ui, theme, t!("Restart")).clicked() {
                             self.power("restart");
                         }
                     }
                     "stop" => {
-                        if kit::secondary_button(ui, theme, t!("Stop")).clicked() {
+                        if kit::toolbar_button(ui, theme, t!("Stop")).clicked() {
                             self.power("stop");
                         }
                     }
                     _ => {
-                        if kit::danger_button(ui, theme, t!("Kill")).on_hover_text(t!("Ends it at once, without letting it save")).clicked() {
+                        if kit::toolbar_danger_button(ui, theme, t!("Kill")).on_hover_text(t!("Ends it at once, without letting it save")).clicked() {
                             self.power("kill");
                         }
                     }

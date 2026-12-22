@@ -127,7 +127,7 @@ pub fn show(ui: &mut Ui, theme: &Theme, state: &mut StartPage, recent: &[String]
             if kit::primary_button(ui, theme, t!("New Project")).clicked() {
                 pick = Some(Pick::New);
             }
-            ui.add_sized([ui.available_width(), kit::input_height(ui)], egui::TextEdit::singleline(&mut state.search).hint_text(t!("Search projects")));
+            ui.add_sized([ui.available_width(), kit::control_height(ui)], egui::TextEdit::singleline(&mut state.search).hint_text(t!("Search projects")));
         });
     });
     ui.add_space(8.0);

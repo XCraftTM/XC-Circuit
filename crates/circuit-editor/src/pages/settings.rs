@@ -216,7 +216,7 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, theme: &Theme, view: &mut SettingsVi
         for s in UI_SCALES.iter().rev() {
             let selected = (ed.prefs.ui_scale - s).abs() < 0.01;
             let text = RichText::new(format!("{:.0}%", s * 100.0)).size(12.0).color(if selected { contrast_ink(theme.accent) } else { theme.text });
-            let b = egui::Button::new(text).corner_radius(kit::RADIUS_MD as u8).min_size(vec2(52.0, crate::ui::kit::input_height(ui)));
+            let b = egui::Button::new(text).corner_radius(kit::RADIUS_MD as u8).min_size(vec2(52.0, crate::ui::kit::control_height(ui)));
             if crate::ui::kit::styled_button(ui, theme, b, if selected { theme.accent } else { theme.field }, Stroke::NONE).clicked() && !selected {
                 ed.prefs.ui_scale = *s;
                 ctx.set_zoom_factor(*s);

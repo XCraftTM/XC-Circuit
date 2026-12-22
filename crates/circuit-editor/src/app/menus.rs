@@ -35,7 +35,7 @@ pub(super) fn search_place(bar: egui::Rect, from: f32, to: f32) -> Option<egui::
         return None;
     }
     let x = bar.center().x.clamp(from + width / 2.0, to - width / 2.0);
-    Some(egui::Rect::from_center_size(egui::pos2(x, bar.center().y), egui::vec2(width, 24.0)))
+    Some(egui::Rect::from_center_size(egui::pos2(x, bar.center().y), egui::vec2(width, 26.0)))
 }
 
 impl CircuitApp {
@@ -398,8 +398,17 @@ impl CircuitApp {
         let running = state != BotState::Stopped;
         let can_power = self.ed.live_can_control_bot();
         let stop_tip = if remote { t!("Stop the bot on its remote (Shift+F5)") } else { t!("Stop the bot (Shift+F5)") };
-        if running && kit::menu_item(ui, t!("Stop"), None, can_power).on_hover_text(stop_tip).clicked() {
-            self.bot.stop_pressed(&mut self.ed);
+        if running {
+            let prev_pad = ui.spacing().button_padding;
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 2.0);
+            let stop = egui::Button::new(RichText::new(t!("Stop")).font(crate::ui::fonts::semibold(ui.ctx(), 12.5)).color(theme.error))
+                .corner_radius(kit::RADIUS_MD as u8)
+                .min_size(egui::vec2(0.0, 26.0));
+            let resp = ui.add_enabled_ui(can_power, |ui| crate::ui::kit::styled_button(ui, &theme, stop, theme.panel, egui::Stroke::new(1.0, theme.node_border))).inner;
+            ui.spacing_mut().button_padding = prev_pad;
+            if resp.on_hover_text(stop_tip).clicked() {
+                self.bot.stop_pressed(&mut self.ed);
+            }
         }
         let stopping = remote && self.bot.hosting.watch.as_ref().is_some_and(|w| w.state() == "stopping");
         let label = match state {
@@ -408,8 +417,11 @@ impl CircuitApp {
             BotState::Starting => t!("Starting…"),
             BotState::Running => t!("Restart"),
         };
-        let run = egui::Button::new(RichText::new(label).font(crate::ui::fonts::semibold(ui.ctx(), 12.5)).color(crate::ui::theme::contrast_ink(theme.action))).corner_radius(kit::RADIUS_MD as u8);
+        let prev_pad = ui.spacing().button_padding;
+        ui.spacing_mut().button_padding = egui::vec2(12.0, 2.0);
+        let run = egui::Button::new(RichText::new(label).font(crate::ui::fonts::semibold(ui.ctx(), 12.5)).color(crate::ui::theme::contrast_ink(theme.action))).corner_radius(kit::RADIUS_MD as u8).min_size(egui::vec2(0.0, 26.0));
         let run = ui.add_enabled_ui(self.ed.project.is_some() && can_power, |ui| crate::ui::kit::styled_button(ui, &theme, run, theme.action, egui::Stroke::NONE)).inner;
+        ui.spacing_mut().button_padding = prev_pad;
         self.ed.ui_rects.insert("run".into(), run.rect);
         let run_tip = if !can_power {
             t!("Only the host (or guests with bot permission) can start or stop the bot.")

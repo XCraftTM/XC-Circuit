@@ -664,14 +664,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
         let mut pick = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if kit::filter_chip(ui, &theme, t!("Values"), theme.accent, view.show == Show::Values).clicked() {
+            if kit::toolbar_chip(ui, &theme, t!("Values"), theme.accent, view.show == Show::Values).clicked() {
                 pick = Some(Show::Values);
             }
-            if kit::filter_chip(ui, &theme, t!("Files"), theme.accent, view.show == Show::Files).clicked() {
+            if kit::toolbar_chip(ui, &theme, t!("Files"), theme.accent, view.show == Show::Files).clicked() {
                 pick = Some(Show::Files);
             }
             for (id, name) in &dbs {
-                if kit::filter_chip(ui, &theme, name, theme.accent, view.show == Show::Tables(id.clone())).clicked() {
+                if kit::toolbar_chip(ui, &theme, name, theme.accent, view.show == Show::Tables(id.clone())).clicked() {
                     pick = Some(Show::Tables(id.clone()));
                 }
             }
@@ -691,14 +691,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
             Show::Values => {
                 let mut refresh = false;
                 let mut add = false;
-                kit::field_with_button(
+                kit::compact_field_with_button(
                     ui,
                     |ui| {
-                        ui.add(TextLine::new(&mut view.filter).hint(t!("Filter keys")));
+                        ui.add(TextLine::new(&mut view.filter).hint(t!("Filter keys")).compact());
                     },
                     |ui| {
-                        refresh = ui.add_enabled_ui(!busy, |ui| kit::button(ui, &theme, t!("Refresh"))).inner.clicked();
-                        add = ui.add_enabled_ui(!busy && !values_locked, |ui| kit::button(ui, &theme, t!("Add"))).inner.on_hover_text(t!("Add a stored value")).clicked();
+                        refresh = ui.add_enabled_ui(!busy, |ui| kit::toolbar_button(ui, &theme, t!("Refresh"))).inner.clicked();
+                        add = ui.add_enabled_ui(!busy && !values_locked, |ui| kit::toolbar_button(ui, &theme, t!("Add"))).inner.on_hover_text(t!("Add a stored value")).clicked();
                     },
                 );
                 if refresh {
@@ -721,18 +721,18 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
             }
             Show::Files => {
                 let has_project = ed.project.is_some();
-                ui.add(TextLine::new(&mut view.file_filter).hint(t!("Filter files")).width(ui.available_width()));
+                ui.add(TextLine::new(&mut view.file_filter).hint(t!("Filter files")).width(ui.available_width()).compact());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if ui.add_enabled_ui(has_project, |ui| kit::button(ui, &theme, t!("New file"))).inner.clicked() {
+                    if ui.add_enabled_ui(has_project, |ui| kit::toolbar_button(ui, &theme, t!("New file"))).inner.clicked() {
                         view.file_new = Some(NewFileForm { path: String::new(), text: String::new(), error: None });
                     }
-                    if ui.add_enabled_ui(has_project, |ui| kit::button(ui, &theme, t!("Refresh"))).inner.clicked() {
+                    if ui.add_enabled_ui(has_project, |ui| kit::toolbar_button(ui, &theme, t!("Refresh"))).inner.clicked() {
                         view.read_files(ed);
                     }
                     if ui
-                        .add_enabled_ui(has_project, |ui| kit::button(ui, &theme, t!("Open folder")))
+                        .add_enabled_ui(has_project, |ui| kit::toolbar_button(ui, &theme, t!("Open folder")))
                         .inner
                         .on_hover_text(t!("Shows the files folder in the system's file manager"))
                         .clicked()
@@ -1021,29 +1021,29 @@ fn files_ui(ui: &mut Ui, theme: &Theme, ed: &mut Editor, view: &mut StoredView) 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if matches!(open.kind, OpenFileKind::Text { .. }) {
-                    if ui.add_enabled_ui(dirty, |ui| kit::primary_button(ui, theme, t!("Save"))).inner.clicked() {
+                    if ui.add_enabled_ui(dirty, |ui| kit::toolbar_primary_button(ui, theme, t!("Save"))).inner.clicked() {
                         save_open = true;
                     }
-                    if kit::secondary_button(ui, theme, t!("Reload")).clicked() {
+                    if kit::toolbar_button(ui, theme, t!("Reload")).clicked() {
                         reload_open = true;
                     }
                 }
-                if kit::button(ui, theme, if copied { t!("Copied") } else { t!("Copy path") }).clicked() {
+                if kit::toolbar_button(ui, theme, if copied { t!("Copied") } else { t!("Copy path") }).clicked() {
                     ui.ctx().copy_text(open.rel.clone());
                     open.copied_at = Some(Instant::now());
                     ui.ctx().request_repaint_after(Duration::from_secs(2));
                 }
-                if kit::button(ui, theme, t!("Show in folder")).clicked() {
+                if kit::toolbar_button(ui, theme, t!("Show in folder")).clicked() {
                     open_external = true;
                 }
                 if confirming {
-                    if kit::danger_button(ui, theme, t!("Confirm delete")).clicked() {
+                    if kit::toolbar_danger_button(ui, theme, t!("Confirm delete")).clicked() {
                         delete_open = true;
                     }
-                    if kit::secondary_button(ui, theme, t!("Keep it")).clicked() {
+                    if kit::toolbar_button(ui, theme, t!("Keep it")).clicked() {
                         view.file_confirm_delete = None;
                     }
-                } else if kit::danger_button(ui, theme, t!("Delete")).clicked() {
+                } else if kit::toolbar_danger_button(ui, theme, t!("Delete")).clicked() {
                     view.file_confirm_delete = Some(open.rel.clone());
                 }
             });

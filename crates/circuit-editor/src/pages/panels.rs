@@ -256,7 +256,7 @@ const CONSOLE_FILTER_KEY: &str = "console-filter";
 
 /// Segmented `Local | Remote` source switcher inside the unified Console toolbar.
 fn console_source_switch(ui: &mut Ui, theme: &crate::ui::theme::Theme, remote: &mut bool, server_name: &str, dot: Color32) {
-    let h = kit::control_height(ui);
+    let h = kit::toolbar_height(ui);
     let r = kit::RADIUS_MD as u8;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -306,7 +306,8 @@ fn console_source_switch(ui: &mut Ui, theme: &crate::ui::theme::Theme, remote: &
 }
 
 fn toolbar_divider(ui: &mut Ui, theme: &crate::ui::theme::Theme) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
+    let h = (kit::toolbar_height(ui) - 8.0).max(16.0);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, h), egui::Sense::hover());
     ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(1.0, theme.line));
 }
 
@@ -387,10 +388,10 @@ pub fn console(ui: &mut Ui, ed: &mut Editor, hosting: &mut crate::bot::hosting::
                 console_source_switch(ui, &theme, &mut hosting.console_remote, name, *dot);
                 toolbar_divider(ui, &theme);
             }
-            if crate::ui::kit::button(ui, &theme, t!("Clear")).clicked() {
+            if crate::ui::kit::toolbar_button(ui, &theme, t!("Clear")).clicked() {
                 ed.log.clear();
             }
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             let count = |l: Level| ed.log.iter().filter(|x| x.level == l).count();
             let options = [
@@ -404,7 +405,7 @@ pub fn console(ui: &mut Ui, ed: &mut Editor, hosting: &mut crate::bot::hosting::
             let mcp = count(Level::Mcp);
             let options = options.into_iter().chain((mcp > 0 || level == Some(Level::Mcp)).then(|| (Some(Level::Mcp), format!("MCP {mcp}"), level_look(Level::Mcp, &theme).1)));
             for (l, label, color) in options {
-                if crate::ui::kit::filter_chip(ui, &theme, &label, color, l == level).clicked() {
+                if crate::ui::kit::toolbar_chip(ui, &theme, &label, color, l == level).clicked() {
                     let n: u8 = match l {
                         None => 0,
                         Some(Level::Info) => 1,

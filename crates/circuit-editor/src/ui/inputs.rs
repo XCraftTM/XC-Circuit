@@ -4,10 +4,16 @@
 use eframe::egui::{self, CursorIcon, Id, Margin, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, Widget, vec2};
 
 const PAD: Vec2 = vec2(10.0, 8.0);
+const COMPACT_PAD: Vec2 = vec2(8.0, 4.0);
 
 /// The height of a TextLine, for controls that sit in a row with one.
 pub fn input_height(ui: &Ui) -> f32 {
     ui.text_style_height(&egui::TextStyle::Body) + 2.0 * PAD.y
+}
+
+/// The height of a compact TextLine, for dense panel toolbars and chip rows.
+pub fn compact_input_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body) + 2.0 * COMPACT_PAD.y
 }
 const MIN_ROWS: f32 = 2.0;
 const MAX_HEIGHT: f32 = 1200.0;
@@ -58,7 +64,7 @@ impl<'a> TextLine<'a> {
 
 impl Widget for TextLine<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let margin = if self.compact { Margin::symmetric(6, 4) } else { Margin::symmetric(PAD.x as i8, PAD.y as i8) };
+        let margin = if self.compact { Margin::symmetric(COMPACT_PAD.x as i8, COMPACT_PAD.y as i8) } else { Margin::symmetric(PAD.x as i8, PAD.y as i8) };
         let mut edit = TextEdit::singleline(self.value).hint_text(self.hint).password(self.hidden).margin(margin).desired_width(self.width.unwrap_or(f32::INFINITY));
         if self.monospace {
             edit = edit.font(egui::TextStyle::Monospace);

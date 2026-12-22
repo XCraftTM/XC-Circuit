@@ -158,7 +158,8 @@ pub fn switch(ui: &mut egui::Ui, theme: &Theme, remote: bool) -> Option<bool> {
     let mut picked = None;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let h = ui.spacing().interact_size.y.max(24.0);
+        ui.spacing_mut().button_padding = vec2(10.0, 2.0);
+        let h = 26.0;
         // Right to left: Server is drawn first, so it reads Local | Server.
         for (server, label, tip) in [(true, t!("Remote"), t!("Run, Restart and Stop act on the bot's remote, which the status bar shows")), (false, t!("Local"), t!("Run, Restart and Stop act on the bot on this computer"))] {
             let on = server == remote;

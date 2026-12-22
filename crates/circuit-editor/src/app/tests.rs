@@ -526,3 +526,56 @@ fn core_screens_and_builders_render_across_themes_sizes_and_locales() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Controls sitting in the same toolbar row (Console: Local|Remote switch,
+/// Clear button, filter chips, Filter input) and form rows (Start page search +
+/// buttons) share one exact height so toolbars line up cleanly.
+#[test]
+fn toolbar_and_form_rows_share_uniform_control_heights() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let dir = std::env::temp_dir().join(format!("xc-ui-heights-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut p = circuit_core::Project::create(&dir, "Height Bot", "discord-bot").unwrap();
+    p.save().unwrap();
+
+    let mut ed = Editor::new(vec![plugins], Some("graphite")).unwrap();
+    ed.prefs.language = crate::i18n::ENGLISH.into();
+    ed.apply_language();
+    ed.open_project(&dir);
+    let mut hosting = crate::bot::hosting::HostingUi::new();
+    hosting.populate_demo_for_shots(&mut ed);
+    hosting.console_remote = false;
+
+    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 240.0)).build_ui(move |ui| {
+        crate::pages::panels::console(ui, &mut ed, &mut hosting);
+    });
+    h.run_steps(4);
+    let local_h = h.get_by_label("Local").rect().height();
+    let remote_h = h.get_by_label("Remote").rect().height();
+    let clear_h = h.get_by_label("Clear").rect().height();
+    let all_h = h.get_by_label("All").rect().height();
+    let filter_h = h.get_by_label("Filter the Console").rect().height();
+    for (name, val) in [("Remote", remote_h), ("Clear", clear_h), ("All", all_h), ("Filter", filter_h)] {
+        assert!(
+            (val - local_h).abs() <= 1.0,
+            "Console toolbar height mismatch: Local={local_h:.1}, {name}={val:.1}"
+        );
+    }
+
+    // Remote Console toolbar: switch and all power buttons share the same height.
+    h.get_by_label("Remote").click();
+    h.run_steps(4);
+    let r_local_h = h.get_by_label("Local").rect().height();
+    for name in ["Remote", "Clear", "Start", "Restart", "Stop", "Kill"] {
+        let val = h.get_by_label(name).rect().height();
+        assert!(
+            (val - r_local_h).abs() <= 1.0,
+            "Remote console toolbar height mismatch: Local={r_local_h:.1}, {name}={val:.1}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

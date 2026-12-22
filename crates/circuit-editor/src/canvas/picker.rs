@@ -409,7 +409,7 @@ pub fn show(ctx: &egui::Context, ed: &mut Editor) {
                         let options = [(None, t!("All")), (Some(BlockKind::Event), t!("Events")), (Some(BlockKind::Action), t!("Actions")), (Some(BlockKind::Value), t!("Values"))];
                         for (kind, label) in options {
                             let color = kind.map(|k| kind_color(k, &theme)).unwrap_or(theme.text);
-                            if crate::ui::kit::filter_chip(ui, &theme, label, color, kind == kind_filter).clicked() {
+                            if crate::ui::kit::toolbar_chip(ui, &theme, label, color, kind == kind_filter).clicked() {
                                 new_filter = Some(kind);
                             }
                         }

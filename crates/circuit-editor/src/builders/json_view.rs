@@ -98,7 +98,7 @@ pub fn switch(ui: &mut Ui, theme: &Theme, json: bool) -> Option<bool> {
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let h = crate::ui::kit::input_height(ui);
+        let h = crate::ui::kit::control_height(ui);
         for (is_json, label) in [(false, t!("Builder")), (true, "JSON")] {
             let on = is_json == json;
             let ink = if on { if theme.dark { Color32::from_rgb(0, 24, 28) } else { Color32::WHITE } } else { theme.text };
