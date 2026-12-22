@@ -5,14 +5,14 @@ const openStores = new Set();
 const BACKUPS_KEPT = 10;
 const BACKUP_EVERY_MS = 6 * 60 * 60 * 1000;
 
-function storePaths(dataDir) {
-  const backups = path.join(dataDir, "backups");
+function storePaths(dataDir, metaDir = dataDir) {
+  const backups = path.join(metaDir || dataDir, "backups");
   return { file: path.join(dataDir, "store.json"), backups };
 }
 
 /** Backups of the saved data, newest first, each with its time. */
-function listStoreBackups(dataDir) {
-  const { backups } = storePaths(dataDir);
+function listStoreBackups(dataDir, metaDir = dataDir) {
+  const { backups } = storePaths(dataDir, metaDir);
   let names = [];
   try {
     names = fs.readdirSync(backups).filter((n) => /^store-.*\.json$/.test(n));
@@ -66,12 +66,12 @@ function isValidStore(text) {
 }
 
 /**
- * Copies store.json into data/backups when it holds valid JSON, keeping the
+ * Copies store.json into backups when it holds valid JSON, keeping the
  * newest BACKUPS_KEPT copies. A damaged or empty file is never backed up, so
  * it can't push good backups out.
  */
-function backupStore(dataDir, rt, flush = false) {
-  const { file, backups } = storePaths(dataDir);
+function backupStore(dataDir, rt, flush = false, metaDir = dataDir) {
+  const { file, backups } = storePaths(dataDir, metaDir);
   // A running bot writes its pending changes first, so the backup is current.
   if (flush && rt && rt.store) rt.store.flushPending();
   const text = readStoreText(file);
@@ -85,7 +85,7 @@ function backupStore(dataDir, rt, flush = false) {
     const highest = Math.max(0, ...same.map((n) => Number((/-(\d+)\.json$/.exec(n.slice(`store-${stamp}`.length)) || [0, 1])[1])));
     const target = path.join(backups, highest ? `store-${stamp}-${highest + 1}.json` : `store-${stamp}.json`);
     fs.writeFileSync(target, text);
-    for (const old of listStoreBackups(dataDir).slice(BACKUPS_KEPT)) fs.rmSync(old.file, { force: true });
+    for (const old of listStoreBackups(dataDir, metaDir).slice(BACKUPS_KEPT)) fs.rmSync(old.file, { force: true });
     return target;
   } catch (e) {
     if (rt && rt.log) rt.log.warn(`Could not back up saved data: ${e.message}`);
@@ -98,12 +98,12 @@ function backupStore(dataDir, rt, flush = false) {
  * empty (or damaged) asks whether to restore a backup or start from the
  * default template.
  */
-async function prepareStoreFile(dataDir, rt) {
-  const { file } = storePaths(dataDir);
+async function prepareStoreFile(dataDir, rt, metaDir = dataDir) {
+  const { file } = storePaths(dataDir, metaDir);
   const text = readStoreText(file);
   if (text === null) return;
   if (text.trim() && isValidStore(text)) {
-    backupStore(dataDir, rt);
+    backupStore(dataDir, rt, false, metaDir);
     return;
   }
   const damaged = Boolean(text.trim());
@@ -119,7 +119,7 @@ async function prepareStoreFile(dataDir, rt) {
       return;
     }
   }
-  const valid = listStoreBackups(dataDir).filter((b) => isValidStore(readStoreText(b.file) || ""));
+  const valid = listStoreBackups(dataDir, metaDir).filter((b) => isValidStore(readStoreText(b.file) || ""));
   const choices = valid.map((b, i) => ({ value: `backup:${b.name}`, label: `Restore the backup from ${new Date(b.time).toLocaleString()}${i === 0 ? " (newest)" : ""}` }));
   choices.push({ value: "template", label: "Start with empty saved data (the default template)" });
   const question = damaged ? "The bot's saved data (store.json) was damaged. What should it start with?" : "The bot's saved data (store.json) is empty. What should it start with?";
@@ -198,8 +198,9 @@ function keyPart(id) {
 
 /** Saved data (ctx.store): one JSON file, written safely and in batches. */
 class Store {
-  constructor(dir, rt) {
+  constructor(dir, rt, metaDir = dir) {
     this.rt = rt;
+    this.metaDir = metaDir || dir;
     this.file = path.join(dir, "store.json");
     this.data = {};
     /** A message for the log once it exists, e.g. about a damaged file. */

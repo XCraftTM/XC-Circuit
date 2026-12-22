@@ -604,27 +604,84 @@ module.exports.neededPermissions = neededPermissions;
  * used). Music Player Ready chooses the sources and defaults; credentials come
  * from Bot › Settings › Music.
  */
+function isProtectedMusicPath(relPath) {
+  const path = require("path");
+  const raw = String(relPath ?? "").replace(/\\/g, "/").trim();
+  const stripped = raw.replace(/^\/+/, "");
+  if (!stripped) return false;
+  const cleaned = path.posix.normalize(stripped).replace(/^(?:\.\/|\/)+/, "");
+  if (!cleaned || cleaned === ".") return false;
+  const normSeg = (s) => {
+    let t = s.toLowerCase();
+    const colon = t.indexOf(":");
+    if (colon >= 0) t = t.slice(0, colon);
+    return t.replace(/[. ]+$/, "");
+  };
+  const segs = cleaned.split("/").filter(Boolean).map(normSeg);
+  if (!segs.length) return false;
+  const first = segs[0];
+  if (first === ".circuit" || first === ".git" || first === "node_modules") return true;
+  for (const s of segs) {
+    if (s === ".env" || (s.startsWith(".env.") && s !== ".env.example")) return true;
+  }
+  return segs.length === 1 && (first === "index.js" || first === "package.json" || first === "package-lock.json" || first === ".gitignore");
+}
+
 /**
  * What a search may look for: web addresses and words, and files only in
- * the bot's files folder (data/files, where the File blocks work). A path
- * anywhere else would let whoever types the query make the bot play (and
- * find out about) files on its computer.
+ * the bot's files root (bot root in Layout 3, data/files in older layouts).
+ * A path anywhere else would let whoever types the query make the bot play
+ * (and find out about) files on its computer.
+ *
+ * Legacy 2-argument callers pass `(dataDir, text)` and resolve in `<dataDir>/files`;
+ * 3-argument callers pass `(filesDir, text, protectRoot)`.
  */
-function musicQuery(dataDir, text) {
+function musicQuery(filesDir, text, protectRoot) {
   const q = String(text ?? "").trim();
   const path = require("path");
   const fs = require("fs");
   // C:\…, \\server\…, /…, ~/…, ./…, ../…, file:…
   const looksLikePath = /^(file:|[a-zA-Z]:[\\/]|[\\/]|~|\.\.?([\\/]|$))/.test(q);
   const web = /^[a-z][a-z0-9+.-]*:\/\//i.test(q);
-  if (looksLikePath || (!web && fs.existsSync(q))) {
-    throw new Error("Music plays web addresses and searches, not files on the bot's computer. For a file in the bot's files folder (data/files), give just its name, such as song.mp3.");
+  const isExplicitFilesDir = protectRoot !== undefined;
+  const root = path.resolve(isExplicitFilesDir ? filesDir : path.join(filesDir, "files"));
+  if (looksLikePath) {
+    throw new Error("Music plays web addresses and searches, not files on the bot's computer. For a file in the bot's folder, give just its name, such as song.mp3.");
   }
-  // A file the bot keeps, by its name in data/files.
-  const root = path.join(dataDir, "files");
-  const inFiles = path.resolve(root, q);
-  const inside = inFiles.startsWith(root + path.sep);
-  if (!web && q && inside && fs.existsSync(inFiles) && fs.statSync(inFiles).isFile()) return inFiles;
+  if (!web && q) {
+    if (q.includes("\0")) throw new Error(`"${q}" isn't a valid file path`);
+    const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+    const within = (candidate, base) => {
+      const rel = path.relative(norm(base), norm(candidate));
+      return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+    };
+    const inFiles = path.resolve(root, q);
+    if (within(inFiles, root)) {
+      if (protectRoot && isProtectedMusicPath(path.relative(root, inFiles))) {
+        throw new Error(`"${q}" is a protected bot file and can't be played`);
+      }
+      if (fs.existsSync(inFiles)) {
+        let realRoot = root;
+        try {
+          realRoot = fs.realpathSync(root);
+        } catch {}
+        let realFile;
+        try {
+          realFile = fs.realpathSync(inFiles);
+        } catch {}
+        if (realFile && !within(realFile, realRoot)) {
+          throw new Error("Music plays web addresses and searches, not files on the bot's computer. For a file in the bot's folder, give just its name, such as song.mp3.");
+        }
+        if (realFile && protectRoot && isProtectedMusicPath(path.relative(realRoot, realFile))) {
+          throw new Error(`"${q}" is a protected bot file and can't be played`);
+        }
+        if (realFile && fs.statSync(realFile).isFile()) return inFiles;
+      }
+    }
+    if (fs.existsSync(q)) {
+      throw new Error("Music plays web addresses and searches, not files on the bot's computer. For a file in the bot's folder, give just its name, such as song.mp3.");
+    }
+  }
   return q;
 }
 
@@ -672,7 +729,11 @@ function createMusic(rt, client) {
     },
     /** What a search may look for: see musicQuery. */
     query(text) {
-      return musicQuery(rt.opts.dataDir || process.cwd(), text);
+      const path = require("path");
+      const dataDir = path.resolve(rt.opts.dataDir || process.cwd());
+      const filesDir = path.resolve(rt.opts.filesDir || path.join(dataDir, "files"));
+      const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+      return musicQuery(filesDir, text, norm(filesDir) === norm(dataDir));
     },
     /** The search engine for a source name (youtube, spotify …), or auto. */
     engine(source) {
@@ -976,9 +1037,10 @@ async function registerCommands(rt, client) {
   }
   const list = [...commands.values()];
   const devServer = String(rt.setting("devServer") || "").trim();
-  // What was registered last time, kept with the bot's saved data.
+  // What was registered last time, kept in internal runtime metadata (.circuit/ in Layout 3).
   const fs = require("fs");
-  const file = require("path").join(rt.opts.dataDir, "registered-commands.json");
+  const metaDir = rt.opts.metaDir || rt.opts.dataDir;
+  const file = require("path").join(metaDir, "registered-commands.json");
   let last = null;
   try {
     last = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -1002,7 +1064,7 @@ async function registerCommands(rt, client) {
   }
   if (!plan.steps.length && list.length) rt.log.info(`Slash commands in sync with Discord (${list.length})`);
   try {
-    fs.mkdirSync(rt.opts.dataDir, { recursive: true });
+    fs.mkdirSync(metaDir, { recursive: true });
     fs.writeFileSync(file, JSON.stringify(plan.record) + "\n");
   } catch (e) {
     rt.log.warn(`Couldn't remember the registered slash commands: ${e.message}`);

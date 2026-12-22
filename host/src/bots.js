@@ -108,12 +108,34 @@ function createBotManager({ mode, dataDir, projects, store, sockets, count, norm
   }
 
   /// A file's place in the bot's folder, or null for a path that would
-  /// leave it. Its own data/ is the bot's alone: uploads never touch it.
+  /// leave it. Its own data/, runtime state, and host metadata are the bot's
+  /// alone: uploads never touch them.
   function botPath(bot, file) {
     const parts = String(file || "").split(/[\\/]+/).filter(Boolean);
-    if (!parts.length || parts.some((p) => p === ".." || p === "." || p.includes(":"))) return null;
-    const first = parts[0].toLowerCase();
-    if (first === "data" || first === ".xc-host.json") return null;
+    if (!parts.length || parts.some((p) => p === ".." || p === "." || p.includes(":") || p.includes("\0"))) return null;
+    const norm = (s) => s.toLowerCase().replace(/[. ]+$/, "");
+    const first = norm(parts[0]);
+    if (
+      first === "data" ||
+      first === ".xc-host.json" ||
+      first === ".circuit" ||
+      first === "node_modules" ||
+      first === ".git"
+    ) {
+      return null;
+    }
+    if (parts.length === 1 && first === "store.json") return null;
+    const last = norm(parts[parts.length - 1]);
+    if (
+      last.endsWith(".db") ||
+      last.endsWith(".db-wal") ||
+      last.endsWith(".db-shm") ||
+      last.endsWith(".sqlite") ||
+      last.endsWith(".sqlite-wal") ||
+      last.endsWith(".sqlite-shm")
+    ) {
+      return null;
+    }
     const target = path.join(bot.dir, ...parts);
     // Guard against symlinks inside bot.dir pointing outside it.
     if (fs.existsSync(bot.dir)) {

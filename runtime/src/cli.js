@@ -1,9 +1,11 @@
+function cliArg(args, name) {
+  const i = args.indexOf(name);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
+}
+
 function cli() {
   const args = process.argv.slice(2);
-  const arg = (name) => {
-    const i = args.indexOf(name);
-    return i >= 0 ? args[i + 1] : undefined;
-  };
+  const arg = (name) => cliArg(args, name);
   if (args.includes("--db-test")) {
     testDatabase(path.resolve(arg("--deps") || process.cwd()), path.resolve(arg("--data") || path.join(process.cwd(), "data")));
     return;
@@ -18,15 +20,20 @@ function cli() {
   }
   const bundlePath = arg("--bundle");
   if (!bundlePath) {
-    console.error("usage: node circuit-runtime.js --bundle bundle.json --deps <dir> [--data <dir>] [--debug]");
+    console.error("usage: node circuit-runtime.js --bundle bundle.json --deps <dir> [--data <dir>] [--meta <dir>] [--files <dir>] [--debug]");
     process.exit(2);
   }
   const bundle = JSON.parse(fs.readFileSync(bundlePath, "utf8"));
   if (args.includes("--stop-on-input")) listenForStop();
+  const dataDir = path.resolve(arg("--data") || path.join(process.cwd(), "data"));
+  const metaArg = arg("--meta");
+  const filesArg = arg("--files");
   start(bundle, {
     debug: args.includes("--debug"),
     depsRoot: path.resolve(arg("--deps") || process.cwd()),
-    dataDir: path.resolve(arg("--data") || path.join(process.cwd(), "data")),
+    dataDir,
+    metaDir: metaArg ? path.resolve(metaArg) : dataDir,
+    filesDir: filesArg ? path.resolve(filesArg) : path.join(dataDir, "files"),
   });
 }
 
@@ -62,7 +69,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => (watching ?
 let watching = null;
 
 function watchesItself() {
-  return !process.env.XC_BOT_CHILD && process.env.XC_NO_RESTART !== "1" && !process.argv.includes("--no-restart") && !process.argv.includes("--debug");
+  return (
+    !process.env.XC_BOT_CHILD &&
+    process.env.XC_NO_RESTART !== "1" &&
+    !process.argv.includes("--no-restart") &&
+    !process.argv.includes("--debug") &&
+    !process.argv.includes("--stop-on-input")
+  );
 }
 
 /** Seconds to wait before starting a bot again that crashed `quick` times in a row soon after starting. */
@@ -217,9 +230,49 @@ if (typeof __XC_BUNDLE__ !== "undefined") {
       process.on("disconnect", () => shutdown(0));
       process.channel?.unref?.();
     }
+    const args = process.argv.slice(2);
+    const arg = (name) => cliArg(args, name);
+    const debug = args.includes("--debug");
+    const stopOnInput = args.includes("--stop-on-input");
+    const depsArg = arg("--deps");
+    const dataArg = arg("--data");
+    const metaArg = arg("--meta");
+    const filesArg = arg("--files");
+
     loadDotEnv(path.join(__dirname, ".env"));
-    start(__XC_BUNDLE__, { debug: process.argv.includes("--debug"), depsRoot: __dirname, dataDir: path.join(__dirname, "data") });
-    if (!process.argv.includes("--debug")) listenForWatch();
+
+    let dataDir;
+    let metaDir;
+    let filesDir;
+    if (dataArg) {
+      dataDir = path.resolve(dataArg);
+      metaDir = metaArg ? path.resolve(metaArg) : dataDir;
+      filesDir = filesArg ? path.resolve(filesArg) : path.join(dataDir, "files");
+    } else {
+      const legacyData =
+        !fs.existsSync(path.join(__dirname, "store.json")) &&
+        (fs.existsSync(path.join(__dirname, "data", "store.json")) || fs.existsSync(path.join(__dirname, "data", "files")));
+      if (legacyData) {
+        dataDir = path.join(__dirname, "data");
+        metaDir = metaArg ? path.resolve(metaArg) : dataDir;
+        filesDir = filesArg ? path.resolve(filesArg) : path.join(dataDir, "files");
+      } else {
+        dataDir = __dirname;
+        metaDir = metaArg ? path.resolve(metaArg) : path.join(__dirname, ".circuit");
+        filesDir = filesArg ? path.resolve(filesArg) : __dirname;
+      }
+    }
+
+    if (stopOnInput) listenForStop();
+    start(__XC_BUNDLE__, {
+      debug,
+      depsRoot: depsArg ? path.resolve(depsArg) : __dirname,
+      standalone: !depsArg,
+      dataDir,
+      metaDir,
+      filesDir,
+    });
+    if (!debug && !stopOnInput) listenForWatch();
   }
 } else if (require.main === module) {
   cli();

@@ -69,12 +69,69 @@ function outline(g, layer, fill) {
 /** The most a picture from the web may be. */
 const PICTURE_MAX = 20 * 1024 * 1024;
 
+function isProtectedCanvasPath(relPath) {
+  const path = require("path");
+  const raw = String(relPath ?? "").replace(/\\/g, "/").trim();
+  const stripped = raw.replace(/^\/+/, "");
+  if (!stripped) return false;
+  const cleaned = path.posix.normalize(stripped).replace(/^(?:\.\/|\/)+/, "");
+  if (!cleaned || cleaned === ".") return false;
+  const normSeg = (s) => {
+    let t = s.toLowerCase();
+    const colon = t.indexOf(":");
+    if (colon >= 0) t = t.slice(0, colon);
+    return t.replace(/[. ]+$/, "");
+  };
+  const segs = cleaned.split("/").filter(Boolean).map(normSeg);
+  if (!segs.length) return false;
+  const first = segs[0];
+  if (first === ".circuit" || first === ".git" || first === "node_modules") return true;
+  for (const s of segs) {
+    if (s === ".env" || (s.startsWith(".env.") && s !== ".env.example")) return true;
+  }
+  return segs.length === 1 && (first === "index.js" || first === "package.json" || first === "package-lock.json" || first === ".gitignore");
+}
+
+function resolveCanvasFile(root, src, protectRoot, safeFilePath) {
+  if (typeof safeFilePath === "function") {
+    return safeFilePath(root, src, { root: true, mode: "read", protectRoot });
+  }
+  const fs = require("fs");
+  const path = require("path");
+  const folderLabel = protectRoot ? "the bot's folder" : "the bot's files folder";
+  const raw = String(src ?? "").trim();
+  if (raw.includes("\0")) throw new Error(`"${src}" isn't a valid file path`);
+  if (path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw)) {
+    throw new Error(`A picture filled in from \${…} is a web address or a file in ${folderLabel}, by its name`);
+  }
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+  const within = (candidate, base) => {
+    const rel = path.relative(norm(base), norm(candidate));
+    return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+  };
+  const full = path.resolve(root, raw);
+  if (!within(full, root)) throw new Error(`A picture filled in from \${…} is a web address or a file in ${folderLabel}, by its name`);
+  if (protectRoot && isProtectedCanvasPath(path.relative(root, full))) {
+    throw new Error(`"${src}" is a protected bot file and can't be read by file blocks`);
+  }
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {}
+  const realFull = fs.realpathSync(full);
+  if (!within(realFull, realRoot)) throw new Error(`A picture filled in from \${…} is a web address or a file in ${folderLabel}, by its name`);
+  if (protectRoot && isProtectedCanvasPath(path.relative(realRoot, realFull))) {
+    throw new Error(`"${src}" is a protected bot file and can't be read by file blocks`);
+  }
+  return realFull;
+}
+
 /**
  * A picture from a web address, a data: URL, or a file path. When the design
  * fills it from ${…} (`fromPeople`), whoever typed the value decides it: then
- * a web address must be public, and a file must be in the bot's files folder.
+ * a web address must be public, and a file must be in the bot's files root.
  */
-async function picture(src, loadImage, { fromPeople = false, dataDir, fetch: get } = {}) {
+async function picture(src, loadImage, { fromPeople = false, dataDir, filesDir, fetch: get, safeFilePath } = {}) {
   if (/^https?:\/\//i.test(src)) {
     if (get) {
       const { res, body } = await get(src, { signal: AbortSignal.timeout(10000) }, { publicOnly: fromPeople, maxBytes: PICTURE_MAX });
@@ -88,20 +145,15 @@ async function picture(src, loadImage, { fromPeople = false, dataDir, fetch: get
   if (/^data:/i.test(src)) return loadImage(src);
   const fs = require("fs");
   const path = require("path");
-  if (fromPeople) {
-    const root = path.resolve(dataDir || process.cwd(), "files");
-    const full = path.resolve(root, src);
-    if (!full.startsWith(root + path.sep)) throw new Error("A picture filled in from ${…} is a web address or a file in the bot's files folder (data/files), by its name");
-    // Also follow symlinks so a link inside data/files cannot escape it.
-    let realRoot = root;
-    try {
-      realRoot = fs.realpathSync(root);
-    } catch {}
-    const realFull = fs.realpathSync(full);
-    if (!realFull.startsWith(realRoot + path.sep)) throw new Error("A picture filled in from ${…} is a web address or a file in the bot's files folder (data/files), by its name");
-    return loadImage(await fs.promises.readFile(realFull));
+  const baseDataDir = path.resolve(dataDir || process.cwd());
+  const root = path.resolve(filesDir || path.join(baseDataDir, "files"));
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+  const protectRoot = norm(root) === norm(baseDataDir);
+  if (fromPeople || (!path.posix.isAbsolute(src) && !path.win32.isAbsolute(src))) {
+    const full = resolveCanvasFile(root, src, protectRoot, safeFilePath);
+    return loadImage(await fs.promises.readFile(full));
   }
-  // A file: read here, as loadImage takes C:\… for a web address.
+  // Author-typed absolute path: read here, as loadImage takes C:\… for a web address.
   return loadImage(await fs.promises.readFile(src));
 }
 
@@ -303,7 +355,12 @@ module.exports = {
     registerFonts(ctx, napi.GlobalFonts);
     const fill = (v) => (typeof v === "string" && v.includes("${") ? ctx.fill(v, fields) : v);
     const name = String(fields.name || "canvas.png").replace(/[\\/:*?"<>|]/g, "_").replace(/(\.png)?$/i, ".png");
-    const png = await draw(fields.canvas || {}, fill, napi, (text) => ctx.log.warn(text), { dataDir: ctx.runtime.dataDir, fetch: ctx.util.fetch });
+    const png = await draw(fields.canvas || {}, fill, napi, (text) => ctx.log.warn(text), {
+      dataDir: ctx.runtime?.dataDir,
+      filesDir: ctx.runtime?.filesDir,
+      fetch: ctx.util?.fetch,
+      safeFilePath: ctx.util?.safeFilePath,
+    });
     return { file: { attachment: png, name }, url: `attachment://${name}` };
   },
 

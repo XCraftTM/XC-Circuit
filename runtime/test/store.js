@@ -118,6 +118,28 @@ assert.strictEqual(fs.readdirSync(dir).filter((f) => f.startsWith("store.damaged
   broken.flush();
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(broken.file, "utf8")), { global: { ok: true } });
 
+  // Layout 3 separate metaDir: store.json stays in dataDir while backups live in metaDir/backups.
+  {
+    const { backupStore, listStoreBackups, prepareStoreFile } = require("../circuit-runtime.js");
+    const l3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "xc-store-l3-"));
+    const l3Meta = path.join(l3Dir, ".circuit");
+    const l3File = path.join(l3Dir, "store.json");
+    const l3Rt = { debug: false, store: null, emit() {}, log: { info() {}, success() {}, warn() {}, error() {}, debug() {} } };
+    fs.writeFileSync(l3File, JSON.stringify({ global: { v: 7 } }));
+    await prepareStoreFile(l3Dir, l3Rt, l3Meta);
+    const list = listStoreBackups(l3Dir, l3Meta);
+    assert.strictEqual(list.length, 1);
+    assert.ok(list[0].file.startsWith(path.join(l3Meta, "backups")), `backup in .circuit/backups: ${list[0].file}`);
+    assert.ok(!fs.existsSync(path.join(l3Dir, "backups")), "no backups folder in root");
+    fs.writeFileSync(l3File, JSON.stringify({ global: { v: 8 } }));
+    backupStore(l3Dir, l3Rt, false, l3Meta);
+    assert.strictEqual(listStoreBackups(l3Dir, l3Meta).length, 2);
+    fs.writeFileSync(l3File, "{ broken");
+    await prepareStoreFile(l3Dir, l3Rt, l3Meta);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(l3File, "utf8")), { global: { v: 8 } });
+    fs.rmSync(l3Dir, { recursive: true, force: true });
+  }
+
   for (const x of [store, again, broken]) {
     if (x.timer) clearTimeout(x.timer);
     x.flush = () => {};

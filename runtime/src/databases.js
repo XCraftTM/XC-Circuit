@@ -546,7 +546,8 @@ class DbStore extends Store {
   /** Opens the store in database `which`. The first time, store.json's values are copied in. */
   static async open(rt, which) {
     const store = Object.create(DbStore.prototype);
-    Object.assign(store, { rt, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false, failures: 0, maxFlushRetries: 6 });
+    const metaDir = (rt.opts && (rt.opts.metaDir || rt.opts.dataDir)) || undefined;
+    Object.assign(store, { rt, metaDir, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false, failures: 0, maxFlushRetries: 6 });
     store.db = rt.databases.get(which);
     await store.db.prepareStore();
     const rows = await store.db.loadStore();

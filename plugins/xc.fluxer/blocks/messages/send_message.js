@@ -14,34 +14,73 @@ function safeNameOf(s) {
   }
 }
 
+function isProtectedFluxerPath(relPath) {
+  const raw = String(relPath ?? "").replace(/\\/g, "/").trim();
+  const stripped = raw.replace(/^\/+/, "");
+  if (!stripped) return false;
+  const cleaned = path.posix.normalize(stripped).replace(/^(?:\.\/|\/)+/, "");
+  if (!cleaned || cleaned === ".") return false;
+  const normSeg = (s) => {
+    let t = s.toLowerCase();
+    const colon = t.indexOf(":");
+    if (colon >= 0) t = t.slice(0, colon);
+    return t.replace(/[. ]+$/, "");
+  };
+  const segs = cleaned.split("/").filter(Boolean).map(normSeg);
+  if (!segs.length) return false;
+  const first = segs[0];
+  if (first === ".circuit" || first === ".git" || first === "node_modules") return true;
+  for (const s of segs) {
+    if (s === ".env" || (s.startsWith(".env.") && s !== ".env.example")) return true;
+  }
+  return segs.length === 1 && (first === "index.js" || first === "package.json" || first === "package-lock.json" || first === ".gitignore");
+}
+
 function readDataFile(filePath, ctx) {
   const dataDir = ctx?.runtime?.dataDir;
-  if (!dataDir) {
+  const filesDir = ctx?.runtime?.filesDir;
+  if (!dataDir && !filesDir) {
     throw new Error(`${BAD_FILE_MSG}: "${filePath}" isn't a web address (https://…)`);
   }
+  if (String(filePath).includes("\0")) {
+    throw new Error(`"${filePath}" isn't a valid file path`);
+  }
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+  const within = (candidate, base) => {
+    const rel = path.relative(norm(base), norm(candidate));
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  const resolvedData = dataDir ? path.resolve(dataDir) : null;
+  const root = path.resolve(filesDir || path.join(resolvedData, "files"));
+  const protectRoot = Boolean(resolvedData && norm(root) === norm(resolvedData));
+  const checkProtected = (rel) => {
+    if (!protectRoot) return;
+    const isProt = ctx?.util && typeof ctx.util.isProtectedBotPath === "function" ? ctx.util.isProtectedBotPath(rel, "read") : isProtectedFluxerPath(rel);
+    if (isProt) throw new Error(`"${safeNameOf(filePath)}" is a protected bot file and can't be sent as a file`);
+  };
   const base = (() => {
-    const resolved = path.resolve(dataDir);
     try {
-      return fs.realpathSync(resolved);
+      return fs.realpathSync(root);
     } catch {
-      return resolved;
+      return root;
     }
   })();
-  const candidate = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(base, filePath);
+  const candidate = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(root, filePath);
+  const folderLabel = protectRoot ? "the bot's folder" : "the bot's files folder";
+  if (!within(candidate, root) && !within(candidate, base)) {
+    throw new Error(`${BAD_FILE_MSG}: local files may only come from ${folderLabel}`);
+  }
+  checkProtected(within(candidate, root) ? path.relative(root, candidate) : path.relative(base, candidate));
   let real;
   try {
     real = fs.realpathSync(candidate);
   } catch {
-    const relCheck = path.relative(base, candidate);
-    if (!relCheck || relCheck === ".." || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
-      throw new Error(`${BAD_FILE_MSG}: local files may only come from the bot's data folder`);
-    }
     throw new Error(`Couldn't read file "${safeNameOf(filePath)}": file not found`);
   }
-  const rel = path.relative(base, real);
-  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw new Error(`${BAD_FILE_MSG}: local files may only come from the bot's data folder`);
+  if (!within(real, base)) {
+    throw new Error(`${BAD_FILE_MSG}: local files may only come from ${folderLabel}`);
   }
+  checkProtected(path.relative(base, real));
   return { name: safeNameOf(real), data: fs.readFileSync(real) };
 }
 

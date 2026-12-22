@@ -13,7 +13,7 @@ const assert = require("assert");
 const root = path.join(__dirname, "..", "..");
 const plugin = path.join(root, "plugins", "xc.fluxer");
 const block = (rel) => ({ source: fs.readFileSync(path.join(plugin, "blocks", rel), "utf8"), file: path.join(plugin, "blocks", rel), plugin: "xc.fluxer" });
-const starter = (name) => JSON.parse(fs.readFileSync(path.join(plugin, "templates", "basics", "workspaces", `${name}.json`), "utf8"));
+const starter = (name) => JSON.parse(fs.readFileSync(path.join(plugin, "templates", "basics", ".circuit", "workspaces", `${name}.json`), "utf8"));
 
 const bundle = {
   project: { name: "Fluxer Run", mode: "fluxer-bot", settings: { prefix: "!" }, data: {}, tokenEnv: "FLUXER_BOT_TOKEN" },

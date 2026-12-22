@@ -30,8 +30,8 @@ export interface FieldDef {
   suggest?: "button" | "select" | "form";
   /** This field gives a button, menu or form its custom id. */
   customIdOf?: "button" | "select" | "form";
-  /** An id or name that can be picked from the bot's servers. Channel and server id fields get it from their type. */
-  pick?: "channel" | "voice" | "category" | "role" | "server";
+  /** An id, name or file path that can be picked from the bot's servers or folder. Channel and server id fields get it from their type. */
+  pick?: "channel" | "voice" | "category" | "role" | "server" | "file";
 }
 
 export interface OutputDef {
@@ -122,7 +122,8 @@ export interface Ctx {
     safeInterval(fn: () => void | Promise<void>, ms: number, signal?: AbortSignal): () => void;
     asList<T = any>(value: unknown): T[];
     safeJson(value: unknown, space?: number | string): string;
-    safeFilePath(dataDir: string, filePath: string): string;
+    isProtectedBotPath(relPath: string, mode?: "read" | "write"): boolean;
+    safeFilePath(baseDir: string, filePath: string, options?: { root?: boolean; mode?: "read" | "write"; protectRoot?: boolean }): string;
     fetch(url: string, init?: RequestInit, options?: { publicOnly?: boolean; maxBytes?: number; redirects?: number }): Promise<{ res: Response; body: Buffer }>;
     checkPublic(url: string): Promise<{ address: string; family: number }[]>;
     isURL(s: string): boolean;
@@ -144,8 +145,12 @@ export interface Ctx {
     setting(name: string): unknown;
     /** A secret from Bot › Settings (OS credential store / .env). */
     secret(name: string): string | undefined;
-    /** The bot's data folder on disk (stored data, databases, files). */
+    /** The bot's data folder on disk (stored data, databases; the bot root in Layout 3). */
     dataDir: string;
+    /** Where the bot's user files live (the bot root in Layout 3, data/files in legacy layouts). */
+    filesDir: string;
+    /** Where XC Circuit keeps internal runtime files (backups, extracted assets, command sync cache). */
+    metaDir: string;
   };
   /** A file the block listed in `requires.assets`, as a path on disk. */
   asset(name: string): string;

@@ -22,7 +22,7 @@ const runtime = fs.readFileSync(path.join(__dirname, "..", "circuit-runtime.js")
 /** An exported bot whose one event block does `listen` (JavaScript text) when the bot starts. */
 function exported(listen, extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xc-exported-"));
-  const event = `module.exports = { id: "t.go", kind: "event", name: "Go", outputs: {}, listen(ctx, emit) { const fs = require("fs"); const path = require("path"); const file = path.join(ctx.runtime.dataDir, "..", "starts.txt"); const starts = (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0) + 1; fs.writeFileSync(file, String(starts)); ${listen} } };`;
+  const event = `module.exports = { id: "t.go", kind: "event", name: "Go", outputs: {}, listen(ctx, emit) { const fs = require("fs"); const path = require("path"); const file = path.join(ctx.runtime.dataDir, "starts.txt"); const starts = (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0) + 1; fs.writeFileSync(file, String(starts)); ${listen} } };`;
   const broken = `module.exports = { id: "t.broken", kind: "action", name: "Broken", setup() { throw new Error("no good"); }, run() {} };`;
   const bundle = {
     project: { name: "T", mode: "none", settings: {} },
@@ -115,6 +115,112 @@ function run(dir, args = [], env = {}) {
   fs.rmSync(dir, { recursive: true, force: true });
   const { hideSecrets } = require("../circuit-runtime.js");
   assert.strictEqual(typeof hideSecrets("{}"), "string");
+
+  // Layout 3 flat standalone bot: store.json in root, backups in .circuit/backups,
+  // extracted assets in .circuit/assets, filesDir === dataDir === bot root.
+  {
+    const assetData = Buffer.from("FONTBYTES").toString("base64");
+    const event = `module.exports = { id: "t.go", kind: "event", name: "Go", outputs: {}, async listen(ctx) {
+      const fs = require("fs");
+      fs.writeFileSync(require("path").join(ctx.runtime.dataDir, "paths.json"), JSON.stringify({ dataDir: ctx.runtime.dataDir, metaDir: ctx.runtime.metaDir, filesDir: ctx.runtime.filesDir, asset: ctx.asset("f.ttf") }));
+      await ctx.store.global().set("runs", (await ctx.store.global().get("runs", 0)) + 1);
+      ctx.bot.stop();
+    } };`;
+    const bundle = {
+      project: { name: "Flat", mode: "none", settings: {} },
+      blocks: { "t.go": { source: event, file: "t/go.js", assets: { "f.ttf": assetData } } },
+      libs: [],
+      workspaces: { main: { name: "Main", nodes: { a: { block: "t.go@1", at: [0, 0] } }, links: [] } },
+    };
+    const flatDir = fs.mkdtempSync(path.join(os.tmpdir(), "xc-layout3-"));
+    fs.writeFileSync(path.join(flatDir, "index.js"), `const __XC_BUNDLE__ = ${JSON.stringify(bundle)};\n\n${runtime}`);
+    let r1 = await run(flatDir, ["--no-restart"]);
+    assert.strictEqual(r1.code, 0, r1.out);
+    const p = JSON.parse(fs.readFileSync(path.join(flatDir, "paths.json"), "utf8"));
+    assert.strictEqual(p.dataDir, flatDir);
+    assert.strictEqual(p.filesDir, flatDir);
+    assert.strictEqual(p.metaDir, path.join(flatDir, ".circuit"));
+    assert.strictEqual(p.asset, path.join(flatDir, ".circuit", "assets", "t.go", "f.ttf"));
+    assert.ok(fs.existsSync(path.join(flatDir, "store.json")), "store.json created in bot root");
+    assert.ok(!fs.existsSync(path.join(flatDir, ".assets")), "no .assets clutter in bot root");
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(flatDir, "store.json"), "utf8")).global, { runs: 1 });
+
+    // Second run backs up root store.json into .circuit/backups/ (not root/backups).
+    let r2 = await run(flatDir, ["--no-restart"]);
+    assert.strictEqual(r2.code, 0, r2.out);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(flatDir, "store.json"), "utf8")).global, { runs: 2 });
+    const backupsDir = path.join(flatDir, ".circuit", "backups");
+    assert.ok(fs.existsSync(backupsDir) && fs.readdirSync(backupsDir).some((f) => /^store-.*\.json$/.test(f)), "backup written to .circuit/backups");
+    assert.ok(!fs.existsSync(path.join(flatDir, "backups")), "no backups folder in bot root");
+    fs.rmSync(flatDir, { recursive: true, force: true });
+  }
+
+  // Editor Run mode on index.js directly: --deps <shared> --debug --stop-on-input.
+  {
+    const sharedDeps = fs.mkdtempSync(path.join(os.tmpdir(), "xc-shared-deps-"));
+    const pkgDir = path.join(sharedDeps, "node_modules", "xc-test-dep");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "xc-test-dep", version: "1.0.0", main: "index.js" }));
+    fs.writeFileSync(path.join(pkgDir, "index.js"), 'module.exports = { answer: 42 };');
+    const depDir = exported(`const dep = ctx.require("xc-test-dep"); ctx.log.info("dep=" + dep.answer);`);
+    const child = spawn(process.execPath, ["index.js", "--deps", sharedDeps, "--debug", "--stop-on-input"], { cwd: depDir, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    const done = new Promise((res) => child.on("exit", res));
+    const tStart = Date.now();
+    while (!stdout.includes("dep=42") && Date.now() - tStart < 10_000) await sleep(50);
+    assert.ok(stdout.includes("@@xc ") && stdout.includes("dep=42"), `expected --deps + --debug output:\n${stdout}\n${stderr}`);
+    child.stdin.write("stop\n");
+    const code = await done;
+    assert.strictEqual(code, 0, stderr);
+    fs.rmSync(depDir, { recursive: true, force: true });
+    fs.rmSync(sharedDeps, { recursive: true, force: true });
+  }
+
+  // Standalone index.js without --deps gives a plain-English npm install hint for missing packages.
+  {
+    const missingLib = `module.exports = { id: "m", setup(rt) { rt.require("xc-not-installed-pkg"); return {}; } };`;
+    const missDir = exported(`ctx.bot.stop();`, { libs: [{ source: missingLib, file: "t/m.js" }] });
+    const mr = await run(missDir, ["--no-restart"]);
+    assert.ok(mr.out.includes('Missing package "xc-not-installed-pkg"') && mr.out.includes('Run "npm install" in this folder first'), mr.out);
+    fs.rmSync(missDir, { recursive: true, force: true });
+  }
+
+  // Legacy data/store.json fallback: old exported bots keep using data/ as dataDir, metaDir, and data/files.
+  {
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "xc-legacy-"));
+    fs.mkdirSync(path.join(legacyDir, "data"), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "data", "store.json"), JSON.stringify({ global: { legacy: true } }));
+    const event = `module.exports = { id: "t.go", kind: "event", name: "Go", outputs: {}, async listen(ctx) {
+      const fs = require("fs");
+      const path = require("path");
+      fs.writeFileSync(path.join(ctx.runtime.dataDir, "..", "legacy-check.json"), JSON.stringify({
+        dataDir: ctx.runtime.dataDir,
+        metaDir: ctx.runtime.metaDir,
+        filesDir: ctx.runtime.filesDir,
+        legacy: await ctx.store.global().get("legacy"),
+      }));
+      ctx.bot.stop();
+    } };`;
+    const bundle = {
+      project: { name: "Legacy", mode: "none", settings: {} },
+      blocks: { "t.go": { source: event, file: "t/go.js" } },
+      libs: [],
+      workspaces: { main: { name: "Main", nodes: { a: { block: "t.go@1", at: [0, 0] } }, links: [] } },
+    };
+    fs.writeFileSync(path.join(legacyDir, "index.js"), `const __XC_BUNDLE__ = ${JSON.stringify(bundle)};\n\n${runtime}`);
+    const lr = await run(legacyDir, ["--no-restart"]);
+    assert.strictEqual(lr.code, 0, lr.out);
+    const check = JSON.parse(fs.readFileSync(path.join(legacyDir, "legacy-check.json"), "utf8"));
+    assert.strictEqual(check.dataDir, path.join(legacyDir, "data"));
+    assert.strictEqual(check.metaDir, path.join(legacyDir, "data"));
+    assert.strictEqual(check.filesDir, path.join(legacyDir, "data", "files"));
+    assert.strictEqual(check.legacy, true);
+    assert.ok(fs.existsSync(path.join(legacyDir, "data", "backups")), "legacy backups stay in data/backups");
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
 
   console.log("exported test passed");
 })().catch((e) => {

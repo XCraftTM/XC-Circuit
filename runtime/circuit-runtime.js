@@ -33,13 +33,38 @@ function start(bundle, opts) {
 class Runtime {
   constructor(bundle, opts) {
     this.bundle = bundle;
-    this.opts = opts;
+    const dataDir = path.resolve(opts.dataDir || process.cwd());
+    const metaDir = path.resolve(opts.metaDir || dataDir);
+    const filesDir = path.resolve(opts.filesDir || path.join(dataDir, "files"));
+    this.opts = { ...opts, dataDir, metaDir, filesDir };
     this.debug = Boolean(opts.debug);
     // An exported bot someone watches from the editor: until when, and
     // whether the values on the wires go along (see listenForWatch).
     this.watch = { until: 0, values: false };
     this.startedAt = Date.now();
-    this.require = Module.createRequire(path.join(opts.depsRoot, "package.json"));
+    const rawRequire = Module.createRequire(path.join(opts.depsRoot, "package.json"));
+    const isStandalone = Boolean(opts.standalone);
+    this.require = (name) => {
+      try {
+        return rawRequire(name);
+      } catch (e) {
+        if (
+          isStandalone &&
+          e &&
+          e.code === "MODULE_NOT_FOUND" &&
+          typeof name === "string" &&
+          !name.startsWith(".") &&
+          !name.startsWith("node:") &&
+          !path.isAbsolute(name)
+        ) {
+          const err = new Error(`Missing package "${name}". Run "npm install" in this folder first, then start the bot again with "node index.js".`);
+          err.cause = e;
+          throw err;
+        }
+        throw e;
+      }
+    };
+    this.require.resolve = rawRequire.resolve.bind(rawRequire);
     this.blocks = new Map(); // block id -> definition object
     this.conversions = new Map(); // pin type -> ways to turn other types into it
     this.fromIds = new Map(); // pin type -> (id, ctx) => its value with that id
@@ -99,8 +124,8 @@ class Runtime {
   }
 
   /**
-   * A file a block brought along (`requires.assets`): written once into the
-   * data folder's .assets, and its path given back.
+   * A file a block brought along (`requires.assets`): written once into
+   * `<metaDir>/assets` (or `<dataDir>/.assets` in legacy layouts), and its path given back.
    */
   asset(blockId, name) {
     const data = ((this.bundle.blocks[blockId] || {}).assets || {})[name];
@@ -108,7 +133,11 @@ class Runtime {
     this.assetFiles = this.assetFiles || new Map();
     const key = `${blockId}\u0000${name}`;
     if (!this.assetFiles.has(key)) {
-      const file = path.join(this.opts.dataDir || process.cwd(), ".assets", blockId.replace(/[^\w.-]/g, "_"), path.basename(name));
+      const sameDir =
+        process.platform === "win32"
+          ? this.opts.metaDir.toLowerCase() === this.opts.dataDir.toLowerCase()
+          : this.opts.metaDir === this.opts.dataDir;
+      const file = path.join(this.opts.metaDir, sameDir ? ".assets" : "assets", blockId.replace(/[^\w.-]/g, "_"), path.basename(name));
       const bytes = Buffer.from(data, "base64");
       let same = false;
       try {
@@ -207,9 +236,9 @@ class Runtime {
       this.store = await DbStore.open(this, storeIn);
     } else {
       // First: check the saved data, back it up, and ask if it is empty.
-      await prepareStoreFile(this.opts.dataDir, this);
-      this.store = new Store(this.opts.dataDir, this);
-      this.backupTimer = setInterval(() => backupStore(this.opts.dataDir, this, true), BACKUP_EVERY_MS);
+      await prepareStoreFile(this.opts.dataDir, this, this.opts.metaDir);
+      this.store = new Store(this.opts.dataDir, this, this.opts.metaDir);
+      this.backupTimer = setInterval(() => backupStore(this.opts.dataDir, this, true, this.opts.metaDir), BACKUP_EVERY_MS);
       this.backupTimer.unref?.();
     }
     if (this.store.note) this.log.warn(this.store.note);
@@ -386,8 +415,12 @@ class Runtime {
         setting: (name) => rt.setting(name),
         /** A secret of Bot › Settings (an API key a plugin's page asks for). */
         secret: (name) => rt.secret(name),
-        /** The bot's data folder (stored data, databases, files). */
+        /** The bot's data folder (stored data, databases; the bot root in Layout 3). */
         dataDir: rt.opts.dataDir || process.cwd(),
+        /** Where the bot's user files live (the bot root in Layout 3, data/files in legacy layouts). */
+        filesDir: rt.opts.filesDir,
+        /** Where XC Circuit keeps internal runtime files (backups, extracted assets, command sync cache). */
+        metaDir: rt.opts.metaDir,
       },
       util: UTIL,
       /** A file the block lists in `requires.assets` (a font …), as a path on disk. */
@@ -1335,14 +1368,14 @@ const openStores = new Set();
 const BACKUPS_KEPT = 10;
 const BACKUP_EVERY_MS = 6 * 60 * 60 * 1000;
 
-function storePaths(dataDir) {
-  const backups = path.join(dataDir, "backups");
+function storePaths(dataDir, metaDir = dataDir) {
+  const backups = path.join(metaDir || dataDir, "backups");
   return { file: path.join(dataDir, "store.json"), backups };
 }
 
 /** Backups of the saved data, newest first, each with its time. */
-function listStoreBackups(dataDir) {
-  const { backups } = storePaths(dataDir);
+function listStoreBackups(dataDir, metaDir = dataDir) {
+  const { backups } = storePaths(dataDir, metaDir);
   let names = [];
   try {
     names = fs.readdirSync(backups).filter((n) => /^store-.*\.json$/.test(n));
@@ -1396,12 +1429,12 @@ function isValidStore(text) {
 }
 
 /**
- * Copies store.json into data/backups when it holds valid JSON, keeping the
+ * Copies store.json into backups when it holds valid JSON, keeping the
  * newest BACKUPS_KEPT copies. A damaged or empty file is never backed up, so
  * it can't push good backups out.
  */
-function backupStore(dataDir, rt, flush = false) {
-  const { file, backups } = storePaths(dataDir);
+function backupStore(dataDir, rt, flush = false, metaDir = dataDir) {
+  const { file, backups } = storePaths(dataDir, metaDir);
   // A running bot writes its pending changes first, so the backup is current.
   if (flush && rt && rt.store) rt.store.flushPending();
   const text = readStoreText(file);
@@ -1415,7 +1448,7 @@ function backupStore(dataDir, rt, flush = false) {
     const highest = Math.max(0, ...same.map((n) => Number((/-(\d+)\.json$/.exec(n.slice(`store-${stamp}`.length)) || [0, 1])[1])));
     const target = path.join(backups, highest ? `store-${stamp}-${highest + 1}.json` : `store-${stamp}.json`);
     fs.writeFileSync(target, text);
-    for (const old of listStoreBackups(dataDir).slice(BACKUPS_KEPT)) fs.rmSync(old.file, { force: true });
+    for (const old of listStoreBackups(dataDir, metaDir).slice(BACKUPS_KEPT)) fs.rmSync(old.file, { force: true });
     return target;
   } catch (e) {
     if (rt && rt.log) rt.log.warn(`Could not back up saved data: ${e.message}`);
@@ -1428,12 +1461,12 @@ function backupStore(dataDir, rt, flush = false) {
  * empty (or damaged) asks whether to restore a backup or start from the
  * default template.
  */
-async function prepareStoreFile(dataDir, rt) {
-  const { file } = storePaths(dataDir);
+async function prepareStoreFile(dataDir, rt, metaDir = dataDir) {
+  const { file } = storePaths(dataDir, metaDir);
   const text = readStoreText(file);
   if (text === null) return;
   if (text.trim() && isValidStore(text)) {
-    backupStore(dataDir, rt);
+    backupStore(dataDir, rt, false, metaDir);
     return;
   }
   const damaged = Boolean(text.trim());
@@ -1449,7 +1482,7 @@ async function prepareStoreFile(dataDir, rt) {
       return;
     }
   }
-  const valid = listStoreBackups(dataDir).filter((b) => isValidStore(readStoreText(b.file) || ""));
+  const valid = listStoreBackups(dataDir, metaDir).filter((b) => isValidStore(readStoreText(b.file) || ""));
   const choices = valid.map((b, i) => ({ value: `backup:${b.name}`, label: `Restore the backup from ${new Date(b.time).toLocaleString()}${i === 0 ? " (newest)" : ""}` }));
   choices.push({ value: "template", label: "Start with empty saved data (the default template)" });
   const question = damaged ? "The bot's saved data (store.json) was damaged. What should it start with?" : "The bot's saved data (store.json) is empty. What should it start with?";
@@ -1528,8 +1561,9 @@ function keyPart(id) {
 
 /** Saved data (ctx.store): one JSON file, written safely and in batches. */
 class Store {
-  constructor(dir, rt) {
+  constructor(dir, rt, metaDir = dir) {
     this.rt = rt;
+    this.metaDir = metaDir || dir;
     this.file = path.join(dir, "store.json");
     this.data = {};
     /** A message for the log once it exists, e.g. about a damaged file. */
@@ -2256,7 +2290,8 @@ class DbStore extends Store {
   /** Opens the store in database `which`. The first time, store.json's values are copied in. */
   static async open(rt, which) {
     const store = Object.create(DbStore.prototype);
-    Object.assign(store, { rt, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false, failures: 0, maxFlushRetries: 6 });
+    const metaDir = (rt.opts && (rt.opts.metaDir || rt.opts.dataDir)) || undefined;
+    Object.assign(store, { rt, metaDir, data: {}, note: null, timer: null, dirty: new Map(), writing: null, readOnly: false, failures: 0, maxFlushRetries: 6 });
     store.db = rt.databases.get(which);
     await store.db.prepareStore();
     const rows = await store.db.loadStore();
@@ -3135,22 +3170,79 @@ function safeJson(v, space) {
   }
 }
 
-/** Resolves `p` inside `<dataDir>/files`, blocking path traversal and symlink escapes. */
-function safeFilePath(dataDir, p) {
-  const root = path.resolve(dataDir || process.cwd(), "files");
+/**
+ * Whether `relPath` (relative to a Layout 3 bot root) is a protected system
+ * file or folder that file blocks must not access.
+ * - Both "read" and "write": `.circuit`, `.git`, `node_modules`, `.env`, `.env.*`
+ *   (except `.env.example`, anywhere in the path), and root `index.js`,
+ *   `package.json`, `package-lock.json`, `.gitignore`.
+ * - "write" only: root `store.json`, and SQLite WAL/SHM journal files.
+ */
+function isProtectedBotPath(relPath, mode = "read") {
+  const raw = String(relPath ?? "").replace(/\\/g, "/").trim();
+  const stripped = raw.replace(/^\/+/, "");
+  if (!stripped) return false;
+  const cleaned = path.posix.normalize(stripped).replace(/^(?:\.\/|\/)+/, "");
+  if (!cleaned || cleaned === ".") return false;
+  const rawSegs = cleaned.split("/").filter(Boolean);
+  if (!rawSegs.length) return false;
+  const normSeg = (s) => {
+    let t = s.toLowerCase();
+    const colon = t.indexOf(":");
+    if (colon >= 0) t = t.slice(0, colon);
+    return t.replace(/[. ]+$/, "");
+  };
+  const segs = rawSegs.map(normSeg);
+  const first = segs[0];
+  if (first === ".circuit" || first === ".git" || first === "node_modules") return true;
+  for (const s of segs) {
+    if (s === ".env" || (s.startsWith(".env.") && s !== ".env.example")) return true;
+  }
+  if (segs.length === 1) {
+    if (first === "index.js" || first === "package.json" || first === "package-lock.json" || first === ".gitignore") {
+      return true;
+    }
+  }
+  if (mode === "write") {
+    if (segs.length === 1 && first === "store.json") return true;
+    const last = segs[segs.length - 1];
+    if (last.endsWith(".db-wal") || last.endsWith(".db-shm") || last.endsWith(".sqlite-wal") || last.endsWith(".sqlite-shm")) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves `p` inside the bot's files folder (by default `<baseDir>/files`, or
+ * `<baseDir>` itself when `opts.root` is true), blocking path traversal,
+ * symlink escapes, and (when `opts.protectRoot` is true) protected bot files.
+ */
+function safeFilePath(baseDir, p, opts = {}) {
+  const { root: isRoot = false, mode = "read", protectRoot = false } = opts || {};
+  const root = isRoot ? path.resolve(baseDir || process.cwd()) : path.resolve(baseDir || process.cwd(), "files");
+  const folderLabel = protectRoot ? "the bot's folder" : "the bot's files folder";
   const raw = String(p ?? "").trim();
   if (raw.includes("\0")) throw new Error(`"${p}" isn't a valid file path`);
   if (path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw)) {
-    throw new Error(`"${p}" is a path on the computer: use one inside the bot's files folder, such as notes/today.txt`);
+    throw new Error(`"${p}" is a path on the computer: use one inside ${folderLabel}, such as notes/today.txt`);
   }
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
   const within = (candidate, base) => {
+    const rel = path.relative(norm(base), norm(candidate));
+    return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+  };
+  const checkProtected = (candidate, base) => {
+    if (!protectRoot) return;
     const rel = path.relative(base, candidate);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    if (isProtectedBotPath(rel, mode)) {
+      const verb = mode === "write" ? "changed" : "read";
+      throw new Error(`"${p}" is a protected bot file and can't be ${verb} by file blocks`);
+    }
   };
   const full = path.resolve(root, raw);
   if (!within(full, root)) {
-    throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+    throw new Error(`"${p}" is outside ${folderLabel}: use a path such as notes/today.txt`);
   }
+  checkProtected(full, root);
   let realRoot = root;
   try {
     realRoot = fs.realpathSync(root);
@@ -3159,36 +3251,53 @@ function safeFilePath(dataDir, p) {
       realRoot = path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
     } catch {}
   }
-  // Walk up to the deepest existing ancestor to catch symlinks (including dangling ones) escaping realRoot.
-  let probe = full;
-  const tail = [];
-  for (;;) {
-    try {
-      const realProbe = fs.realpathSync(probe);
-      const resolved = tail.length ? path.join(realProbe, ...tail.reverse()) : realProbe;
-      if (!within(resolved, realRoot)) {
-        throw new Error(`"${p}" points outside the bot's files folder`);
-      }
-      break;
-    } catch (e) {
-      if (e && e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
-      // A dangling symlink causes realpathSync to throw ENOENT; check its target explicitly.
+  // Walk each segment from root to catch symlinks (including dangling and multi-hop links)
+  // escaping realRoot or pointing to protected bot files.
+  const rel = path.relative(root, full);
+  if (rel) {
+    let cur = root;
+    const segs = rel.split(path.sep);
+    for (let idx = 0; idx < segs.length; idx++) {
+      cur = path.join(cur, segs[idx]);
+      let lstat;
       try {
-        const st = fs.lstatSync(probe);
-        if (st.isSymbolicLink()) {
-          const linkTarget = path.resolve(path.dirname(probe), fs.readlinkSync(probe));
-          if (!within(linkTarget, root) && !within(linkTarget, realRoot)) {
-            throw new Error(`"${p}" points outside the bot's files folder`);
-          }
-        }
-      } catch (le) {
-        if (le && le.code !== "ENOENT" && le.code !== "ENOTDIR") throw le;
+        lstat = fs.lstatSync(cur);
+      } catch (e) {
+        if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) break;
+        throw e;
       }
-      if (probe === root) break;
-      const parent = path.dirname(probe);
-      if (parent === probe) break;
-      tail.push(path.basename(probe));
-      probe = parent;
+      if (lstat.isSymbolicLink()) {
+        let target;
+        try {
+          target = fs.realpathSync(cur);
+        } catch (e) {
+          if (!e || e.code !== "ENOENT") throw e;
+          let hop = cur;
+          for (let i = 0; i < 16; i++) {
+            const linkTarget = fs.readlinkSync(hop);
+            const parentReal = fs.realpathSync(path.dirname(hop));
+            hop = path.resolve(parentReal, linkTarget);
+            if (!within(hop, realRoot) && !within(hop, root)) {
+              throw new Error(`"${p}" points outside ${folderLabel}`);
+            }
+            try {
+              if (!fs.lstatSync(hop).isSymbolicLink()) break;
+            } catch {
+              break;
+            }
+          }
+          target = hop;
+        }
+        if (!within(target, realRoot)) {
+          throw new Error(`"${p}" points outside ${folderLabel}`);
+        }
+        const rest = segs.slice(idx + 1);
+        const resolved = rest.length ? path.join(target, ...rest) : target;
+        if (!within(resolved, realRoot)) {
+          throw new Error(`"${p}" points outside ${folderLabel}`);
+        }
+        checkProtected(resolved, realRoot);
+      }
     }
   }
   return full;
@@ -3199,6 +3308,7 @@ const UTIL = {
   safeInterval,
   asList,
   safeJson,
+  isProtectedBotPath,
   safeFilePath,
   /** fetch() with a size limit and, with publicOnly, only public addresses (redirects too): { res, body }. */
   fetch: guardedFetch,
@@ -3516,12 +3626,14 @@ function dotEnvValue(raw) {
   return raw.replace(/(^|\s)#.*$/, "").trim();
 }
 
+function cliArg(args, name) {
+  const i = args.indexOf(name);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
+}
+
 function cli() {
   const args = process.argv.slice(2);
-  const arg = (name) => {
-    const i = args.indexOf(name);
-    return i >= 0 ? args[i + 1] : undefined;
-  };
+  const arg = (name) => cliArg(args, name);
   if (args.includes("--db-test")) {
     testDatabase(path.resolve(arg("--deps") || process.cwd()), path.resolve(arg("--data") || path.join(process.cwd(), "data")));
     return;
@@ -3536,15 +3648,20 @@ function cli() {
   }
   const bundlePath = arg("--bundle");
   if (!bundlePath) {
-    console.error("usage: node circuit-runtime.js --bundle bundle.json --deps <dir> [--data <dir>] [--debug]");
+    console.error("usage: node circuit-runtime.js --bundle bundle.json --deps <dir> [--data <dir>] [--meta <dir>] [--files <dir>] [--debug]");
     process.exit(2);
   }
   const bundle = JSON.parse(fs.readFileSync(bundlePath, "utf8"));
   if (args.includes("--stop-on-input")) listenForStop();
+  const dataDir = path.resolve(arg("--data") || path.join(process.cwd(), "data"));
+  const metaArg = arg("--meta");
+  const filesArg = arg("--files");
   start(bundle, {
     debug: args.includes("--debug"),
     depsRoot: path.resolve(arg("--deps") || process.cwd()),
-    dataDir: path.resolve(arg("--data") || path.join(process.cwd(), "data")),
+    dataDir,
+    metaDir: metaArg ? path.resolve(metaArg) : dataDir,
+    filesDir: filesArg ? path.resolve(filesArg) : path.join(dataDir, "files"),
   });
 }
 
@@ -3580,7 +3697,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => (watching ?
 let watching = null;
 
 function watchesItself() {
-  return !process.env.XC_BOT_CHILD && process.env.XC_NO_RESTART !== "1" && !process.argv.includes("--no-restart") && !process.argv.includes("--debug");
+  return (
+    !process.env.XC_BOT_CHILD &&
+    process.env.XC_NO_RESTART !== "1" &&
+    !process.argv.includes("--no-restart") &&
+    !process.argv.includes("--debug") &&
+    !process.argv.includes("--stop-on-input")
+  );
 }
 
 /** Seconds to wait before starting a bot again that crashed `quick` times in a row soon after starting. */
@@ -3735,9 +3858,49 @@ if (typeof __XC_BUNDLE__ !== "undefined") {
       process.on("disconnect", () => shutdown(0));
       process.channel?.unref?.();
     }
+    const args = process.argv.slice(2);
+    const arg = (name) => cliArg(args, name);
+    const debug = args.includes("--debug");
+    const stopOnInput = args.includes("--stop-on-input");
+    const depsArg = arg("--deps");
+    const dataArg = arg("--data");
+    const metaArg = arg("--meta");
+    const filesArg = arg("--files");
+
     loadDotEnv(path.join(__dirname, ".env"));
-    start(__XC_BUNDLE__, { debug: process.argv.includes("--debug"), depsRoot: __dirname, dataDir: path.join(__dirname, "data") });
-    if (!process.argv.includes("--debug")) listenForWatch();
+
+    let dataDir;
+    let metaDir;
+    let filesDir;
+    if (dataArg) {
+      dataDir = path.resolve(dataArg);
+      metaDir = metaArg ? path.resolve(metaArg) : dataDir;
+      filesDir = filesArg ? path.resolve(filesArg) : path.join(dataDir, "files");
+    } else {
+      const legacyData =
+        !fs.existsSync(path.join(__dirname, "store.json")) &&
+        (fs.existsSync(path.join(__dirname, "data", "store.json")) || fs.existsSync(path.join(__dirname, "data", "files")));
+      if (legacyData) {
+        dataDir = path.join(__dirname, "data");
+        metaDir = metaArg ? path.resolve(metaArg) : dataDir;
+        filesDir = filesArg ? path.resolve(filesArg) : path.join(dataDir, "files");
+      } else {
+        dataDir = __dirname;
+        metaDir = metaArg ? path.resolve(metaArg) : path.join(__dirname, ".circuit");
+        filesDir = filesArg ? path.resolve(filesArg) : __dirname;
+      }
+    }
+
+    if (stopOnInput) listenForStop();
+    start(__XC_BUNDLE__, {
+      debug,
+      depsRoot: depsArg ? path.resolve(depsArg) : __dirname,
+      standalone: !depsArg,
+      dataDir,
+      metaDir,
+      filesDir,
+    });
+    if (!debug && !stopOnInput) listenForWatch();
   }
 } else if (require.main === module) {
   cli();

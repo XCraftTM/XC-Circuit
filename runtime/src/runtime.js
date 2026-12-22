@@ -33,13 +33,38 @@ function start(bundle, opts) {
 class Runtime {
   constructor(bundle, opts) {
     this.bundle = bundle;
-    this.opts = opts;
+    const dataDir = path.resolve(opts.dataDir || process.cwd());
+    const metaDir = path.resolve(opts.metaDir || dataDir);
+    const filesDir = path.resolve(opts.filesDir || path.join(dataDir, "files"));
+    this.opts = { ...opts, dataDir, metaDir, filesDir };
     this.debug = Boolean(opts.debug);
     // An exported bot someone watches from the editor: until when, and
     // whether the values on the wires go along (see listenForWatch).
     this.watch = { until: 0, values: false };
     this.startedAt = Date.now();
-    this.require = Module.createRequire(path.join(opts.depsRoot, "package.json"));
+    const rawRequire = Module.createRequire(path.join(opts.depsRoot, "package.json"));
+    const isStandalone = Boolean(opts.standalone);
+    this.require = (name) => {
+      try {
+        return rawRequire(name);
+      } catch (e) {
+        if (
+          isStandalone &&
+          e &&
+          e.code === "MODULE_NOT_FOUND" &&
+          typeof name === "string" &&
+          !name.startsWith(".") &&
+          !name.startsWith("node:") &&
+          !path.isAbsolute(name)
+        ) {
+          const err = new Error(`Missing package "${name}". Run "npm install" in this folder first, then start the bot again with "node index.js".`);
+          err.cause = e;
+          throw err;
+        }
+        throw e;
+      }
+    };
+    this.require.resolve = rawRequire.resolve.bind(rawRequire);
     this.blocks = new Map(); // block id -> definition object
     this.conversions = new Map(); // pin type -> ways to turn other types into it
     this.fromIds = new Map(); // pin type -> (id, ctx) => its value with that id
@@ -99,8 +124,8 @@ class Runtime {
   }
 
   /**
-   * A file a block brought along (`requires.assets`): written once into the
-   * data folder's .assets, and its path given back.
+   * A file a block brought along (`requires.assets`): written once into
+   * `<metaDir>/assets` (or `<dataDir>/.assets` in legacy layouts), and its path given back.
    */
   asset(blockId, name) {
     const data = ((this.bundle.blocks[blockId] || {}).assets || {})[name];
@@ -108,7 +133,11 @@ class Runtime {
     this.assetFiles = this.assetFiles || new Map();
     const key = `${blockId}\u0000${name}`;
     if (!this.assetFiles.has(key)) {
-      const file = path.join(this.opts.dataDir || process.cwd(), ".assets", blockId.replace(/[^\w.-]/g, "_"), path.basename(name));
+      const sameDir =
+        process.platform === "win32"
+          ? this.opts.metaDir.toLowerCase() === this.opts.dataDir.toLowerCase()
+          : this.opts.metaDir === this.opts.dataDir;
+      const file = path.join(this.opts.metaDir, sameDir ? ".assets" : "assets", blockId.replace(/[^\w.-]/g, "_"), path.basename(name));
       const bytes = Buffer.from(data, "base64");
       let same = false;
       try {
@@ -207,9 +236,9 @@ class Runtime {
       this.store = await DbStore.open(this, storeIn);
     } else {
       // First: check the saved data, back it up, and ask if it is empty.
-      await prepareStoreFile(this.opts.dataDir, this);
-      this.store = new Store(this.opts.dataDir, this);
-      this.backupTimer = setInterval(() => backupStore(this.opts.dataDir, this, true), BACKUP_EVERY_MS);
+      await prepareStoreFile(this.opts.dataDir, this, this.opts.metaDir);
+      this.store = new Store(this.opts.dataDir, this, this.opts.metaDir);
+      this.backupTimer = setInterval(() => backupStore(this.opts.dataDir, this, true, this.opts.metaDir), BACKUP_EVERY_MS);
       this.backupTimer.unref?.();
     }
     if (this.store.note) this.log.warn(this.store.note);
@@ -386,8 +415,12 @@ class Runtime {
         setting: (name) => rt.setting(name),
         /** A secret of Bot › Settings (an API key a plugin's page asks for). */
         secret: (name) => rt.secret(name),
-        /** The bot's data folder (stored data, databases, files). */
+        /** The bot's data folder (stored data, databases; the bot root in Layout 3). */
         dataDir: rt.opts.dataDir || process.cwd(),
+        /** Where the bot's user files live (the bot root in Layout 3, data/files in legacy layouts). */
+        filesDir: rt.opts.filesDir,
+        /** Where XC Circuit keeps internal runtime files (backups, extracted assets, command sync cache). */
+        metaDir: rt.opts.metaDir,
       },
       util: UTIL,
       /** A file the block lists in `requires.assets` (a font …), as a path on disk. */

@@ -347,10 +347,30 @@ test("a bot is uploaded, runs on the host, and says what it prints", async () =>
     const bot = 'process.stdout.write("Bot "); setTimeout(() => console.log("ready"), 60); process.stdin.on("data", (d) => console.log("heard " + String(d).trim())); setInterval(() => {}, 1000); process.on("SIGTERM", () => process.exit(0));';
     assert.equal((await call("POST", "/my-bot/files/write?file=%2Findex.js", bot)).status, 200);
     assert.equal((await call("POST", "/my-bot/files/write?file=%2Fpackage.json", '{ "name": "bot" }')).status, 200);
+    assert.equal((await call("POST", "/my-bot/files/write?file=%2F.gitignore", ".env\n")).status, 200);
     assert.equal((await call("POST", "/my-bot/files/write?file=%2F.env", "DISCORD_TOKEN=x")).status, 200);
+    assert.equal((await call("POST", "/my-bot/files/write?file=%2Fnotes.txt", "hello")).status, 200);
+    assert.equal((await call("POST", "/my-bot/files/write?file=%2Fassets%2Fbg.txt", "img")).status, 200);
     assert.equal(fs.readFileSync(path.join(dir, "bots", "my-bot", "index.js"), "utf8"), bot);
-    // Not outside its folder, and not into the bot's own data.
-    for (const bad of ["%2F..%2F..%2Fhost.sqlite", "..%2Fx.js", "%2Fdata%2Fstore.json", "C%3A%2Fx"]) {
+    assert.equal(fs.readFileSync(path.join(dir, "bots", "my-bot", "assets", "bg.txt"), "utf8"), "img");
+    // Not outside its folder, and not into the bot's own data, runtime state, or host metadata.
+    for (const bad of [
+      "%2F..%2F..%2Fhost.sqlite",
+      "..%2Fx.js",
+      "%2Fdata%2Fstore.json",
+      "C%3A%2Fx",
+      "%2Fstore.json",
+      "%2FSTORE.JSON",
+      "%2Fbot.db",
+      "%2Fsub%2Fbot.db",
+      "%2Fbot.db-wal",
+      "%2Fbot.db-shm",
+      "%2Fbot.sqlite",
+      "%2F.circuit%2Flocal.json",
+      "%2F.circuit%2Fproject.json",
+      "%2Fnode_modules%2Fpkg%2Findex.js",
+      "%2F.git%2FHEAD",
+    ]) {
       assert.equal((await call("POST", `/my-bot/files/write?file=${bad}`, "x")).status, 422, bad);
     }
     assert.equal((await call("POST", "/..%2Fx/power", { action: "start" })).status, 404);

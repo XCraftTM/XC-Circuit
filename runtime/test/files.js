@@ -170,6 +170,191 @@ const exited = new Promise((r) => child.on("exit", r));
     assert.ok(!fs.existsSync(path.join(outsideDir, "pwn.txt")), "symlink escape did not write outside");
   }
 
+  // ── Layout 3 root mode (filesDir === dataDir): bot root files + protected system-file guardrails ──
+  const { UTIL } = require("../circuit-runtime.js");
+  // UTIL.isProtectedBotPath direct coverage.
+  for (const p of [".env", ".ENV", ".env.local", "sub/.env", "sub/.env.prod", ".circuit", ".circuit/local.json", ".git/HEAD", "node_modules/a", "index.js", "Index.JS", "package.json", "package-lock.json", ".gitignore"]) {
+    assert.strictEqual(UTIL.isProtectedBotPath(p, "read"), true, `read protected: ${p}`);
+    assert.strictEqual(UTIL.isProtectedBotPath(p, "write"), true, `write protected: ${p}`);
+  }
+  assert.strictEqual(UTIL.isProtectedBotPath(".env.example", "read"), false);
+  assert.strictEqual(UTIL.isProtectedBotPath(".env.example", "write"), false);
+  assert.strictEqual(UTIL.isProtectedBotPath("sub/index.js", "read"), false);
+  assert.strictEqual(UTIL.isProtectedBotPath("sub/index.js", "write"), false);
+  assert.strictEqual(UTIL.isProtectedBotPath("store.json", "read"), false, "Read File('store.json') is allowed");
+  assert.strictEqual(UTIL.isProtectedBotPath("store.json", "write"), true, "Write/delete/move on store.json is blocked");
+  assert.strictEqual(UTIL.isProtectedBotPath("bot.db-wal", "write"), true);
+  assert.strictEqual(UTIL.isProtectedBotPath("bot.db-shm", "write"), true);
+
+  const botRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xc-files-root-"));
+  fs.mkdirSync(path.join(botRoot, ".circuit"), { recursive: true });
+  fs.mkdirSync(path.join(botRoot, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(botRoot, "node_modules", "pkg"), { recursive: true });
+  fs.writeFileSync(path.join(botRoot, ".env"), "DISCORD_TOKEN=super-secret");
+  fs.writeFileSync(path.join(botRoot, ".env.local"), "EXTRA=secret");
+  fs.writeFileSync(path.join(botRoot, ".env.example"), "DISCORD_TOKEN=your-token-here");
+  fs.writeFileSync(path.join(botRoot, ".circuit", "local.json"), '{"host":"secret"}');
+  fs.writeFileSync(path.join(botRoot, ".git", "HEAD"), "ref: refs/heads/main");
+  fs.writeFileSync(path.join(botRoot, "node_modules", "pkg", "a.js"), "module.exports = 1;");
+  fs.writeFileSync(path.join(botRoot, "index.js"), "// bot");
+  fs.writeFileSync(path.join(botRoot, "package.json"), '{"name":"bot"}');
+  fs.writeFileSync(path.join(botRoot, "package-lock.json"), "{}");
+  fs.writeFileSync(path.join(botRoot, ".gitignore"), ".env\n");
+  fs.writeFileSync(path.join(botRoot, "store.json"), JSON.stringify({ global: { xp: 42 } }));
+
+  const makeRootCtx = (withUtil) => ({
+    runtime: { dataDir: botRoot, filesDir: botRoot, metaDir: path.join(botRoot, ".circuit") },
+    authored: () => true,
+    util: withUtil
+      ? { ...UTIL, fetch: async () => ({ res: { ok: true, status: 200 }, body: Buffer.from("DL") }) }
+      : { fetch: async () => ({ res: { ok: true, status: 200 }, body: Buffer.from("DL") }) },
+  });
+
+  // Exercise both the shared UTIL.safeFilePath path AND the inline block fallback!
+  for (const withUtil of [true, false]) {
+    const rCtx = makeRootCtx(withUtil);
+    // Reading & writing user files directly in bot root and subfolders works.
+    await writeFile.run({ fields: { path: "notes.txt", content: "hello root" }, ctx: rCtx });
+    assert.strictEqual((await readFile.run({ fields: { path: "notes.txt" }, ctx: rCtx })).content, "hello root");
+    await writeFile.run({ fields: { path: "sub/a.json", content: { ok: true } }, ctx: rCtx });
+    assert.deepStrictEqual((await readFile.run({ fields: { path: "sub/a.json", as: "json" }, ctx: rCtx })).content, { ok: true });
+    assert.strictEqual((await readFile.run({ fields: { path: ".env.example" }, ctx: rCtx })).content, "DISCORD_TOKEN=your-token-here");
+
+    // User decision A2: Read File("store.json") is ALLOWED, writing/deleting/moving store.json is BLOCKED.
+    const readStore = await readFile.run({ fields: { path: "store.json", as: "json" }, ctx: rCtx });
+    assert.deepStrictEqual(readStore.content, { global: { xp: 42 } });
+    await assert.rejects(() => writeFile.run({ fields: { path: "store.json", content: "{}" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => fileAction.run({ fields: { action: "delete", path: "store.json" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => fileAction.run({ fields: { action: "move", path: "store.json", to: "moved.json" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => fileAction.run({ fields: { action: "copy", path: "notes.txt", to: "store.json" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => downloadFile.run({ fields: { from: "https://cdn.example/x.json", path: "store.json" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => writeFile.run({ fields: { path: "bot.db-wal", content: "x" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => writeFile.run({ fields: { path: "bot.db-shm", content: "x" }, ctx: rCtx }), /protected bot file/);
+    // Copying FROM store.json to a normal user file works (read on source, write on dest).
+    await fileAction.run({ fields: { action: "copy", path: "store.json", to: "store-copy.json" }, ctx: rCtx });
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(botRoot, "store-copy.json"), "utf8")), { global: { xp: 42 } });
+    await fileAction.run({ fields: { action: "delete", path: "store-copy.json" }, ctx: rCtx });
+
+    // Every protected system file & folder is blocked for read, write, file_action, and download.
+    const blocked = [".env", ".env.local", ".circuit/local.json", "index.js", "package.json", "package-lock.json", ".gitignore", "node_modules/pkg/a.js", ".git/HEAD"];
+    for (const target of blocked) {
+      await assert.rejects(() => readFile.run({ fields: { path: target }, ctx: rCtx }), /protected bot file/, `read ${target} (util=${withUtil})`);
+      await assert.rejects(() => writeFile.run({ fields: { path: target, content: "pwn" }, ctx: rCtx }), /protected bot file/, `write ${target} (util=${withUtil})`);
+      await assert.rejects(() => fileAction.run({ fields: { action: "exists", path: target }, ctx: rCtx }), /protected bot file/, `exists ${target} (util=${withUtil})`);
+      await assert.rejects(() => fileAction.run({ fields: { action: "delete", path: target }, ctx: rCtx }), /protected bot file/, `delete ${target} (util=${withUtil})`);
+      await assert.rejects(() => downloadFile.run({ fields: { from: "https://cdn.example/x", path: target }, ctx: rCtx }), /protected bot file/, `download ${target} (util=${withUtil})`);
+    }
+    // Original protected files remain intact.
+    assert.strictEqual(fs.readFileSync(path.join(botRoot, ".env"), "utf8"), "DISCORD_TOKEN=super-secret");
+    assert.strictEqual(fs.readFileSync(path.join(botRoot, "index.js"), "utf8"), "// bot");
+
+    // List Files hides all protected system files & folders in root mode, and refuses listing inside them.
+    const rootList = await listFiles.run({ fields: { folder: "", match: "", deep: true }, ctx: rCtx });
+    const listedPaths = rootList.files.map((f) => f.path);
+    assert.ok(listedPaths.includes("notes.txt"), `expected notes.txt in ${listedPaths}`);
+    assert.ok(listedPaths.includes("sub/a.json"), `expected sub/a.json in ${listedPaths}`);
+    assert.ok(listedPaths.includes(".env.example"), `expected .env.example in ${listedPaths}`);
+    for (const hidden of [".env", ".env.local", ".circuit", ".circuit/local.json", ".git", ".git/HEAD", "node_modules", "node_modules/pkg/a.js", "index.js", "package.json", "package-lock.json", ".gitignore"]) {
+      assert.ok(!listedPaths.includes(hidden), `List Files must hide ${hidden} (util=${withUtil})`);
+    }
+    await assert.rejects(() => listFiles.run({ fields: { folder: ".circuit" }, ctx: rCtx }), /protected bot file/);
+    await assert.rejects(() => listFiles.run({ fields: { folder: "node_modules" }, ctx: rCtx }), /protected bot file/);
+  }
+
+  // Symlink inside botRoot pointing to .env (or directory junction to .circuit) is blocked!
+  {
+    const rCtx = makeRootCtx(true);
+    const rCtxFallback = makeRootCtx(false);
+    const circuitLink = path.join(botRoot, "sneaky-circuit");
+    let dirLinked = false;
+    try {
+      fs.symlinkSync(path.join(botRoot, ".circuit"), circuitLink, process.platform === "win32" ? "junction" : "dir");
+      dirLinked = true;
+    } catch {}
+    if (dirLinked) {
+      for (const c of [rCtx, rCtxFallback]) {
+        await assert.rejects(() => readFile.run({ fields: { path: "sneaky-circuit/local.json" }, ctx: c }), /protected bot file/);
+        await assert.rejects(() => writeFile.run({ fields: { path: "sneaky-circuit/pwn.json", content: "x" }, ctx: c }), /protected bot file/);
+        await assert.rejects(() => listFiles.run({ fields: { folder: "sneaky-circuit" }, ctx: c }), /protected bot file/);
+      }
+      const listedWithLink = await listFiles.run({ fields: { folder: "", match: "", deep: false }, ctx: rCtx });
+      assert.ok(!listedWithLink.files.some((f) => f.name === "sneaky-circuit"), "symlink to .circuit is hidden in List Files");
+    }
+    const envLink = path.join(botRoot, "sneaky-env.txt");
+    let fileLinked = false;
+    try {
+      fs.symlinkSync(path.join(botRoot, ".env"), envLink);
+      fileLinked = true;
+    } catch {}
+    if (fileLinked) {
+      for (const c of [rCtx, rCtxFallback]) {
+        await assert.rejects(() => readFile.run({ fields: { path: "sneaky-env.txt" }, ctx: c }), /protected bot file/);
+        await assert.rejects(() => writeFile.run({ fields: { path: "sneaky-env.txt", content: "pwn" }, ctx: c }), /protected bot file/);
+      }
+      const listedWithEnvLink = await listFiles.run({ fields: { folder: "", match: "", deep: false }, ctx: rCtx });
+      assert.ok(!listedWithEnvLink.files.some((f) => f.name === "sneaky-env.txt"), "symlink to .env is hidden in List Files");
+    }
+  }
+
+  // Root-mode checks for musicQuery, soundboard, build_canvas, and fluxer.send_message.
+  {
+    const { musicQuery } = require(path.join(root, "plugins", "xc.discord", "runtime", "discord.js"));
+    fs.writeFileSync(path.join(botRoot, "song.mp3"), "MP3");
+    assert.strictEqual(musicQuery(botRoot, "song.mp3", true), path.join(botRoot, "song.mp3"));
+    assert.throws(() => musicQuery(botRoot, ".env", true), /protected bot file/);
+    assert.throws(() => musicQuery(botRoot, "index.js", true), /protected bot file/);
+    assert.throws(() => musicQuery(botRoot, ".circuit/local.json", true), /protected bot file/);
+
+    const soundboard = require(path.join(root, "plugins", "xc.discord", "blocks", "voice", "soundboard.js"));
+    let createdFile = null;
+    const sbSrv = { soundboardSounds: { create: async (o) => ((createdFile = o.file), { soundId: "s1" }) } };
+    const rCtx = makeRootCtx(true);
+    await soundboard.run({ fields: { action: "create", server: sbSrv, name: "Beep", file: "song.mp3", volume: 100 }, ctx: { ...rCtx, authored: () => false } });
+    assert.strictEqual(createdFile, fs.realpathSync(path.join(botRoot, "song.mp3")));
+    await assert.rejects(
+      () => soundboard.run({ fields: { action: "create", server: sbSrv, name: "Bad", file: ".env", volume: 100 }, ctx: { ...rCtx, authored: () => false } }),
+      /protected bot file/,
+    );
+
+    const fluxerSend = require(path.join(root, "plugins", "xc.fluxer", "blocks", "messages", "send_message.js"));
+    let sentFiles = null;
+    const fluxerCtx = {
+      ...rCtx,
+      fluxer: { channel: async () => ({ send: async (p) => ((sentFiles = p.files), { id: "m1" }) }) },
+    };
+    await fluxerSend.run({ fields: { mode: "send", channel: "1", text: "", files: ["notes.txt", path.join(botRoot, "sub", "a.json")] }, ctx: fluxerCtx });
+    assert.strictEqual(sentFiles.length, 2);
+    assert.strictEqual(sentFiles[0].data.toString("utf8"), "hello root");
+    await assert.rejects(
+      () => fluxerSend.run({ fields: { mode: "send", channel: "1", text: "", files: [".env"] }, ctx: fluxerCtx }),
+      /protected bot file/,
+    );
+    await assert.rejects(
+      () => fluxerSend.run({ fields: { mode: "send", channel: "1", text: "", files: [path.join(botRoot, ".circuit", "local.json")] }, ctx: fluxerCtx }),
+      /protected bot file/,
+    );
+
+    const buildCanvas = require(path.join(root, "plugins", "xc.core", "blocks", "design", "build_canvas.js"));
+    const warns = [];
+    const loadedBufs = [];
+    const mockCtx2d = { save() {}, restore() {}, beginPath() {}, roundRect() {}, ellipse() {}, fill() {}, stroke() {}, clip() {}, fillRect() {}, drawImage() {}, set globalAlpha(_) {} };
+    const mockNapi = {
+      createCanvas: () => ({ getContext: () => mockCtx2d, encode: async () => Buffer.alloc(0) }),
+      loadImage: async (b) => (loadedBufs.push(b), { width: 1, height: 1 }),
+    };
+    await buildCanvas.draw(
+      { width: 100, height: 100, layers: [{ type: "image", name: "Secret", x: 0, y: 0, w: 10, h: 10, src: "${p}" }, { type: "image", name: "Ok", x: 0, y: 0, w: 10, h: 10, src: "notes.txt" }] },
+      (v) => (v === "${p}" ? ".env" : v),
+      mockNapi,
+      (w) => warns.push(w),
+      { dataDir: botRoot, filesDir: botRoot, safeFilePath: UTIL.safeFilePath },
+    );
+    assert.ok(warns.some((w) => w.includes("Secret was left out") && /protected bot file/.test(w)), warns.join("\n"));
+    assert.strictEqual(loadedBufs.length, 1);
+    assert.strictEqual(loadedBufs[0].toString("utf8"), "hello root");
+  }
+
+  fs.rmSync(botRoot, { recursive: true, force: true });
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("files test passed");
   process.exit(0);

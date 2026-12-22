@@ -108,22 +108,79 @@ function safeJson(v, space) {
   }
 }
 
-/** Resolves `p` inside `<dataDir>/files`, blocking path traversal and symlink escapes. */
-function safeFilePath(dataDir, p) {
-  const root = path.resolve(dataDir || process.cwd(), "files");
+/**
+ * Whether `relPath` (relative to a Layout 3 bot root) is a protected system
+ * file or folder that file blocks must not access.
+ * - Both "read" and "write": `.circuit`, `.git`, `node_modules`, `.env`, `.env.*`
+ *   (except `.env.example`, anywhere in the path), and root `index.js`,
+ *   `package.json`, `package-lock.json`, `.gitignore`.
+ * - "write" only: root `store.json`, and SQLite WAL/SHM journal files.
+ */
+function isProtectedBotPath(relPath, mode = "read") {
+  const raw = String(relPath ?? "").replace(/\\/g, "/").trim();
+  const stripped = raw.replace(/^\/+/, "");
+  if (!stripped) return false;
+  const cleaned = path.posix.normalize(stripped).replace(/^(?:\.\/|\/)+/, "");
+  if (!cleaned || cleaned === ".") return false;
+  const rawSegs = cleaned.split("/").filter(Boolean);
+  if (!rawSegs.length) return false;
+  const normSeg = (s) => {
+    let t = s.toLowerCase();
+    const colon = t.indexOf(":");
+    if (colon >= 0) t = t.slice(0, colon);
+    return t.replace(/[. ]+$/, "");
+  };
+  const segs = rawSegs.map(normSeg);
+  const first = segs[0];
+  if (first === ".circuit" || first === ".git" || first === "node_modules") return true;
+  for (const s of segs) {
+    if (s === ".env" || (s.startsWith(".env.") && s !== ".env.example")) return true;
+  }
+  if (segs.length === 1) {
+    if (first === "index.js" || first === "package.json" || first === "package-lock.json" || first === ".gitignore") {
+      return true;
+    }
+  }
+  if (mode === "write") {
+    if (segs.length === 1 && first === "store.json") return true;
+    const last = segs[segs.length - 1];
+    if (last.endsWith(".db-wal") || last.endsWith(".db-shm") || last.endsWith(".sqlite-wal") || last.endsWith(".sqlite-shm")) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves `p` inside the bot's files folder (by default `<baseDir>/files`, or
+ * `<baseDir>` itself when `opts.root` is true), blocking path traversal,
+ * symlink escapes, and (when `opts.protectRoot` is true) protected bot files.
+ */
+function safeFilePath(baseDir, p, opts = {}) {
+  const { root: isRoot = false, mode = "read", protectRoot = false } = opts || {};
+  const root = isRoot ? path.resolve(baseDir || process.cwd()) : path.resolve(baseDir || process.cwd(), "files");
+  const folderLabel = protectRoot ? "the bot's folder" : "the bot's files folder";
   const raw = String(p ?? "").trim();
   if (raw.includes("\0")) throw new Error(`"${p}" isn't a valid file path`);
   if (path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw)) {
-    throw new Error(`"${p}" is a path on the computer: use one inside the bot's files folder, such as notes/today.txt`);
+    throw new Error(`"${p}" is a path on the computer: use one inside ${folderLabel}, such as notes/today.txt`);
   }
+  const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
   const within = (candidate, base) => {
+    const rel = path.relative(norm(base), norm(candidate));
+    return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+  };
+  const checkProtected = (candidate, base) => {
+    if (!protectRoot) return;
     const rel = path.relative(base, candidate);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    if (isProtectedBotPath(rel, mode)) {
+      const verb = mode === "write" ? "changed" : "read";
+      throw new Error(`"${p}" is a protected bot file and can't be ${verb} by file blocks`);
+    }
   };
   const full = path.resolve(root, raw);
   if (!within(full, root)) {
-    throw new Error(`"${p}" is outside the bot's files folder: use a path such as notes/today.txt`);
+    throw new Error(`"${p}" is outside ${folderLabel}: use a path such as notes/today.txt`);
   }
+  checkProtected(full, root);
   let realRoot = root;
   try {
     realRoot = fs.realpathSync(root);
@@ -132,36 +189,53 @@ function safeFilePath(dataDir, p) {
       realRoot = path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
     } catch {}
   }
-  // Walk up to the deepest existing ancestor to catch symlinks (including dangling ones) escaping realRoot.
-  let probe = full;
-  const tail = [];
-  for (;;) {
-    try {
-      const realProbe = fs.realpathSync(probe);
-      const resolved = tail.length ? path.join(realProbe, ...tail.reverse()) : realProbe;
-      if (!within(resolved, realRoot)) {
-        throw new Error(`"${p}" points outside the bot's files folder`);
-      }
-      break;
-    } catch (e) {
-      if (e && e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
-      // A dangling symlink causes realpathSync to throw ENOENT; check its target explicitly.
+  // Walk each segment from root to catch symlinks (including dangling and multi-hop links)
+  // escaping realRoot or pointing to protected bot files.
+  const rel = path.relative(root, full);
+  if (rel) {
+    let cur = root;
+    const segs = rel.split(path.sep);
+    for (let idx = 0; idx < segs.length; idx++) {
+      cur = path.join(cur, segs[idx]);
+      let lstat;
       try {
-        const st = fs.lstatSync(probe);
-        if (st.isSymbolicLink()) {
-          const linkTarget = path.resolve(path.dirname(probe), fs.readlinkSync(probe));
-          if (!within(linkTarget, root) && !within(linkTarget, realRoot)) {
-            throw new Error(`"${p}" points outside the bot's files folder`);
-          }
-        }
-      } catch (le) {
-        if (le && le.code !== "ENOENT" && le.code !== "ENOTDIR") throw le;
+        lstat = fs.lstatSync(cur);
+      } catch (e) {
+        if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) break;
+        throw e;
       }
-      if (probe === root) break;
-      const parent = path.dirname(probe);
-      if (parent === probe) break;
-      tail.push(path.basename(probe));
-      probe = parent;
+      if (lstat.isSymbolicLink()) {
+        let target;
+        try {
+          target = fs.realpathSync(cur);
+        } catch (e) {
+          if (!e || e.code !== "ENOENT") throw e;
+          let hop = cur;
+          for (let i = 0; i < 16; i++) {
+            const linkTarget = fs.readlinkSync(hop);
+            const parentReal = fs.realpathSync(path.dirname(hop));
+            hop = path.resolve(parentReal, linkTarget);
+            if (!within(hop, realRoot) && !within(hop, root)) {
+              throw new Error(`"${p}" points outside ${folderLabel}`);
+            }
+            try {
+              if (!fs.lstatSync(hop).isSymbolicLink()) break;
+            } catch {
+              break;
+            }
+          }
+          target = hop;
+        }
+        if (!within(target, realRoot)) {
+          throw new Error(`"${p}" points outside ${folderLabel}`);
+        }
+        const rest = segs.slice(idx + 1);
+        const resolved = rest.length ? path.join(target, ...rest) : target;
+        if (!within(resolved, realRoot)) {
+          throw new Error(`"${p}" points outside ${folderLabel}`);
+        }
+        checkProtected(resolved, realRoot);
+      }
     }
   }
   return full;
@@ -172,6 +246,7 @@ const UTIL = {
   safeInterval,
   asList,
   safeJson,
+  isProtectedBotPath,
   safeFilePath,
   /** fetch() with a size limit and, with publicOnly, only public addresses (redirects too): { res, body }. */
   fetch: guardedFetch,
