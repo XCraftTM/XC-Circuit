@@ -224,6 +224,7 @@ pub(super) struct Upload {
     server: String,
     base: String,
     restart: bool,
+    created_dirs: std::collections::HashSet<String>,
 }
 
 impl Upload {
@@ -240,12 +241,22 @@ impl Upload {
             root = format!("{}{part}/", if root == "/" { "/" } else { root.as_str() });
         }
         log(format!("Connected to {}.", if h.server_name.is_empty() { &h.server } else { &h.server_name }));
-        Ok(Upload { panel, server: h.server.clone(), base: root, restart: h.restart })
+        Ok(Upload { panel, server: h.server.clone(), base: root, restart: h.restart, created_dirs: std::collections::HashSet::new() })
     }
 }
 
 impl Remote for Upload {
     fn put(&mut self, name: &str, data: &[u8]) -> Result<()> {
+        if let Some((parent, _)) = name.rsplit_once('/') {
+            let mut root = self.base.clone();
+            for part in parent.split('/').filter(|p| !p.is_empty()) {
+                let full = format!("{root}{part}/");
+                if self.created_dirs.insert(full.clone()) {
+                    let _ = self.panel.create_dir(&self.server, &root, part);
+                }
+                root = full;
+            }
+        }
         self.panel.write_file(&self.server, &format!("{}{name}", self.base), data)
     }
 

@@ -68,9 +68,23 @@ impl Session {
             };
             let stopping = || *s.lock().unwrap_or_else(|e| e.into_inner());
             // What the bot is given as secrets, to take out of what it says
-            // (see `BotEvent::hide`): each as a whole and line by line, the
-            // longest first.
-            let mut secrets: Vec<String> = cfg.env.iter().filter(|(name, _)| name.starts_with("XC_SECRET_")).flat_map(|(_, value)| std::iter::once(value.as_str()).chain(value.lines())).map(|v| v.trim().to_string()).collect();
+            // (see `BotEvent::hide`): from env vars and `<data_dir>/.env`, each
+            // as a whole and line by line, the longest first.
+            let is_secret_env = |name: &str| {
+                name.starts_with("XC_SECRET_")
+                    || name.ends_with("_TOKEN")
+                    || name.ends_with("_SECRET")
+                    || name.ends_with("_PASSWORD")
+                    || name.ends_with("_API_KEY")
+            };
+            let mut secrets: Vec<String> = cfg
+                .env
+                .iter()
+                .filter(|(name, _)| is_secret_env(name))
+                .flat_map(|(_, value)| std::iter::once(value.as_str()).chain(value.lines()))
+                .map(|v| v.trim().to_string())
+                .chain(crate::secrets::all_env_values(&cfg.data_dir))
+                .collect();
             secrets.retain(|v| v.len() >= crate::protocol::SECRET_MIN);
             secrets.sort_by_key(|v| std::cmp::Reverse(v.len()));
             secrets.dedup();
@@ -185,26 +199,40 @@ fn prepare_and_spawn(cfg: &SessionConfig, send: &dyn Fn(Msg), stopping: &dyn Fn(
     // Stopping while packages install ends npm instead of waiting for it.
     ensure_shared_packages(&cfg.packages_dir, &cfg.dependencies, &mut |line| send(Msg::Info(line)), stopping)?;
 
-    fs::create_dir_all(&cfg.run_dir)?;
-    fs::create_dir_all(&cfg.data_dir)?;
-    let runtime = crate::write_runtime(&cfg.run_dir)?;
-    let bundle = cfg.run_dir.join("bundle.json");
-    fs::write(&bundle, serde_json::to_string(&cfg.bundle)?)?;
-
     let mut cmd = crate::node::node_command();
-    cmd.arg(&runtime)
-        .arg("--bundle")
-        .arg(&bundle)
-        .arg("--deps")
-        .arg(&cfg.packages_dir)
-        .arg("--data")
-        .arg(&cfg.data_dir)
-        .arg("--debug")
-        .arg("--stop-on-input")
-        .current_dir(&cfg.run_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    if cfg.run_dir == cfg.data_dir {
+        // Unified root mode (layout 3): write the standalone `index.js` and
+        // `package.json` directly into the project root and run `index.js`.
+        fs::create_dir_all(&cfg.data_dir)?;
+        let name = cfg.bundle.get("project").and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("Bot");
+        let token_env = cfg.bundle.get("project").and_then(|p| p.get("tokenEnv")).and_then(Value::as_str).unwrap_or("DISCORD_TOKEN");
+        let bundle = crate::bundle::Bundle { value: cfg.bundle.clone(), dependencies: cfg.dependencies.clone() };
+        crate::export::write_runnable_project(&cfg.data_dir, &bundle, name, token_env)?;
+        let index = cfg.data_dir.join("index.js");
+        cmd.arg(&index)
+            .arg("--deps")
+            .arg(&cfg.packages_dir)
+            .arg("--debug")
+            .arg("--stop-on-input")
+            .current_dir(&cfg.data_dir);
+    } else {
+        fs::create_dir_all(&cfg.run_dir)?;
+        fs::create_dir_all(&cfg.data_dir)?;
+        let runtime = crate::write_runtime(&cfg.run_dir)?;
+        let bundle = cfg.run_dir.join("bundle.json");
+        fs::write(&bundle, serde_json::to_string(&cfg.bundle)?)?;
+        cmd.arg(&runtime)
+            .arg("--bundle")
+            .arg(&bundle)
+            .arg("--deps")
+            .arg(&cfg.packages_dir)
+            .arg("--data")
+            .arg(&cfg.data_dir)
+            .arg("--debug")
+            .arg("--stop-on-input")
+            .current_dir(&cfg.run_dir);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (k, v) in &cfg.env {
         cmd.env(k, v);
     }
@@ -482,5 +510,66 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         panic!("never saw the log line; got:\n{}", seen.join("\n"));
+    }
+
+    /// Unified root mode (`run_dir == data_dir`): writes `index.js` and
+    /// `package.json` directly into the project root, runs `index.js`, and
+    /// redacts secrets read from `<project>/.env`.
+    #[test]
+    fn unified_root_mode_runs_index_js_and_redacts_dotenv() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let engine = BlockEngine::new().unwrap();
+        let reg = Registry::load(&[root.join("plugins")], &engine);
+
+        let dir = std::env::temp_dir().join(format!("xc-unified-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::create(&dir, "Unified Root", "none").unwrap();
+        let secret = "super-custom-dotenv-secret-98765";
+        crate::secrets::set_env(&dir, "MY_CUSTOM_KEY", secret).unwrap();
+        let ws: Workspace = serde_json::from_value(serde_json::json!({
+            "name": "Main",
+            "nodes": {
+                "1": { "block": "core.on_start@1", "at": [0, 0] },
+                "2": { "block": "core.log@1", "at": [0, 0], "values": { "message": "key: ${process.env.MY_CUSTOM_KEY} ok", "level": "info" } }
+            },
+            "links": ["1.next > 2.in"]
+        }))
+        .unwrap();
+        project.workspaces.insert("main".into(), ws);
+        let bundle = build_bundle(&project, &reg, None).unwrap();
+
+        let session = Session::start(
+            SessionConfig {
+                bundle: bundle.value,
+                dependencies: bundle.dependencies,
+                packages_dir: dir.join(".circuit/packages"),
+                run_dir: dir.clone(),
+                data_dir: dir.clone(),
+                env: vec![],
+            },
+            || {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            for m in session.poll() {
+                let said = format!("{m:?}");
+                assert!(!said.contains(secret), "secret leaked: {said}");
+                if let Msg::Bot(BotEvent::Log { text, .. }) = &m
+                    && text.starts_with("key:")
+                {
+                    assert_eq!(text, "key: [hidden secret] ok");
+                    assert!(dir.join("index.js").is_file());
+                    assert!(dir.join("package.json").is_file());
+                    assert!(!dir.join(".circuit/run").exists());
+                    session.stop();
+                    let _ = fs::remove_dir_all(&dir);
+                    return;
+                }
+                seen.push(said);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("never saw log line; got:\n{}", seen.join("\n"));
     }
 }

@@ -10,5 +10,5 @@ pub mod types;
 
 pub use block::{BlockDef, BlockKind, BlockShape, DefineResult, FieldDef, OutputDef, PinMode};
 pub use graph::{CLIP_FORMAT, Clip, Flow, Link, Node, Note, PinRef, Workspace, Zone};
-pub use project::{Project, ProjectMeta};
+pub use project::{MigrationReport, Project, ProjectMeta};
 pub use types::{Compat, PinType, TypeInfo};

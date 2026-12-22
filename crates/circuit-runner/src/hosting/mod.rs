@@ -176,6 +176,105 @@ trait Remote {
     fn finish(&mut self, log: &mut dyn FnMut(String)) -> Result<()>;
 }
 
+/// Maximum recursion depth and file count for [`collect_user_files`].
+const USER_FILES_MAX_DEPTH: usize = 16;
+const USER_FILES_MAX_COUNT: usize = 2000;
+
+/// Returns sorted relative POSIX paths of non-protected user files inside `root`,
+/// skipping `.env*`, `.circuit/`, `.git/`, `node_modules/`, `index.js`,
+/// `package.json`, `package-lock.json`, `.gitignore`, `store.json`, `*.db*`,
+/// and SQLite files. Symlinks are never followed, and huge trees are safely capped.
+pub fn collect_user_files(root: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    if !root.is_dir() {
+        return Ok(out);
+    }
+    collect_user_files_walk(root, root, 0, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn is_skipped_user_file(rel: &str, is_dir: bool) -> bool {
+    if circuit_core::Project::is_protected_file(rel, true) {
+        return true;
+    }
+    let last = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    if last == ".env" || last.starts_with(".env.") {
+        return true;
+    }
+    if !is_dir
+        && (last.ends_with(".db")
+            || last.contains(".db-")
+            || last.contains(".db.")
+            || last.ends_with(".sqlite")
+            || last.ends_with(".sqlite3")
+            || last.ends_with(".sqlite-wal")
+            || last.ends_with(".sqlite-shm")
+            || last.ends_with(".sqlite3-wal")
+            || last.ends_with(".sqlite3-shm"))
+    {
+        return true;
+    }
+    false
+}
+
+fn collect_user_files_walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> Result<()> {
+    if depth > USER_FILES_MAX_DEPTH || out.len() >= USER_FILES_MAX_COUNT {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= USER_FILES_MAX_COUNT {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if is_skipped_user_file(&rel, ft.is_dir()) {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_user_files_walk(root, &path, depth + 1, out)?;
+        } else if ft.is_file() {
+            out.push(rel);
+        }
+    }
+    Ok(())
+}
+
+/// Validates and normalizes an extra relative POSIX file path for upload.
+fn normalize_extra_path(raw: &str) -> Option<String> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let norm = raw.replace('\\', "/");
+    if norm.starts_with('/') || norm.contains(':') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in norm.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let rel = parts.join("/");
+    if is_skipped_user_file(&rel, false) {
+        return None;
+    }
+    Some(rel)
+}
+
 /// The files of an exported bot that are uploaded, in this order: `index.js`
 /// last, so a bot started meanwhile finds what it needs. `.env` only with
 /// `include_token`.
@@ -192,28 +291,63 @@ pub fn files_to_send(include_token: bool) -> Vec<&'static str> {
 /// changed since the last upload to this place (as `record` says, which is
 /// updated). `known_hosts` keeps the SFTP servers' keys (see `sftp`).
 pub fn upload(dir: &Path, hosting: &Hosting, secrets: &Secrets, record: &Path, known_hosts: &Path, log: &mut dyn FnMut(String)) -> Result<Uploaded> {
+    upload_with_files(dir, hosting, secrets, record, known_hosts, &[], log)
+}
+
+/// Uploads the bot in `dir` together with optional `extra_files` (relative
+/// POSIX paths inside `dir`, uploaded before `index.js`). Only files that
+/// changed since the last upload are sent.
+pub fn upload_with_files(
+    dir: &Path,
+    hosting: &Hosting,
+    secrets: &Secrets,
+    record: &Path,
+    known_hosts: &Path,
+    extra_files: &[String],
+    log: &mut dyn FnMut(String),
+) -> Result<Uploaded> {
     if let Some(what) = hosting.missing(secrets) {
         bail!("{what}");
     }
-    send(dir, hosting, record, &mut |log| open(hosting, secrets, known_hosts, log), log)
+    send(dir, hosting, record, extra_files, &mut |log| open(hosting, secrets, known_hosts, log), log)
 }
 
 /// Opens the place files go to, logging what it does.
 type Connect<'a> = dyn FnMut(&mut dyn FnMut(String)) -> Result<Box<dyn Remote>> + 'a;
 
-/// [`upload`]'s work, with `connect` opening the place (only when something changed).
-fn send(dir: &Path, hosting: &Hosting, record: &Path, connect: &mut Connect, log: &mut dyn FnMut(String)) -> Result<Uploaded> {
+/// [`upload_with_files`]'s work, with `connect` opening the place (only when something changed).
+fn send(dir: &Path, hosting: &Hosting, record: &Path, extra_files: &[String], connect: &mut Connect, log: &mut dyn FnMut(String)) -> Result<Uploaded> {
     let mut last: Record = fs::read_to_string(record).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let place = hosting.place();
     if last.place != place {
         last = Record { place, files: BTreeMap::new() };
     }
+
+    let mut ordered: Vec<String> = Vec::new();
+    for name in files_to_send(hosting.include_token) {
+        if name == "index.js" {
+            continue;
+        }
+        // Layout 3 project roots don't generate README.txt; skip when absent.
+        if name == "README.txt" && !dir.join(name).is_file() {
+            continue;
+        }
+        ordered.push(name.to_string());
+    }
+    for extra in extra_files {
+        let Some(rel) = normalize_extra_path(extra) else { continue };
+        if !ordered.iter().any(|existing| existing == &rel) {
+            ordered.push(rel);
+        }
+    }
+    ordered.push("index.js".to_string());
+
     let mut changed = Vec::new();
     let mut same = 0;
-    for name in files_to_send(hosting.include_token) {
-        let data = fs::read(dir.join(name)).with_context(|| format!("reading {name}"))?;
+    for name in ordered {
+        let data = fs::read(dir.join(&name)).with_context(|| format!("reading {name}"))?;
         let hash = hex(&Sha256::digest(&data));
-        if last.files.get(name) == Some(&hash) {
+        if last.files.get(&name) == Some(&hash) {
             same += 1;
         } else {
             changed.push((name, data, hash));
@@ -226,9 +360,9 @@ fn send(dir: &Path, hosting: &Hosting, record: &Path, connect: &mut Connect, log
     let mut sent = Vec::new();
     for (name, data, hash) in changed {
         log(format!("Uploading {name} ({})", size(data.len())));
-        remote.put(name, &data).with_context(|| format!("uploading {name}"))?;
-        last.files.insert(name.to_string(), hash);
-        sent.push(name.to_string());
+        remote.put(&name, &data).with_context(|| format!("uploading {name}"))?;
+        last.files.insert(name.clone(), hash);
+        sent.push(name);
         // Kept after each file, so a failed upload sends only the rest next time.
         save_record(record, &last)?;
     }
@@ -375,7 +509,7 @@ mod tests {
         let run = |h: &Hosting| {
             sent.borrow_mut().clear();
             let shared = sent.clone();
-            send(&dir, h, &record, &mut |_| Ok(Box::new(Fake(shared.clone()))), &mut |_| {}).unwrap();
+            send(&dir, h, &record, &[], &mut |_| Ok(Box::new(Fake(shared.clone()))), &mut |_| {}).unwrap();
             sent.borrow().clone()
         };
         assert_eq!(run(&h), ["package.json", ".gitignore", "README.txt", "index.js"], "no .env without the token, index.js last");
@@ -384,6 +518,58 @@ mod tests {
         assert_eq!(run(&h), ["index.js"]);
         let other = Hosting { folder: "elsewhere".into(), include_token: true, ..h.clone() };
         assert_eq!(run(&other).len(), 5, "another folder gets every file, .env too");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collects_user_files_and_uploads_before_index_js() {
+        let dir = std::env::temp_dir().join(format!("xc-upload-extra-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("assets/icons")).unwrap();
+        fs::create_dir_all(dir.join(".circuit/workspaces")).unwrap();
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+
+        for (file, body) in [
+            ("package.json", "{}"),
+            ("package-lock.json", "{}"),
+            (".gitignore", ".env\n"),
+            (".env", "DISCORD_TOKEN=secret"),
+            (".env.local", "SECRET=1"),
+            ("index.js", "// bot"),
+            ("store.json", "{}"),
+            ("bot.db", "db"),
+            ("bot.db-wal", "wal"),
+            ("bot.sqlite", "sqlite"),
+            (".circuit/project.json", "{}"),
+            ("node_modules/pkg/index.js", ""),
+            (".git/HEAD", "ref"),
+            ("config.json", r#"{"ok":true}"#),
+            ("assets/icons/logo.png", "png"),
+        ] {
+            fs::write(dir.join(file), body).unwrap();
+        }
+
+        let files = collect_user_files(&dir).unwrap();
+        assert_eq!(files, vec!["assets/icons/logo.png", "config.json"]);
+
+        let record = dir.join(".circuit/upload.json");
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let h = Hosting { kind: Kind::Sftp, host: "a".into(), user: "u".into(), include_token: false, ..Default::default() };
+        let shared = sent.clone();
+        // Extra files include a traversal attempt and .env that must be ignored; no README.txt in root.
+        let extras = vec![
+            "assets/icons/logo.png".to_string(),
+            "config.json".to_string(),
+            ".env".to_string(),
+            "../outside.txt".to_string(),
+        ];
+        send(&dir, &h, &record, &extras, &mut |_| Ok(Box::new(Fake(shared.clone()))), &mut |_| {}).unwrap();
+        assert_eq!(
+            sent.borrow().as_slice(),
+            ["package.json", ".gitignore", "assets/icons/logo.png", "config.json", "index.js"],
+            "extra files sent before index.js, README.txt optional, protected/traversal paths filtered"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

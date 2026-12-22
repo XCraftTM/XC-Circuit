@@ -22,8 +22,87 @@ use std::path::Path;
 const REMOTE: &str = "origin";
 /// The setting [`Sync::set_auto`] keeps.
 const AUTO: &str = "xc.auto";
-/// What a project's repository never holds: this computer's part.
+/// What a layout 2 project's repository ignores by default: this computer's part.
 const IGNORED: &[&str] = [".circuit/"].as_slice();
+
+/// Hard safety block: files that [`Sync::store`] MUST NEVER stage or commit,
+/// regardless of `.gitignore` (secrets, dependencies, runtime data, and
+/// machine-local `.circuit/` caches).
+pub fn is_never_committed(path: &str) -> bool {
+    let norm = path.replace('\\', "/");
+    let parts: Vec<String> = norm
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let Some(first) = parts.first().map(String::as_str) else {
+        return false;
+    };
+    let last = parts.last().map(String::as_str).unwrap_or(first);
+
+    // Secrets: .env and .env.* (except .env.example) anywhere.
+    let is_env = |name: &str| name == ".env" || (name.starts_with(".env.") && name != ".env.example");
+    if is_env(first) || is_env(last) {
+        return true;
+    }
+
+    // Dependencies anywhere.
+    if parts.iter().any(|p| p == "node_modules") {
+        return true;
+    }
+
+    // Machine-local `.circuit/` files and runtime caches.
+    if first == ".circuit"
+        && let Some(second) = parts.get(1).map(String::as_str)
+        && matches!(
+            second,
+            "local.json"
+                | "backups"
+                | "assets"
+                | "run"
+                | "upload.json"
+                | "registered-commands.json"
+                | "layout-1"
+                | "data"
+        )
+    {
+        return true;
+    }
+
+    // Live runtime data and SQLite databases.
+    if parts.len() == 1 && first == "store.json" {
+        return true;
+    }
+    if last.ends_with(".db")
+        || last.ends_with(".db-wal")
+        || last.ends_with(".db-shm")
+        || last.ends_with(".sqlite")
+        || last.ends_with(".sqlite3")
+        || last.ends_with(".sqlite-wal")
+        || last.ends_with(".sqlite-shm")
+        || last.ends_with(".sqlite3-wal")
+        || last.ends_with(".sqlite3-shm")
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Whether `path` must never be committed for this repository's layout.
+fn is_blocked(path: &str, layout3: bool) -> bool {
+    if is_never_committed(path) {
+        return true;
+    }
+    if !layout3 {
+        let norm = path.replace('\\', "/");
+        let first = norm.split('/').find(|s| !s.is_empty() && *s != ".").unwrap_or_default();
+        if first.eq_ignore_ascii_case(".circuit") {
+            return true;
+        }
+    }
+    false
+}
 
 /// Who signs in to the place a project is stored at. Kept in the OS
 /// credential store by the app, never in a file.
@@ -216,10 +295,22 @@ impl Sync {
         Ok(self.repo.find_reference(&name).ok().and_then(|r| r.peel_to_commit().ok()))
     }
 
+    fn is_layout_3(&self) -> bool {
+        self.repo.workdir().is_some_and(circuit_core::project::is_layout_3)
+    }
+
     pub fn state(&self) -> Result<State> {
+        let layout3 = self.is_layout_3();
+        let head_tree = self.tip().and_then(|c| c.tree().ok());
         let mut options = StatusOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
-        let mut changed: Vec<String> = self.repo.statuses(Some(&mut options))?.iter().filter_map(|s| s.path().ok().map(str::to_string)).collect();
+        let mut changed: Vec<String> = self
+            .repo
+            .statuses(Some(&mut options))?
+            .iter()
+            .filter_map(|s| s.path().ok().map(str::to_string))
+            .filter(|p| !is_blocked(p, layout3) || head_tree.as_ref().is_some_and(|t| t.get_path(Path::new(p)).is_ok()))
+            .collect();
         changed.sort();
         let (mut ahead, mut behind) = (0, 0);
         match (self.tip(), self.stored_tip()?) {
@@ -243,12 +334,22 @@ impl Sync {
     /// Records the project as it is now. False when nothing changed since
     /// the last time.
     pub fn store(&self, message: &str, who: &Who) -> Result<bool> {
+        let layout3 = self.is_layout_3();
         let mut index = self.repo.index()?;
-        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
+        let mut filter = |path: &Path, _spec: &[u8]| -> i32 {
+            let s = path.to_string_lossy();
+            if is_blocked(&s, layout3) { 1 } else { 0 }
+        };
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, Some(&mut filter))?;
         index.update_all(["*"], None)?;
-        // Whatever of this computer's part got in before comes out again.
-        for dir in IGNORED {
-            index.remove_dir(Path::new(dir.trim_end_matches('/')), 0)?;
+        // Whatever secret or machine-local file got into the index before comes out again.
+        let remove: Vec<String> = index
+            .iter()
+            .filter_map(|e| String::from_utf8(e.path).ok())
+            .filter(|p| is_blocked(p, layout3))
+            .collect();
+        for p in remove {
+            index.remove_path(Path::new(&p))?;
         }
         index.write()?;
         let tree = self.repo.find_tree(index.write_tree()?)?;
@@ -352,7 +453,8 @@ impl Sync {
             let base = base_tree.as_ref().and_then(read).map(|(v, _)| v);
             // A side chosen for the part, or for the whole file.
             let chosen = |part: &str| keep.get(&conflict_id(&path, part)).or_else(|| keep.get(&path)).copied();
-            let out = if path.starts_with("workspaces/") { json::workspace(base.as_ref(), &a, &b, &chosen) } else { json::merge_with(base.as_ref(), &a, &b, &chosen) };
+            let is_workspace = path.starts_with("workspaces/") || path.starts_with(".circuit/workspaces/");
+            let out = if is_workspace { json::workspace(base.as_ref(), &a, &b, &chosen) } else { json::merge_with(base.as_ref(), &a, &b, &chosen) };
             asked.extend(out.open.iter().map(|part| conflict_id(&path, part)));
             let mut text = serde_json::to_string_pretty(&out.value)?;
             text.push('\n');
@@ -537,9 +639,12 @@ fn explain(e: git2::Error, doing: &str) -> anyhow::Error {
     }
 }
 
-/// Makes sure the project's `.gitignore` keeps this computer's part out,
-/// leaving what the user added to it.
+/// Makes sure the project's `.gitignore` keeps secrets and this computer's
+/// part out, leaving what the user added to it.
 fn keep_ignored(root: &Path) -> Result<()> {
+    if circuit_core::project::is_layout_3(root) {
+        return circuit_core::project::ensure_layout3_gitignore(root);
+    }
     let file = root.join(".gitignore");
     let mut text = std::fs::read_to_string(&file).unwrap_or_default();
     let missing: Vec<&str> = IGNORED.iter().copied().filter(|line| !text.lines().any(|l| l.trim() == *line || l.trim() == line.trim_end_matches('/'))).collect();
@@ -866,6 +971,135 @@ mod tests {
         let got: serde_json::Value = serde_json::from_str(&fs::read_to_string(b_dir.join("workspaces/main.json")).unwrap()).unwrap();
         let said: Vec<&str> = got["nodes"].as_object().unwrap().values().filter_map(|n| n["values"]["message"].as_str()).collect();
         assert!(said.contains(&"A says") && said.contains(&"B says"), "{said:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Layout 3 Git sync commits shared `.circuit/` metadata, `index.js`,
+    /// `package.json`, and user files while hard-blocking `.env`, local
+    /// `.circuit/` caches, `store.json`, databases, and `node_modules/` even
+    /// when `.gitignore` is deleted.
+    #[test]
+    fn layout_3_syncs_shared_and_user_files_and_hard_blocks_secrets() {
+        let (dir, url) = scene("layout3");
+        let (a_dir, b_dir) = (dir.join("a"), dir.join("b"));
+        let none = Login::default();
+        let nothing = HashMap::new();
+
+        fs::create_dir_all(&a_dir).unwrap();
+        write(&a_dir, ".circuit/project.json", "{\n  \"layout\": 3,\n  \"name\": \"Bot\"\n}\n");
+        write(&a_dir, ".circuit/workspaces/main.json", "{\n  \"name\": \"Main\",\n  \"nodes\": {}\n}\n");
+        write(&a_dir, ".circuit/commands/ping.json", "[{\"name\":\"ping\"}]\n");
+        write(&a_dir, "index.js", "// runnable bot\n");
+        write(&a_dir, "package.json", "{\n  \"name\": \"bot\"\n}\n");
+        write(&a_dir, "config.json", "{\n  \"welcome\": true\n}\n");
+        write(&a_dir, ".env.example", "DISCORD_TOKEN=\n");
+
+        // Secret / runtime / machine-local files that must NEVER be committed.
+        write(&a_dir, ".env", "DISCORD_TOKEN=super-secret\n");
+        write(&a_dir, ".env.local", "OTHER=secret\n");
+        write(&a_dir, ".circuit/local.json", "{ \"hosting\": {} }\n");
+        write(&a_dir, ".circuit/backups/store-1.json", "{}\n");
+        write(&a_dir, ".circuit/assets/font.ttf", "ttf");
+        write(&a_dir, ".circuit/run/bundle.json", "{}\n");
+        write(&a_dir, ".circuit/upload.json", "{}\n");
+        write(&a_dir, ".circuit/registered-commands.json", "[]\n");
+        write(&a_dir, "store.json", "{}\n");
+        write(&a_dir, "bot.db", "sqlite");
+        write(&a_dir, "bot.db-wal", "wal");
+        write(&a_dir, "bot.db-shm", "shm");
+        write(&a_dir, "node_modules/pkg/index.js", "module.exports = {};\n");
+
+        let a = Sync::start(&a_dir).unwrap();
+        let ignore = fs::read_to_string(a_dir.join(".gitignore")).unwrap();
+        for rule in circuit_core::project::LAYOUT3_GITIGNORE.lines() {
+            assert!(ignore.lines().any(|l| l.trim() == rule), "missing {rule} in:\n{ignore}");
+        }
+
+        // Delete .gitignore to prove the hard safety block still refuses every secret/local/runtime file.
+        fs::remove_file(a_dir.join(".gitignore")).unwrap();
+
+        a.set_remote(&url).unwrap();
+        assert!(a.store("Initial Layout 3", &who("a")).unwrap());
+        let tree = a.tip().unwrap().tree().unwrap();
+
+        for tracked in [
+            ".circuit/project.json",
+            ".circuit/workspaces/main.json",
+            ".circuit/commands/ping.json",
+            "index.js",
+            "package.json",
+            "config.json",
+            ".env.example",
+        ] {
+            assert!(tree.get_path(Path::new(tracked)).is_ok(), "{tracked} should be committed");
+        }
+        for blocked in [
+            ".env",
+            ".env.local",
+            ".circuit/local.json",
+            ".circuit/backups/store-1.json",
+            ".circuit/assets/font.ttf",
+            ".circuit/run/bundle.json",
+            ".circuit/upload.json",
+            ".circuit/registered-commands.json",
+            "store.json",
+            "bot.db",
+            "bot.db-wal",
+            "bot.db-shm",
+            "node_modules/pkg/index.js",
+        ] {
+            assert!(tree.get_path(Path::new(blocked)).is_err(), "{blocked} MUST NEVER be committed");
+        }
+        assert!(a.state().unwrap().changed.is_empty(), "blocked files must not pollute pending changes: {:?}", a.state().unwrap().changed);
+
+        a.send(&none).unwrap();
+
+        // Clone on computer B: receives tracked files and Layout 3 .gitignore, never A's secrets.
+        let b = Sync::get(&url, &b_dir, &none).unwrap();
+        assert!(b_dir.join(".circuit/project.json").is_file());
+        assert!(b_dir.join(".circuit/workspaces/main.json").is_file());
+        assert!(b_dir.join("index.js").is_file());
+        assert!(b_dir.join("package.json").is_file());
+        assert!(b_dir.join("config.json").is_file());
+        assert!(!b_dir.join(".env").exists());
+        assert!(!b_dir.join(".circuit/local.json").exists());
+        assert!(!b_dir.join("store.json").exists());
+        assert!(!b_dir.join("node_modules").exists());
+
+        // Semantic block-level merging also works for `.circuit/workspaces/*.json`.
+        let ws = |v: serde_json::Value| serde_json::to_string_pretty(&v).unwrap() + "\n";
+        let base_ws = serde_json::json!({
+            "name": "Main",
+            "nodes": { "1": { "block": "log@1", "at": [0, 0], "values": { "message": "hi", "level": "info" } } },
+            "links": []
+        });
+        write(&a_dir, ".circuit/workspaces/main.json", &ws(base_ws.clone()));
+        a.store("Base ws", &who("a")).unwrap();
+        a.send(&none).unwrap();
+        b.fetch(&none).unwrap();
+        // B's .gitignore was recreated by Sync::get; store it cleanly first.
+        b.store("Keep gitignore", &who("b")).unwrap();
+        b.merge(&nothing, &who("b")).unwrap();
+        b.send(&none).unwrap();
+        a.fetch(&none).unwrap();
+        a.merge(&nothing, &who("a")).unwrap();
+
+        let mut at_a = base_ws.clone();
+        at_a["nodes"]["1"]["values"]["message"] = "from A".into();
+        write(&a_dir, ".circuit/workspaces/main.json", &ws(at_a));
+        a.store("A edits message", &who("a")).unwrap();
+        a.send(&none).unwrap();
+
+        let mut at_b = base_ws;
+        at_b["nodes"]["1"]["values"]["level"] = "warn".into();
+        write(&b_dir, ".circuit/workspaces/main.json", &ws(at_b));
+        b.store("B edits level", &who("b")).unwrap();
+        b.fetch(&none).unwrap();
+        assert_eq!(b.merge(&nothing, &who("b")).unwrap(), Merged::Updated(vec![".circuit/workspaces/main.json".into()]));
+        let merged: serde_json::Value = serde_json::from_str(&fs::read_to_string(b_dir.join(".circuit/workspaces/main.json")).unwrap()).unwrap();
+        assert_eq!(merged["nodes"]["1"]["values"]["message"], "from A");
+        assert_eq!(merged["nodes"]["1"]["values"]["level"], "warn");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

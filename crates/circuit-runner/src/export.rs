@@ -58,32 +58,148 @@ fn check_target(dir: &Path) -> Result<()> {
     bail!("{} already has other files in it. Choose an empty folder, or one you exported a bot to before.", dir.display())
 }
 
-/// Writes `index.js` (runtime + project + blocks), `package.json`, `.env`,
-/// `.gitignore` and `README.txt`.
-pub fn export(dir: &Path, bundle: &Bundle, opts: &ExportOptions, log: &mut dyn FnMut(String)) -> Result<()> {
-    check_target(dir)?;
+/// Writes `index.js` and `package.json` directly into a project root (layout 3),
+/// ensures `.gitignore` has the layout 3 protection rules, and creates a
+/// placeholder `.env` only when none exists yet. Never overwrites `.env`,
+/// `store.json`, or any user files.
+pub fn write_runnable_project(dir: &Path, bundle: &Bundle, name: &str, token_env: &str) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let index = build_index_js(bundle, name)?;
+    write_if_changed(&dir.join("index.js"), &index)?;
+
+    let package = build_package_json(bundle, name);
+    let package_text = serde_json::to_string_pretty(&package)? + "\n";
+    write_if_changed(&dir.join("package.json"), &package_text)?;
+
+    circuit_core::project::ensure_layout3_gitignore(dir)?;
+
+    let env_path = dir.join(".env");
+    if !env_path.exists() {
+        let token_env = if token_env.trim().is_empty() { "DISCORD_TOKEN" } else { token_env.trim() };
+        write_private_file(&env_path, &format!("# Put your bot token here.\n{token_env}=\n"))?;
+    }
+    Ok(())
+}
+
+/// Copies optional user files and/or saved data (`store.json` and SQLite
+/// databases) from `from_root` into an export folder `to_dir`. Never copies
+/// `.env`, `.circuit/`, `.git/`, `node_modules/`, `index.js`, `package.json`,
+/// or symlinks. Returns the number of files copied.
+pub fn copy_project_extras(from_root: &Path, to_dir: &Path, include_files: bool, include_data: bool) -> Result<usize> {
+    let mut copied = 0usize;
+    let is_v3 = circuit_core::project::is_layout_3(from_root);
+
+    if include_data {
+        let data_src = if is_v3 { from_root.to_path_buf() } else { from_root.join(circuit_core::project::LOCAL_DIR).join("data") };
+        if data_src.is_dir() {
+            let store = data_src.join("store.json");
+            if store.is_file() && !fs::symlink_metadata(&store).is_ok_and(|m| m.file_type().is_symlink()) {
+                fs::create_dir_all(to_dir)?;
+                fs::copy(&store, to_dir.join("store.json")).with_context(|| format!("copying {}", store.display()))?;
+                copied += 1;
+            }
+            let mut entries: Vec<_> = fs::read_dir(&data_src)?.filter_map(|e| e.ok()).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let Ok(ft) = entry.file_type() else { continue };
+                if !ft.is_file() || ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") {
+                    fs::create_dir_all(to_dir)?;
+                    fs::copy(entry.path(), to_dir.join(&name)).with_context(|| format!("copying {}", entry.path().display()))?;
+                    copied += 1;
+                    for suffix in ["-wal", "-shm"] {
+                        let side_name = format!("{name}{suffix}");
+                        let side = data_src.join(&side_name);
+                        if side.is_file() && !fs::symlink_metadata(&side).is_ok_and(|m| m.file_type().is_symlink()) {
+                            fs::copy(&side, to_dir.join(&side_name)).with_context(|| format!("copying {}", side.display()))?;
+                            copied += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if include_files {
+        if is_v3 {
+            for rel in crate::hosting::collect_user_files(from_root)? {
+                let src = from_root.join(&rel);
+                let dst = to_dir.join(&rel);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&src, &dst).with_context(|| format!("copying {rel}"))?;
+                copied += 1;
+            }
+        } else {
+            let files_src = from_root.join(circuit_core::project::LOCAL_DIR).join("data").join("files");
+            if files_src.is_dir() {
+                copy_legacy_user_files(&files_src, &files_src, to_dir, 0, &mut copied)?;
+            }
+        }
+    }
+
+    Ok(copied)
+}
+
+fn copy_legacy_user_files(base: &Path, dir: &Path, to_dir: &Path, depth: usize, copied: &mut usize) -> Result<()> {
+    if depth > 16 || *copied >= 2000 {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if *copied >= 2000 {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if circuit_core::Project::is_protected_file(&rel, true) {
+            continue;
+        }
+        if ft.is_dir() {
+            copy_legacy_user_files(base, &path, to_dir, depth + 1, copied)?;
+        } else if ft.is_file() {
+            let dst = to_dir.join(&rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&path, &dst).with_context(|| format!("copying {rel}"))?;
+            *copied += 1;
+        }
+    }
+    Ok(())
+}
+
+fn build_index_js(bundle: &Bundle, name: &str) -> Result<String> {
     // The name goes into a comment and a text file: one line, no control
     // characters or Unicode line terminators (\u{2028}/\u{2029} end JS `//` comments).
-    let one_line = sanitize_one_line(&opts.name);
-
-    let index = format!(
+    let one_line = sanitize_one_line(name);
+    Ok(format!(
         "#!/usr/bin/env node\n// {name}: {MARKER}. Start it with: node index.js\n// The XC Circuit runtime in this file: Copyright (c) 2026 XCraftTM, all rights reserved.\n// You may run and share this bot as exported (XC Circuit licence, section 2).\n\nconst __XC_BUNDLE__ = {bundle};\n\n{runtime}",
         name = one_line,
         bundle = serde_json::to_string(&bundle.value)?,
         runtime = RUNTIME_SOURCE
-    );
-    fs::write(dir.join("index.js"), index)?;
+    ))
+}
 
-    let package_name: String = opts
-        .name
+fn build_package_json(bundle: &Bundle, name: &str) -> serde_json::Value {
+    let package_name: String = name
         .to_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect::<String>()
         .trim_matches('-')
         .to_string();
-    let package = json!({
+    json!({
         "name": if package_name.is_empty() { "bot".to_string() } else { package_name },
         "private": true,
         "main": "index.js",
@@ -91,7 +207,27 @@ pub fn export(dir: &Path, bundle: &Bundle, opts: &ExportOptions, log: &mut dyn F
         "engines": { "node": ">=22" },
         "dependencies": bundle.dependencies,
         "overrides": crate::node::npm_overrides(),
-    });
+    })
+}
+
+fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+    if fs::read_to_string(path).is_ok_and(|old| old == content) {
+        return Ok(());
+    }
+    fs::write(path, content).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Writes `index.js` (runtime + project + blocks), `package.json`, `.env`,
+/// `.gitignore` and `README.txt`.
+pub fn export(dir: &Path, bundle: &Bundle, opts: &ExportOptions, log: &mut dyn FnMut(String)) -> Result<()> {
+    check_target(dir)?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let one_line = sanitize_one_line(&opts.name);
+
+    let index = build_index_js(bundle, &opts.name)?;
+    fs::write(dir.join("index.js"), index)?;
+
+    let package = build_package_json(bundle, &opts.name);
     fs::write(dir.join("package.json"), serde_json::to_string_pretty(&package)? + "\n")?;
 
     let env = dir.join(".env");
@@ -145,7 +281,7 @@ fn env_file(existing: Option<&str>, token_env: &str, token: Option<&str>, secret
 /// in quotes without them: a password such as `#secret` or `"a"b` came back
 /// empty or cut short. Those are written in double quotes, with `\"` and
 /// `\\` for a quote and a backslash; every other value as it is.
-fn env_value(value: &str) -> String {
+pub(crate) fn env_value(value: &str) -> String {
     if !(value.contains('#') || value.starts_with(['"', '\''])) {
         return value.to_string();
     }
@@ -153,7 +289,7 @@ fn env_value(value: &str) -> String {
 }
 
 /// Makes sure `.gitignore` lists `lines`, keeping what the user added to it.
-fn keep_ignored(path: &Path, lines: &[&str]) -> Result<()> {
+pub(crate) fn keep_ignored(path: &Path, lines: &[&str]) -> Result<()> {
     let mut text = fs::read_to_string(path).unwrap_or_default();
     let missing: Vec<&str> = lines.iter().copied().filter(|l| !text.lines().any(|t| t.trim() == *l)).collect();
     if missing.is_empty() {
@@ -173,13 +309,13 @@ fn keep_ignored(path: &Path, lines: &[&str]) -> Result<()> {
 /// Strips control characters and Unicode line terminators (`\u{0085}`,
 /// `\u{2028}`, `\u{2029}`) so untrusted names/labels can never break out of
 /// single-line comments in `index.js` or `.env`.
-fn sanitize_one_line(text: &str) -> String {
+pub(crate) fn sanitize_one_line(text: &str) -> String {
     text.chars().map(|c| if c.is_control() || matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect()
 }
 
 /// Writes a file holding secrets so only the owner may read it from the very
 /// first byte (Linux/Unix; on Windows files in user folders are already private).
-fn write_private_file(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn write_private_file(path: &Path, content: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -341,5 +477,49 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(text.contains("exported and running"), "output was:\n{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_runnable_project_preserves_env_store_and_user_files() {
+        let dir = std::env::temp_dir().join(format!("xc-runnable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let project = circuit_core::Project::create(&dir, "My Bot", "discord-bot").unwrap();
+        let _ = project;
+        fs::write(dir.join("store.json"), r#"{"global":{"a":1}}"#).unwrap();
+        fs::write(dir.join("notes.txt"), "user data").unwrap();
+
+        let bundle = Bundle { value: json!({ "project": { "name": "My Bot" } }), dependencies: IndexMap::new() };
+        write_runnable_project(&dir, &bundle, "My Bot", "DISCORD_TOKEN").unwrap();
+        assert!(dir.join("index.js").is_file());
+        assert!(dir.join("package.json").is_file());
+        assert_eq!(fs::read_to_string(dir.join(".env")).unwrap(), "# Put your bot token here.\nDISCORD_TOKEN=\n");
+        assert_eq!(fs::read_to_string(dir.join("store.json")).unwrap(), r#"{"global":{"a":1}}"#);
+        assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "user data");
+        assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains(".circuit/local.json"));
+
+        // Existing .env must NEVER be overwritten on subsequent updates.
+        fs::write(dir.join(".env"), "DISCORD_TOKEN=real-secret\nCUSTOM=1\n").unwrap();
+        write_runnable_project(&dir, &bundle, "My Bot", "DISCORD_TOKEN").unwrap();
+        assert_eq!(fs::read_to_string(dir.join(".env")).unwrap(), "DISCORD_TOKEN=real-secret\nCUSTOM=1\n");
+
+        // copy_project_extras copies selected files and data while excluding protected files.
+        let out = std::env::temp_dir().join(format!("xc-runnable-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets/bg.png"), "png").unwrap();
+        fs::write(dir.join("bot.db"), "db-bytes").unwrap();
+        let count = copy_project_extras(&dir, &out, true, true).unwrap();
+        assert_eq!(count, 4); // store.json, bot.db, assets/bg.png, notes.txt
+        assert!(out.join("store.json").is_file());
+        assert!(out.join("bot.db").is_file());
+        assert!(out.join("notes.txt").is_file());
+        assert!(out.join("assets/bg.png").is_file());
+        assert!(!out.join(".env").exists());
+        assert!(!out.join(".circuit").exists());
+        assert!(!out.join("index.js").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&out);
     }
 }

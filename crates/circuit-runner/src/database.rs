@@ -85,13 +85,25 @@ pub struct DbHelper {
     next: u64,
 }
 
+/// Where to place the temporary `circuit-runtime.js` helper script.
+/// Never writes directly into `data_dir` (the layout 3 project root) so the
+/// project's own `package.json` is never overwritten.
+fn helper_run_dir(cfg: &TestConfig) -> std::path::PathBuf {
+    if cfg.run_dir == cfg.data_dir {
+        cfg.run_dir.join(circuit_core::project::LOCAL_DIR).join("run")
+    } else {
+        cfg.run_dir.to_path_buf()
+    }
+}
+
 impl DbHelper {
     /// Starts it for the connection in `cfg.spec`.
     pub fn start(cfg: &TestConfig, log: &mut dyn FnMut(String)) -> Result<DbHelper> {
         check_node()?;
         ensure_shared_packages(cfg.packages_dir, cfg.dependencies, log, &|| false)?;
         fs::create_dir_all(cfg.data_dir)?;
-        let runtime = crate::write_runtime(cfg.run_dir)?;
+        let run_dir = helper_run_dir(cfg);
+        let runtime = crate::write_runtime(&run_dir)?;
         let mut cmd = crate::node::node_command();
         cmd.arg(&runtime)
             .arg("--db-serve")
@@ -195,9 +207,10 @@ impl Drop for DbHelper {
 fn run_runtime(cfg: &TestConfig, flag: &str, (env_key, env_value): (&str, String), log: &mut dyn FnMut(String)) -> Result<(String, String)> {
     check_node()?;
     ensure_shared_packages(cfg.packages_dir, cfg.dependencies, log, &|| false)?;
-    fs::create_dir_all(cfg.run_dir)?;
+    let run_dir = helper_run_dir(cfg);
+    fs::create_dir_all(&run_dir)?;
     fs::create_dir_all(cfg.data_dir)?;
-    let runtime = crate::write_runtime(cfg.run_dir)?;
+    let runtime = crate::write_runtime(&run_dir)?;
     let mut cmd = crate::node::node_command();
     cmd.arg(&runtime)
         .arg(flag)

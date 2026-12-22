@@ -2,7 +2,7 @@
 //! kept (in `known_hosts`, a JSON file of "host:port" → fingerprint); a server
 //! that later shows another key is refused, as it may not be the same server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +22,7 @@ pub(super) struct Sftp {
     ssh: client::Handle<Keys>,
     /// The bot's folder, ending in "/" (empty: the login's own folder).
     base: String,
+    created_dirs: HashSet<String>,
 }
 
 /// Checks the server's key against the one kept for it.
@@ -148,7 +149,7 @@ impl Sftp {
             })
             .unwrap_or_else(|_| Err(anyhow!("{host} didn't make the bot's folder within 30 seconds")))?;
         log(format!("Logged in to {host} as {user}."));
-        Ok(Sftp { runtime, session, ssh, base: path })
+        Ok(Sftp { runtime, session, ssh, base: path, created_dirs: HashSet::new() })
     }
 }
 
@@ -163,11 +164,27 @@ impl Remote for Sftp {
     /// never reads half a file, and a connection that drops leaves the old
     /// one whole.
     fn put(&mut self, name: &str, data: &[u8]) -> Result<()> {
+        let mut dirs_to_create = Vec::new();
+        if let Some((parent, _)) = name.rsplit_once('/') {
+            let mut cur = self.base.clone();
+            for part in parent.split('/').filter(|p| !p.is_empty()) {
+                cur.push_str(part);
+                if self.created_dirs.insert(cur.clone()) {
+                    dirs_to_create.push(cur.clone());
+                }
+                cur.push('/');
+            }
+        }
         let path = format!("{}{name}", self.base);
         let temp = format!("{path}.xc-upload");
         let session = &self.session;
         let done = self.runtime.block_on(async {
             tokio::time::timeout(time_for(data.len()), async {
+                for dir in dirs_to_create {
+                    if !session.try_exists(dir.clone()).await.unwrap_or(false) {
+                        session.create_dir(dir.clone()).await.map_err(|e| anyhow!("couldn't make the folder {dir}: {e}"))?;
+                    }
+                }
                 let mut file = session.create(temp.clone()).await.map_err(|e| anyhow!("couldn't write {path}: {e}"))?;
                 file.write_all(data).await?;
                 file.shutdown().await?;
