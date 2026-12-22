@@ -4,6 +4,14 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+## 0.5.0
+
+A major workflow and polish release introducing the **Unified Portable Bot Folder (Layout 3)** alongside broad desktop UI and layout refinements:
+
+- **Directly runnable portable bot folders (Layout 3)**: every new project folder is flat, minimal and directly runnable with `npm install` + `node index.js` (no extra Export step needed), keeping `.env` secrets right in the project (gitignored and hard-blocked from Git Sync/Live/MCP) and tucking XC Circuit editor files neatly inside `.circuit/`.
+- **Safe one-click migration & Bot Data Files**: upgrade existing Layout 1/2 projects anytime with automatic backup creation, manage bot files inside **Stored Data › Files**, pick files from searchable `pick: "file"` dropdowns, read/write freely in the bot root with protected system files, and jump to the folder with one-click **Open project folder** buttons.
+- **Desktop UI & split-layout polish**: fixes Light theme rendering on dark-mode OSes, tightens Inspector & Builder responsive layouts, unifies toolbar and form control heights across the Console, Stored Data, Block Picker and title bar, and preserves Left, Bottom and Right split views losslessly when collapsing and expanding panels.
+
 ### Added
 - **Unified Portable Bot Folder (Layout 3)**: every new project folder is now a minimal, flat, directly runnable bot (`index.js`, `package.json`, `.env`, `.gitignore`, plus `store.json` / SQLite when used, and your own files directly in the root). All XC Circuit editor and project files live neatly inside `.circuit/` (`project.json`, `workspaces/`, `commands/`, `local.json`, `backups/`, `assets/`). Saving or running automatically updates `index.js` and `package.json` so you can copy, move, or `git clone` any project and run `npm install` + `node index.js` without an extra Export step.
 - **One-click Layout 1/2 → Layout 3 migration**: existing projects keep opening and running untouched until you choose **Upgrade Project Layout…** (from the top banner, **File › Upgrade Project Layout…**, or the Command Palette). Upgrading creates a safety backup snapshot first, moves project metadata into `.circuit/`, moves `store.json`, SQLite databases, and `files/*` into the root without overwriting existing files, migrates OS-keyring bot secrets into `.env`, updates `.gitignore`, and writes `index.js` + `package.json`.
