@@ -558,14 +558,12 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
         ui.add_space(4.0);
 
         // The project: collapses everything; dropping a workspace here takes it out of its folder.
-        let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-project"), 0, Some(is_open(PROJECT_ROW)), None, &project.meta.name, false, true, 78.0, false);
+        let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-project"), 0, Some(is_open(PROJECT_ROW)), None, &project.meta.name, false, true, 54.0, false);
         let buttons = resp.rect;
         if can_edit_ws && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 16.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-folder"), "folder-plus", t!("New folder")).clicked() {
             todo.push(Do::NewFolder(None));
         } else if can_edit_ws && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 40.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-ws"), "plus", t!("New workspace")).clicked() {
             todo.push(Do::NewWorkspace(None));
-        } else if row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 64.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-open-folder"), "folder", t!("Open project folder")).clicked() {
-            todo.push(Do::OpenProjectFolder);
         } else if resp.clicked() {
             todo.push(Do::Toggle(PROJECT_ROW.into()));
         }

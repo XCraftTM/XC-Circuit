@@ -173,7 +173,14 @@ module.exports = {
   },
   async run({ fields, ctx }) {
     const fs = require("fs").promises;
+    const path = require("path");
     const full = place(ctx, fields.path, "read");
+    const dataDir = path.resolve((ctx?.runtime && ctx.runtime.dataDir) || process.cwd());
+    const storeFile = path.resolve(dataDir, "store.json");
+    const norm = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+    if (norm(full) === norm(storeFile) && ctx?.store && typeof ctx.store.flush === "function") {
+      ctx.store.flush();
+    }
     let bytes;
     try {
       bytes = await fs.readFile(full);

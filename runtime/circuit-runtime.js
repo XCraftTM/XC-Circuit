@@ -1738,6 +1738,7 @@ class Store {
       channel: (id) => this.scope("channel", id),
       ns: (name) => this.scope("ns", name),
       each: (scope, serverId) => this.each(scope, serverId),
+      flush: () => this.flushPending(),
     };
   }
 }

@@ -107,6 +107,8 @@ export interface Ctx {
     ns(name: string): Store;
     /** Every stored entity of a scope, for leaderboards: [{ id, values }]. */
     each(scope: "global" | "server" | "user" | "member" | "channel" | "ns", serverId?: unknown): { id: string; values: Record<string, unknown> }[];
+    /** Writes any pending store changes to store.json immediately. */
+    flush(): void;
   };
   /** Starts every On Signal event with that name, without waiting. */
   signal: { emit(name: string, data?: unknown): void };

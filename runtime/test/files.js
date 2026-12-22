@@ -352,6 +352,21 @@ const exited = new Promise((r) => child.on("exit", r));
     assert.ok(warns.some((w) => w.includes("Secret was left out") && /protected bot file/.test(w)), warns.join("\n"));
     assert.strictEqual(loadedBufs.length, 1);
     assert.strictEqual(loadedBufs[0].toString("utf8"), "hello root");
+
+    // Read File("store.json") flushes pending store changes before reading from disk.
+    let flushed = false;
+    const flushCtx = {
+      ...rCtx,
+      store: {
+        flush() {
+          flushed = true;
+          fs.writeFileSync(path.join(botRoot, "store.json"), JSON.stringify({ global: { runs: 99 } }));
+        },
+      },
+    };
+    const storeRead = await readFile.run({ fields: { path: "store.json", as: "json", ifMissing: "error" }, ctx: flushCtx });
+    assert.strictEqual(flushed, true, "Read File flushed pending store changes");
+    assert.strictEqual(storeRead.content.global.runs, 99);
   }
 
   fs.rmSync(botRoot, { recursive: true, force: true });

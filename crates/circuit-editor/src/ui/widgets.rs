@@ -132,7 +132,7 @@ fn file_pick_button(ui: &mut Ui, id: egui::Id, value: &mut Value) -> bool {
     let resp = resp.on_hover_text(tip);
     let mut picked = None;
     egui::Popup::menu(&resp).id(id.with("pick-file-list")).show(|ui| {
-        ui.set_min_width(240.0);
+        ui.set_width(250.0);
         let search_id = id.with("pick-file-search");
         let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
         match &root {
@@ -155,7 +155,7 @@ fn file_pick_button(ui: &mut Ui, id: egui::Id, value: &mut Value) -> bool {
                 if files.is_empty() {
                     ui.label(egui::RichText::new(t!("No files in the project folder yet. Type a path such as notes.txt.")).weak());
                 } else {
-                    ui.add(kit::TextLine::new(&mut search).hint(t!("Search…")).compact());
+                    ui.add(kit::TextLine::new(&mut search).hint(t!("Search…")).width(238.0).compact());
                     let wanted = search.trim().to_lowercase();
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         let mut shown = 0;
@@ -224,7 +224,7 @@ fn pick_button(ui: &mut Ui, id: egui::Id, pick: crate::bot::servers::Pick, value
     let resp = resp.on_hover_text(tip);
     let mut picked = None;
     egui::Popup::menu(&resp).id(id.with("pick-list")).show(|ui| {
-        ui.set_min_width(240.0);
+        ui.set_width(260.0);
         let search_id = id.with("pick-search");
         let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
         match &view.list {
@@ -245,7 +245,7 @@ fn pick_button(ui: &mut Ui, id: egui::Id, pick: crate::bot::servers::Pick, value
                 ui.label(egui::RichText::new(t!("The bot isn't in any server yet: invite it (Bot settings › Invite your bot).")).weak());
             }
             Some(list) => {
-                ui.add(kit::TextLine::new(&mut search).hint(t!("Search…")).compact());
+                ui.add(kit::TextLine::new(&mut search).hint(t!("Search…")).width(248.0).compact());
                 let wanted = search.trim().to_lowercase();
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     if pick == Pick::Server {
@@ -387,13 +387,20 @@ fn editor(ui: &mut Ui, id: egui::Id, field: &FieldDef, value: &mut Value, width:
                 other => other.to_string(),
             };
             let hint = field.placeholder.clone().unwrap_or_else(|| if field.by_id { id_hint(field) } else { String::new() });
-            // Ids of channels and roles: a pick button from the bot's servers after the box.
+            // Ids of channels and roles (and project files): a pick button after the box.
             if let Some(pick) = crate::bot::servers::Pick::of(field.pick.as_deref(), &field.type_name).filter(|_| field.by_id || field.pick.is_some()) {
                 let mut picked = false;
-                // Box first, then the button, whichever way the place it's in runs.
+                // Box first, then the button, in a fixed-height row so top-down parents (like the Inspector)
+                // don't stretch the horizontal layout across all remaining panel height.
+                let row_h = if multiline {
+                    (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(ui.spacing().interact_size.y)
+                } else {
+                    ui.spacing().interact_size.y
+                };
                 let typed = ui
-                    .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    .allocate_ui_with_layout(egui::vec2(width, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().interact_size.y = row_h;
                         let w = (width - 26.0).max(40.0);
                         let typed = if multiline {
                             ui.add(crate::ui::kit::TextLine::new(&mut s).hint(hint.clone()).width(w).compact()).changed()
