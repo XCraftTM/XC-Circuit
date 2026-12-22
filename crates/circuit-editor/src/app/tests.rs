@@ -522,6 +522,7 @@ fn core_screens_and_builders_render_across_themes_sizes_and_locales() {
             h.state_mut().dock.focus(&tab);
             h.run_steps(3);
         }
+        crate::i18n::set_language(&h.state().ed.reg, crate::i18n::ENGLISH);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

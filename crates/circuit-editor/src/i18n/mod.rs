@@ -11,7 +11,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 
 use circuit_plugins::Registry;
 
@@ -42,14 +41,42 @@ struct Catalog {
     strings: HashMap<String, &'static str>,
 }
 
-static CURRENT: RwLock<Option<Catalog>> = RwLock::new(None);
+#[cfg(not(test))]
+static CURRENT: std::sync::RwLock<Option<Catalog>> = std::sync::RwLock::new(None);
+
+#[cfg(test)]
+thread_local! {
+    // Isolate active language per test thread so parallel locale tests cannot
+    // flip other tests' assertions into another language.
+    static CURRENT: std::cell::RefCell<Option<Catalog>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_current<R>(f: impl FnOnce(Option<&Catalog>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        match CURRENT.read() {
+            Ok(guard) => f(guard.as_ref()),
+            Err(_) => f(None),
+        }
+    }
+    #[cfg(test)]
+    {
+        CURRENT.with(|cell| f(cell.borrow().as_ref()))
+    }
+}
+
+fn store_current(catalog: Option<Catalog>) {
+    #[cfg(not(test))]
+    if let Ok(mut current) = CURRENT.write() {
+        *current = catalog;
+    }
+    #[cfg(test)]
+    CURRENT.with(|cell| *cell.borrow_mut() = catalog);
+}
 
 /// The text in the current language.
 pub fn t(english: &'static str) -> &'static str {
-    match CURRENT.read() {
-        Ok(guard) => guard.as_ref().and_then(|c| c.strings.get(english).copied()).unwrap_or(english),
-        Err(_) => english,
-    }
+    with_current(|c| c.and_then(|c| c.strings.get(english).copied()).unwrap_or(english))
 }
 
 /// Marks a text for translation where `t` can't be called (constants); pass
@@ -69,13 +96,10 @@ pub fn tf(english: &'static str, args: &[(&str, &dyn Display)]) -> String {
 
 /// A text that isn't a literal in the code (a mode's category name, say).
 pub fn tr(english: &str) -> Cow<'_, str> {
-    match CURRENT.read() {
-        Ok(guard) => match guard.as_ref().and_then(|c| c.strings.get(english)) {
-            Some(s) => Cow::Owned(s.to_string()),
-            None => Cow::Borrowed(english),
-        },
-        Err(_) => Cow::Borrowed(english),
-    }
+    with_current(|c| match c.and_then(|c| c.strings.get(english)) {
+        Some(s) => Cow::Owned(s.to_string()),
+        None => Cow::Borrowed(english),
+    })
 }
 
 /// The languages to choose from: English, then every language a plugin
@@ -97,9 +121,7 @@ pub fn set_language(reg: &Registry, code: &str) {
     let catalog = locale.map(|l| Catalog {
         strings: l.strings.into_iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| (k, &*Box::leak(v.into_boxed_str()))).collect(),
     });
-    if let Ok(mut current) = CURRENT.write() {
-        *current = catalog;
-    }
+    store_current(catalog);
 }
 
 /// Writes a translation file with every interface text to fill in. Entries of
@@ -365,6 +387,8 @@ mod tests {
         assert_eq!(t("Save and close"), "Speichern und schließen");
         assert_eq!(tf("{count} to fix", &[("count", &3)]), "3 zu beheben");
         assert_eq!(ed.reg.block("core.math").unwrap().name, "Math", "blocks stay as they are written");
+        // Other test threads stay on English while this thread switches locales.
+        assert_eq!(std::thread::spawn(|| t("Save and close")).join().unwrap(), "Save and close");
         set_language(&ed.reg, ENGLISH);
         assert_eq!(t("Save and close"), "Save and close");
     }
