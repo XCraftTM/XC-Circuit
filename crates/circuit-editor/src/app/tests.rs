@@ -579,3 +579,253 @@ fn toolbar_and_form_rows_share_uniform_control_heights() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Collapsing and expanding Left, Bottom and Right panels when all three have
+/// split views restores every nested split, fraction, active tab, and outer/inner
+/// topology regardless of collapse/expand order.
+#[test]
+fn collapsing_and_expanding_left_bottom_and_right_splits_restores_exact_layout() {
+    use egui_kittest::Harness;
+
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let dir = std::env::temp_dir().join(format!("xc-split-toggle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut p = circuit_core::Project::create(&dir, "Split Bot", "discord-bot").unwrap();
+    p.save().unwrap();
+
+    // Build Topology A (default):
+    //   Left side bar split: Workspaces (top) + Stored Data (bottom), split = 0.62
+    //   Bottom dock split:   Console (left) | Problems (right) at 0.45, outer height 0.72
+    //   Right dock split:    Inspector (top) / AI agents (bottom) at 0.55, inner width 0.78
+    let build_split_dock = || {
+        let mut dock = Dock::new(vec![Tab::Canvas("main".into())]);
+        let right = Node::Split(circuit_dock::Split {
+            dir: Dir::Vertical,
+            fraction: 0.55,
+            first: Box::new(Node::leaf(vec![Tab::Inspector])),
+            second: Box::new(Node::leaf(vec![Tab::Plugin("xc.agents".into(), "agents".into())])),
+            rect: egui::Rect::NOTHING,
+        });
+        let bottom = Node::Split(circuit_dock::Split {
+            dir: Dir::Horizontal,
+            fraction: 0.45,
+            first: Box::new(Node::leaf(vec![Tab::Console])),
+            second: Box::new(Node::leaf(vec![Tab::Problems])),
+            rect: egui::Rect::NOTHING,
+        });
+        let top = Node::Split(circuit_dock::Split {
+            dir: Dir::Horizontal,
+            fraction: 0.78,
+            first: Box::new(dock.main.take().unwrap()),
+            second: Box::new(right),
+            rect: egui::Rect::NOTHING,
+        });
+        dock.main = Some(Node::Split(circuit_dock::Split {
+            dir: Dir::Vertical,
+            fraction: 0.72,
+            first: Box::new(top),
+            second: Box::new(bottom),
+            rect: egui::Rect::NOTHING,
+        }));
+        dock
+    };
+
+    let mut ed = Editor::new(vec![plugins.clone()], Some("graphite")).unwrap();
+    ed.prefs.setup_done = true;
+    ed.prefs.side_shown = Some("workspaces".into());
+    ed.prefs.side_lower = Some("stored-data".into());
+    ed.prefs.side_split = 0.62;
+    ed.open_project(&dir);
+    let dock = build_split_dock();
+    let bundled = Some(plugins);
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(move |cc| {
+        let _ = crate::ui::fonts::install_with(&cc.egui_ctx, None);
+        ed.theme.apply(&cc.egui_ctx);
+        CircuitApp::with_editor(cc, ed, dock, bundled)
+    });
+    h.run_steps(6);
+
+    let inspect_tree = |app: &CircuitApp| -> (Option<String>, Option<String>, f32, f32, f32, f32, f32) {
+        let Node::Split(root) = app.dock.main.as_ref().expect("main") else { panic!("expected root vertical split") };
+        assert_eq!(root.dir, Dir::Vertical, "Bottom must remain outer vertical split");
+        let Node::Split(top) = root.first.as_ref() else { panic!("expected top horizontal split") };
+        assert_eq!(top.dir, Dir::Horizontal, "Right must remain inside top horizontal split");
+        let Node::Split(right) = top.second.as_ref() else { panic!("expected Right vertical split") };
+        assert_eq!(right.dir, Dir::Vertical);
+        let Node::Split(bottom) = root.second.as_ref() else { panic!("expected Bottom horizontal split") };
+        assert_eq!(bottom.dir, Dir::Horizontal);
+        assert_eq!(bottom.first.leaves()[0].tabs, vec![Tab::Console]);
+        assert_eq!(bottom.second.leaves()[0].tabs, vec![Tab::Problems]);
+        assert_eq!(right.first.leaves()[0].tabs, vec![Tab::Inspector]);
+        assert_eq!(right.second.leaves()[0].tabs, vec![Tab::Plugin("xc.agents".into(), "agents".into())]);
+        (
+            app.ed.prefs.side_shown.clone(),
+            app.ed.prefs.side_lower.clone(),
+            app.ed.prefs.side_split,
+            root.fraction,
+            top.fraction,
+            right.fraction,
+            bottom.fraction,
+        )
+    };
+
+    let before = inspect_tree(h.state());
+
+    // Round-trip 1: collapse Left -> Bottom -> Right, then reopen Right -> Bottom -> Left.
+    for part in [WindowPart::SideBar, WindowPart::Bottom, WindowPart::Right] {
+        h.state_mut().toggle_part(part);
+        h.run_steps(4);
+    }
+    assert!(!h.state().part_shown(WindowPart::SideBar));
+    assert!(!h.state().part_shown(WindowPart::Bottom));
+    assert!(!h.state().part_shown(WindowPart::Right));
+    for part in [WindowPart::Right, WindowPart::Bottom, WindowPart::SideBar] {
+        h.state_mut().toggle_part(part);
+        h.run_steps(4);
+    }
+    let after1 = inspect_tree(h.state());
+    assert_eq!((&after1.0, &after1.1), (&before.0, &before.1), "Left split views restored");
+    assert!((after1.2 - before.2).abs() < 0.01, "Left split ratio: {after1:?} vs {before:?}");
+    assert!((after1.3 - before.3).abs() < 0.02, "Bottom outer fraction: {after1:?} vs {before:?}");
+    assert!((after1.4 - before.4).abs() < 0.02, "Right outer fraction: {after1:?} vs {before:?}");
+    assert!((after1.5 - before.5).abs() < 0.01, "Right inner split fraction: {after1:?} vs {before:?}");
+    assert!((after1.6 - before.6).abs() < 0.01, "Bottom inner split fraction: {after1:?} vs {before:?}");
+
+    // Round-trip 2: collapse Right -> Bottom -> Left (with folded lower side
+    // bar and maximized Bottom), then reopen Left -> Right -> Bottom.
+    h.state_mut().side_folded = Some(true);
+    h.state_mut().fill_bottom(true);
+    h.run_steps(2);
+    for part in [WindowPart::Right, WindowPart::Bottom, WindowPart::SideBar] {
+        h.state_mut().toggle_part(part);
+        h.run_steps(4);
+    }
+    for part in [WindowPart::SideBar, WindowPart::Right, WindowPart::Bottom] {
+        h.state_mut().toggle_part(part);
+        h.run_steps(4);
+    }
+    let after2 = inspect_tree(h.state());
+    assert_eq!((&after2.0, &after2.1), (&before.0, &before.1));
+    assert_eq!(h.state().side_folded, Some(true), "folded side bar half must survive collapse/expand");
+    assert!(h.state().bottom_before.is_none(), "Bottom fill state clears on hide and restores unfilled height");
+    assert!((after2.3 - before.3).abs() < 0.02, "Bottom outer fraction round 2: {after2:?} vs {before:?}");
+    assert!((after2.4 - before.4).abs() < 0.02, "Right outer fraction round 2: {after2:?} vs {before:?}");
+    assert!((after2.5 - before.5).abs() < 0.01);
+    assert!((after2.6 - before.6).abs() < 0.01);
+
+    // Round-trip 3: showing a tab inside a hidden Bottom split restores the whole split and focuses it.
+    h.state_mut().toggle_part(WindowPart::Bottom);
+    h.run_steps(3);
+    assert!(!h.state().part_shown(WindowPart::Bottom));
+    h.state_mut().show_panel(Tab::Problems);
+    h.run_steps(3);
+    assert!(h.state().part_shown(WindowPart::Bottom));
+    assert_eq!(h.state().dock.focused(), Some(&Tab::Problems));
+    let after3 = inspect_tree(h.state());
+    assert!((after3.3 - before.3).abs() < 0.02, "Bottom restored via show_panel: {after3:?} vs {before:?}");
+    assert!((after3.6 - before.6).abs() < 0.01);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Topology B (full-height Right outer + Bottom nested under Canvas), chained
+/// same-axis splits (two Right columns side-by-side against Canvas), and side
+/// panels like `Git` dragged into a Right split all survive collapse/expand.
+#[test]
+fn collapsing_outer_right_chained_splits_and_git_panel_restores_exact_layout() {
+    use egui_kittest::Harness;
+
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let dir = std::env::temp_dir().join(format!("xc-split-topology-b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut p = circuit_core::Project::create(&dir, "Split Topo B", "discord-bot").unwrap();
+    p.save().unwrap();
+
+    // Right outer (two chained horizontal columns: Git beside Canvas, Inspector on far right)
+    // wrapping Left-side Canvas-over-Bottom (Console | Problems).
+    let build_dock = || {
+        let bottom = Node::Split(circuit_dock::Split {
+            dir: Dir::Horizontal,
+            fraction: 0.40,
+            first: Box::new(Node::leaf(vec![Tab::Console])),
+            second: Box::new(Node::leaf(vec![Tab::Problems])),
+            rect: egui::Rect::NOTHING,
+        });
+        let left_stack = Node::Split(circuit_dock::Split {
+            dir: Dir::Vertical,
+            fraction: 0.70,
+            first: Box::new(Node::leaf(vec![Tab::Canvas("main".into())])),
+            second: Box::new(bottom),
+            rect: egui::Rect::NOTHING,
+        });
+        let inner_right = Node::Split(circuit_dock::Split {
+            dir: Dir::Horizontal,
+            fraction: 0.80,
+            first: Box::new(left_stack),
+            second: Box::new(Node::leaf(vec![Tab::Git])),
+            rect: egui::Rect::NOTHING,
+        });
+        let mut dock = Dock::new(vec![Tab::Canvas("main".into())]);
+        dock.main = Some(Node::Split(circuit_dock::Split {
+            dir: Dir::Horizontal,
+            fraction: 0.78,
+            first: Box::new(inner_right),
+            second: Box::new(Node::leaf(vec![Tab::Inspector])),
+            rect: egui::Rect::NOTHING,
+        }));
+        dock
+    };
+
+    let mut ed = Editor::new(vec![plugins.clone()], Some("graphite")).unwrap();
+    ed.prefs.setup_done = true;
+    // Remove Git from activity bar since it is docked as a tab here.
+    ed.prefs.activity.retain(|k| k != "git");
+    ed.open_project(&dir);
+    let dock = build_dock();
+    let bundled = Some(plugins);
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(move |cc| {
+        let _ = crate::ui::fonts::install_with(&cc.egui_ctx, None);
+        ed.theme.apply(&cc.egui_ctx);
+        CircuitApp::with_editor(cc, ed, dock, bundled)
+    });
+    h.run_steps(6);
+
+    let inspect = |app: &CircuitApp| -> (f32, f32, f32, f32) {
+        let Node::Split(outer_r) = app.dock.main.as_ref().expect("main") else { panic!("expected outer Right horizontal split") };
+        assert_eq!(outer_r.dir, Dir::Horizontal);
+        assert_eq!(outer_r.second.leaves()[0].tabs, vec![Tab::Inspector]);
+        let Node::Split(inner_r) = outer_r.first.as_ref() else { panic!("expected inner Right horizontal split") };
+        assert_eq!(inner_r.dir, Dir::Horizontal);
+        assert_eq!(inner_r.second.leaves()[0].tabs, vec![Tab::Git]);
+        let Node::Split(vert) = inner_r.first.as_ref() else { panic!("expected inner Bottom vertical split") };
+        assert_eq!(vert.dir, Dir::Vertical);
+        let Node::Split(bot) = vert.second.as_ref() else { panic!("expected Bottom horizontal split") };
+        assert_eq!(bot.dir, Dir::Horizontal);
+        assert_eq!(bot.first.leaves()[0].tabs, vec![Tab::Console]);
+        assert_eq!(bot.second.leaves()[0].tabs, vec![Tab::Problems]);
+        (outer_r.fraction, inner_r.fraction, vert.fraction, bot.fraction)
+    };
+
+    let before = inspect(h.state());
+
+    // Collapse Right (must take BOTH Inspector and Git in one click) then Bottom,
+    // and reopen Bottom BEFORE Right to verify outer/inner topology stays intact.
+    h.state_mut().toggle_part(WindowPart::Right);
+    assert!(!h.state().part_shown(WindowPart::Right), "Right toggle collapses both chained columns at once");
+    h.run_steps(4);
+    h.state_mut().toggle_part(WindowPart::Bottom);
+    assert!(!h.state().part_shown(WindowPart::Bottom));
+    h.run_steps(4);
+    h.state_mut().toggle_part(WindowPart::Bottom);
+    h.run_steps(4);
+    h.state_mut().toggle_part(WindowPart::Right);
+    h.run_steps(4);
+
+    let after = inspect(h.state());
+    assert!((after.0 - before.0).abs() < 0.02, "outer Right fraction: {after:?} vs {before:?}");
+    assert!((after.1 - before.1).abs() < 0.02, "inner Right fraction: {after:?} vs {before:?}");
+    assert!((after.2 - before.2).abs() < 0.02, "Bottom fraction: {after:?} vs {before:?}");
+    assert!((after.3 - before.3).abs() < 0.01, "Bottom inner split: {after:?} vs {before:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

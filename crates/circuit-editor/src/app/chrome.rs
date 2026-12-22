@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Snapshot of the left/right side bar (including any vertical split and fold
+/// state) saved when the title bar collapses it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SavedSide {
+    pub(super) upper: Option<String>,
+    pub(super) lower: Option<String>,
+    pub(super) folded: Option<bool>,
+}
+
 impl CircuitApp {
     /// What the Plugins tab's buttons asked for.
     pub(super) fn plugins_side_ask(&mut self, ask: crate::plugins::manager::SideAsk, ctx: &egui::Context) {
@@ -273,42 +282,75 @@ impl CircuitApp {
     pub(super) fn part_shown(&self, part: WindowPart) -> bool {
         match part {
             WindowPart::SideBar => self.ed.prefs.side_shown.is_some(),
-            WindowPart::Bottom => self.dock.main.as_ref().is_some_and(|m| m.leaves().iter().any(|l| l.tabs.iter().any(|t| t.side() == Side::Bottom))),
-            WindowPart::Right => self.dock.main.as_ref().is_some_and(|m| m.leaves().iter().any(|l| l.tabs.iter().any(|t| t.side() == Side::Right))),
+            WindowPart::Bottom => self.dock.main.as_ref().is_some_and(|m| has_region(m, Dir::Vertical) || m.leaves().iter().any(|l| l.tabs.iter().any(|t| t.side() == Side::Bottom))),
+            WindowPart::Right => self.dock.main.as_ref().is_some_and(|m| has_region(m, Dir::Horizontal) || m.leaves().iter().any(|l| l.tabs.iter().any(|t| t.side() == Side::Right))),
         }
     }
 
-    /// Hides a part of the window, or shows it again with what it had.
+    pub(super) fn is_panel_hidden(&self, tab: &Tab) -> bool {
+        self.hidden_bottom.as_ref().is_some_and(|r| r.contains(tab)) || self.hidden_right.as_ref().is_some_and(|r| r.contains(tab))
+    }
+
+    /// Hides a part of the window, or shows it again with its exact split view.
     pub(super) fn toggle_part(&mut self, part: WindowPart) {
         let shown = self.part_shown(part);
         match part {
-            WindowPart::SideBar if shown => self.side_before = self.ed.prefs.side_shown.take(),
+            WindowPart::SideBar if shown => {
+                self.side_before = Some(SavedSide {
+                    upper: self.ed.prefs.side_shown.take(),
+                    lower: self.ed.prefs.side_lower.take(),
+                    folded: self.side_folded.take(),
+                });
+            }
             WindowPart::SideBar => {
-                let back = self.side_before.take().filter(|k| self.ed.prefs.activity.contains(k)).or_else(|| self.ed.prefs.activity.first().cloned());
-                self.ed.prefs.side_shown = back;
+                let saved = self.side_before.take();
+                let in_bar = |k: &String| self.ed.prefs.activity.contains(k);
+                let upper = saved.as_ref().and_then(|s| s.upper.clone()).filter(in_bar);
+                let lower = saved.as_ref().and_then(|s| s.lower.clone()).filter(in_bar);
+                self.ed.prefs.side_shown = upper.or_else(|| self.ed.prefs.activity.first().cloned());
+                self.ed.prefs.side_lower = lower.filter(|k| self.ed.prefs.side_shown.as_deref() != Some(k.as_str()));
+                self.side_folded = saved.and_then(|s| s.folded).filter(|_| self.ed.prefs.side_lower.is_some());
+                activity::tidy_side(&mut self.ed.prefs);
             }
             WindowPart::Bottom | WindowPart::Right => {
-                let side = if part == WindowPart::Bottom { Side::Bottom } else { Side::Right };
+                let is_bottom = part == WindowPart::Bottom;
+                let (side, dir, default_frac) = if is_bottom { (Side::Bottom, Dir::Vertical, 0.75) } else { (Side::Right, Dir::Horizontal, 0.78) };
                 if shown {
-                    let tabs: Vec<Tab> = self.dock.main.iter().flat_map(|m| m.leaves()).flat_map(|l| l.tabs.clone()).filter(|t| t.side() == side).collect();
-                    close_tabs(&mut self.dock, |t| t.side() == side);
-                    self.hidden_panels.retain(|t| t.side() != side);
-                    self.hidden_panels.extend(tabs);
+                    // If Bottom was maximized via Fill, restore its un-maximized fraction before snapshotting.
+                    if is_bottom {
+                        self.fill_bottom(false);
+                    }
+                    let other_hidden = if is_bottom { self.hidden_right.as_ref() } else { self.hidden_bottom.as_ref() };
+                    let mut saved = take_region(&mut self.dock.main, dir, other_hidden);
+                    if saved.is_none() {
+                        // Fallback when matching tabs live in a non-standard place (no separate region split).
+                        let tabs: Vec<Tab> = self.dock.main.iter().flat_map(|m| m.leaves()).flat_map(|l| l.tabs.clone()).filter(|t| t.side() == side).collect();
+                        close_tabs(&mut self.dock, |t| t.side() == side);
+                        if !tabs.is_empty() {
+                            saved = Some(SavedRegion::single(Node::leaf(tabs), default_frac, is_bottom));
+                        }
+                    }
+                    if is_bottom {
+                        self.hidden_bottom = saved;
+                    } else {
+                        self.hidden_right = saved;
+                    }
                 } else {
-                    let mut tabs: Vec<Tab> = self.hidden_panels.iter().filter(|t| t.side() == side).cloned().collect();
-                    self.hidden_panels.retain(|t| t.side() != side);
-                    // One that became an icon in the activity bar meanwhile stays there.
-                    tabs.retain(|t| !t.side_key().is_some_and(|k| self.ed.prefs.activity.contains(&k)));
-                    if tabs.is_empty() {
-                        tabs = if side == Side::Bottom { vec![Tab::Console, Tab::Problems] } else { vec![Tab::Inspector] };
-                        tabs.retain(|t| !t.side_key().is_some_and(|k| self.ed.prefs.activity.contains(&k)));
-                    }
-                    let first = tabs.first().cloned();
-                    for tab in tabs {
-                        place_panel(&mut self.dock, tab);
-                    }
-                    if let Some(first) = first {
-                        self.dock.focus(&first);
+                    let saved = if is_bottom { self.hidden_bottom.take() } else { self.hidden_right.take() };
+                    let activity = self.ed.prefs.activity.clone();
+                    let keep = |t: &Tab| !self.dock.contains(t) && !t.side_key().is_some_and(|k| activity.contains(&k));
+                    if let Some(region) = saved.and_then(|s| s.prune(&keep)) {
+                        restore_region(&mut self.dock, dir, region, self.dock_size);
+                    } else {
+                        let mut tabs = if is_bottom { vec![Tab::Console, Tab::Problems] } else { vec![Tab::Inspector] };
+                        tabs.retain(keep);
+                        let first = tabs.first().cloned();
+                        for tab in tabs {
+                            place_panel(&mut self.dock, tab);
+                        }
+                        if let Some(first) = first {
+                            self.dock.focus(&first);
+                        }
                     }
                 }
             }
@@ -321,11 +363,14 @@ impl CircuitApp {
         /// The split with the workspaces above and the bottom panels below.
         fn find(node: &mut Node<Tab>) -> Option<&mut f32> {
             let Node::Split(s) = node else { return None };
-            let bottom = |n: &Node<Tab>| n.leaves().iter().any(|l| l.tabs.iter().any(|t| t.side() == Side::Bottom));
-            if s.dir == Dir::Vertical && has_center(&s.first) && bottom(&s.second) && !has_center(&s.second) {
+            if s.dir == Dir::Vertical && has_center(&s.first) && !has_center(&s.second) {
                 return Some(&mut s.fraction);
             }
-            if bottom(&s.first) { find(&mut s.first) } else { find(&mut s.second) }
+            match (has_center(&s.first), has_center(&s.second)) {
+                (true, false) => find(&mut s.first),
+                (false, true) => find(&mut s.second),
+                _ => None,
+            }
         }
         let Some(fraction) = self.dock.main.as_mut().and_then(find) else {
             self.bottom_before = None;
@@ -432,7 +477,12 @@ impl CircuitApp {
         let fresh = crate::editor::prefs::Prefs::default();
         self.ed.prefs.activity = fresh.activity;
         self.ed.prefs.side_shown = fresh.side_shown;
-        self.hidden_panels.clear();
+        self.ed.prefs.side_lower = fresh.side_lower;
+        self.ed.prefs.side_split = fresh.side_split;
+        self.side_before = None;
+        self.side_folded = None;
+        self.hidden_bottom = None;
+        self.hidden_right = None;
         self.bottom_before = None;
         let canvases: Vec<Tab> = self.dock.tabs().filter(|t| matches!(t, Tab::Canvas(_))).cloned().collect();
         self.dock = default_layout();
@@ -448,8 +498,7 @@ impl CircuitApp {
         if let Some(key) = tab.side_key()
             && self.ed.prefs.activity.contains(&key)
         {
-            let shown = self.ed.prefs.side_shown.as_deref() == Some(key.as_str());
-            self.ed.prefs.side_shown = (!shown).then_some(key);
+            activity::click_in_side(&mut self.ed.prefs, &key);
             return;
         }
         if self.dock.contains(&tab) {
@@ -459,7 +508,7 @@ impl CircuitApp {
             }
             return;
         }
-        place_panel(&mut self.dock, tab);
+        self.show_panel(tab);
     }
 
     /// The Bot Settings tab shows the settings as they are after undo or redo.
@@ -504,7 +553,7 @@ impl CircuitApp {
             // One that is an icon in the activity bar shows in the side bar.
             let in_bar = tab.side_key().is_some_and(|k| self.ed.prefs.activity.contains(&k));
             match (open, self.dock.contains(&tab)) {
-                (true, false) if in_bar || self.hidden_panels.contains(&tab) => {}
+                (true, false) if in_bar || self.is_panel_hidden(&tab) => {}
                 (true, false) => place_panel(&mut self.dock, tab),
                 (false, true) => {
                     self.dock.remove(&tab);

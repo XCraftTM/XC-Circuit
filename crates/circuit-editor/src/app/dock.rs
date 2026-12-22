@@ -390,13 +390,227 @@ pub(super) fn side_view_ui(
     }
 }
 
-/// Where the main area is: the whole layout, or (with a column of Workspaces
-/// and the like on the left) its right part. New areas for panels split
-/// this, not the column.
-fn main_part(main: &Node<Tab>) -> Vec<bool> {
+/// Where the main area is: the whole layout, or (with a column of panels
+/// split off the left of the center) its right part. New areas for panels split
+/// this, not the left column.
+pub(super) fn main_part(main: &Node<Tab>) -> Vec<bool> {
+    let is_left_col = |n: &Node<Tab>| !has_center(n) && n.leaves().iter().all(|l| l.tabs.iter().all(|t| t.side() == Side::Left));
     match main {
-        Node::Split(s) if s.dir == Dir::Horizontal && matches!(&*s.first, Node::Leaf(l) if l.tabs.iter().all(|t| t.side() == Side::Left)) => vec![true],
+        Node::Split(s) if s.dir == Dir::Horizontal && (is_left_col(&s.first) || (!has_center(&s.first) && has_center(&s.second))) => vec![true],
         _ => Vec::new(),
+    }
+}
+
+/// One extracted Bottom (`Dir::Vertical`) or Right (`Dir::Horizontal`) dock
+/// split slice so collapsing and expanding restores exact nested splits,
+/// fractions, pixel extents, active tabs, and outer/inner nesting order.
+#[derive(Clone, Debug)]
+pub(super) struct SavedSlice {
+    pub(super) node: Node<Tab>,
+    pub(super) fraction: f32,
+    /// Pixel extent of the collapsed slice when hidden, so resizing the window
+    /// or toggling the left sidebar while hidden keeps the panel's original width/height.
+    pub(super) size_px: Option<f32>,
+    /// Whether this slice wrapped the orthogonal region (e.g. Bottom spanning under Right).
+    pub(super) outer: bool,
+}
+
+/// Snapshot of a collapsed Bottom (`Dir::Vertical`) or Right (`Dir::Horizontal`)
+/// dock region (usually one slice, or several when the user split the same edge
+/// multiple times against the canvas).
+#[derive(Clone, Debug)]
+pub(super) struct SavedRegion {
+    /// Stored outermost-first (extraction order); restored innermost-first.
+    pub(super) slices: Vec<SavedSlice>,
+}
+
+impl SavedRegion {
+    pub(super) fn single(node: Node<Tab>, fraction: f32, outer: bool) -> Self {
+        Self { slices: vec![SavedSlice { node, fraction, size_px: None, outer }] }
+    }
+
+    pub(super) fn contains(&self, tab: &Tab) -> bool {
+        self.slices.iter().any(|s| s.node.leaves().iter().any(|l| l.tabs.contains(tab)))
+    }
+
+    pub(super) fn has_inner(&self) -> bool {
+        self.slices.iter().any(|s| !s.outer)
+    }
+
+    pub(super) fn prune(self, keep: &impl Fn(&Tab) -> bool) -> Option<Self> {
+        let slices: Vec<SavedSlice> = self.slices.into_iter().filter_map(|s| Some(SavedSlice { node: prune_tabs(s.node, keep)?, ..s })).collect();
+        (!slices.is_empty()).then_some(Self { slices })
+    }
+}
+
+fn node_rect(node: &Node<Tab>) -> egui::Rect {
+    match node {
+        Node::Leaf(l) => l.rect,
+        Node::Split(s) => s.rect,
+    }
+}
+
+/// Propagates `rect` down a dock subtree using each split's fraction so
+/// immediate back-to-back collapse/expand operations never read stale rects.
+fn sync_rects(node: &mut Node<Tab>, rect: egui::Rect) {
+    if !rect.is_finite() || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    match node {
+        Node::Leaf(l) => l.rect = rect,
+        Node::Split(s) => {
+            s.rect = rect;
+            let (a, b) = match s.dir {
+                Dir::Horizontal => {
+                    let x = rect.left() + rect.width() * s.fraction;
+                    (egui::Rect::from_min_max(rect.min, egui::pos2(x, rect.bottom())), egui::Rect::from_min_max(egui::pos2(x, rect.top()), rect.max))
+                }
+                Dir::Vertical => {
+                    let y = rect.top() + rect.height() * s.fraction;
+                    (egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), y)), egui::Rect::from_min_max(egui::pos2(rect.left(), y), rect.max))
+                }
+            };
+            sync_rects(&mut s.first, a);
+            sync_rects(&mut s.second, b);
+        }
+    }
+}
+
+/// Whether `node` has a panel region split off the right (`Dir::Horizontal`) or
+/// bottom (`Dir::Vertical`) of the center area.
+pub(super) fn has_region(node: &Node<Tab>, dir: Dir) -> bool {
+    let Node::Split(s) = node else { return false };
+    if s.dir == dir && has_center(&s.first) && !has_center(&s.second) {
+        return true;
+    }
+    match (has_center(&s.first), has_center(&s.second)) {
+        (true, false) => has_region(&s.first, dir),
+        (false, true) => has_region(&s.second, dir),
+        _ => false,
+    }
+}
+
+fn other_dir(dir: Dir) -> Dir {
+    match dir {
+        Dir::Horizontal => Dir::Vertical,
+        Dir::Vertical => Dir::Horizontal,
+    }
+}
+
+/// Extracts and removes all Bottom (`Dir::Vertical`) or Right (`Dir::Horizontal`)
+/// panel subtrees from `slot`, replacing each split with its center-holding `first` branch.
+pub(super) fn take_region(slot: &mut Option<Node<Tab>>, dir: Dir, other_hidden: Option<&SavedRegion>) -> Option<SavedRegion> {
+    fn take_one(node: &mut Node<Tab>, dir: Dir, other_hidden: Option<&SavedRegion>) -> Option<SavedSlice> {
+        let matches_here = matches!(node, Node::Split(s) if s.dir == dir && has_center(&s.first) && !has_center(&s.second));
+        if matches_here {
+            let dummy = Node::leaf(Vec::new());
+            let Node::Split(s) = std::mem::replace(node, dummy) else { unreachable!() };
+            let outer = has_region(&s.first, other_dir(dir)) || other_hidden.is_some_and(SavedRegion::has_inner);
+            let total = if dir == Dir::Horizontal { s.rect.width() } else { s.rect.height() };
+            let size_px = (total.is_finite() && total > 10.0).then_some(total * (1.0 - s.fraction));
+            *node = *s.first;
+            return Some(SavedSlice { node: *s.second, fraction: s.fraction, size_px, outer });
+        }
+        let Node::Split(s) = node else { return None };
+        match (has_center(&s.first), has_center(&s.second)) {
+            (true, false) => take_one(&mut s.first, dir, other_hidden),
+            (false, true) => take_one(&mut s.second, dir, other_hidden),
+            _ => None,
+        }
+    }
+    let main = slot.as_mut()?;
+    let root_rect = node_rect(main);
+    let mut slices = Vec::new();
+    while let Some(slice) = take_one(main, dir, other_hidden) {
+        slices.push(slice);
+    }
+    if slices.is_empty() {
+        return None;
+    }
+    sync_rects(main, root_rect);
+    Some(SavedRegion { slices })
+}
+
+/// Removes tabs that don't satisfy `keep` from a saved dock subtree, collapsing
+/// empty leaves and single-child splits while keeping remaining split ratios intact.
+pub(super) fn prune_tabs(node: Node<Tab>, keep: &impl Fn(&Tab) -> bool) -> Option<Node<Tab>> {
+    match node {
+        Node::Leaf(mut l) => {
+            let active_tab = l.active_tab().cloned();
+            l.tabs.retain(keep);
+            if l.tabs.is_empty() {
+                return None;
+            }
+            l.active = active_tab.and_then(|t| l.tabs.iter().position(|x| x == &t)).unwrap_or_else(|| l.active.min(l.tabs.len() - 1));
+            Some(Node::Leaf(l))
+        }
+        Node::Split(s) => match (prune_tabs(*s.first, keep), prune_tabs(*s.second, keep)) {
+            (Some(a), Some(b)) => Some(Node::Split(circuit_dock::Split {
+                dir: s.dir,
+                fraction: s.fraction,
+                first: Box::new(a),
+                second: Box::new(b),
+                rect: egui::Rect::NOTHING,
+            })),
+            (Some(one), None) | (None, Some(one)) => Some(one),
+            (None, None) => None,
+        },
+    }
+}
+
+/// Re-attaches a saved Bottom (`Dir::Vertical`) or Right (`Dir::Horizontal`)
+/// region into `dock.main` with its exact internal splits, active tabs, sizes,
+/// and outer/inner nesting relative to the orthogonal region.
+pub(super) fn restore_region(dock: &mut Dock<Tab>, dir: Dir, saved: SavedRegion, dock_size: Option<egui::Vec2>) {
+    let focus_tab = saved.slices.first().and_then(|s| s.node.leaves().first().and_then(|l| l.active_tab()).cloned());
+    for slice in saved.slices.into_iter().rev() {
+        let Some(main) = dock.main.as_mut() else {
+            dock.main = Some(slice.node);
+            continue;
+        };
+        let root_rect = node_rect(main);
+        let path = main_part(main);
+        let Some(mut target) = main.at_mut(&path) else { continue };
+        if !slice.outer {
+            let orth = other_dir(dir);
+            while matches!(target, Node::Split(s) if s.dir == orth && has_center(&s.first) && !has_center(&s.second)) {
+                if let Node::Split(s) = target {
+                    target = &mut s.first;
+                }
+            }
+        }
+        let target_rect = node_rect(target);
+        let rect_extent = match dir {
+            Dir::Horizontal => target_rect.width(),
+            Dir::Vertical => target_rect.height(),
+        };
+        let container_extent = if rect_extent.is_finite() && rect_extent > 40.0 {
+            Some(rect_extent)
+        } else {
+            dock_size.map(|sz| if dir == Dir::Horizontal { sz.x } else { sz.y }).filter(|v| v.is_finite() && *v > 40.0)
+        };
+        let fraction = match (slice.size_px, container_extent) {
+            (Some(px), Some(total)) => (1.0 - px / total).clamp(0.05, 0.95),
+            _ => slice.fraction.clamp(0.05, 0.95),
+        };
+        let dummy = Node::leaf(Vec::new());
+        let mut old = std::mem::replace(target, dummy);
+        if let Some(total) = container_extent {
+            let shrunk = total * (1.0 - fraction);
+            let grow = if dir == Dir::Horizontal { egui::vec2(-shrunk, 0.0) } else { egui::vec2(0.0, -shrunk) };
+            keep_panel_sizes(&mut old, grow);
+        }
+        *target = Node::Split(circuit_dock::Split {
+            dir,
+            fraction,
+            first: Box::new(old),
+            second: Box::new(slice.node),
+            rect: target_rect,
+        });
+        sync_rects(main, root_rect);
+    }
+    if let Some(tab) = focus_tab {
+        dock.focus(&tab);
     }
 }
 
@@ -425,9 +639,16 @@ pub(super) fn keep_panel_sizes(node: &mut Node<Tab>, grow: egui::Vec2) {
     keep_panel_sizes(&mut s.second, grow_second);
 }
 
+/// Whether `tab` is a main center document/editor tab (canvas, builder, settings
+/// page …) rather than a dockable side/bottom/right panel (including `Git`,
+/// `Live` and `Host` when dragged into a side/bottom split).
+fn is_center_tab(tab: &Tab) -> bool {
+    tab.side() == Side::Center && tab.side_key().is_none()
+}
+
 /// Whether a part of the layout holds canvases (or other middle tabs).
 pub(super) fn has_center(node: &Node<Tab>) -> bool {
-    node.leaves().iter().any(|l| l.tabs.iter().any(|t| t.side() == Side::Center))
+    node.leaves().iter().any(|l| l.tabs.iter().any(is_center_tab))
 }
 
 /// The tour's reduced window: canvas, Inspector and Console only.

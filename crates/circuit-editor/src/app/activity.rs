@@ -441,6 +441,8 @@ impl CircuitApp {
                 tidy_side(&mut self.ed.prefs);
             }
             close_tabs(&mut self.dock, |t| *t == tab);
+            self.hidden_bottom = self.hidden_bottom.take().and_then(|r| r.prune(&|t| *t != tab));
+            self.hidden_right = self.hidden_right.take().and_then(|r| r.prune(&|t| *t != tab));
             return;
         }
         match (&tab, key) {
@@ -470,6 +472,16 @@ impl CircuitApp {
                 self.ed.prefs.side_shown = Some(key);
                 tidy_side(&mut self.ed.prefs);
             }
+            return;
+        }
+        if self.hidden_bottom.as_ref().is_some_and(|r| r.contains(&tab)) {
+            self.toggle_part(WindowPart::Bottom);
+            self.dock.focus(&tab);
+            return;
+        }
+        if self.hidden_right.as_ref().is_some_and(|r| r.contains(&tab)) {
+            self.toggle_part(WindowPart::Right);
+            self.dock.focus(&tab);
             return;
         }
         match self.dock.contains(&tab) {

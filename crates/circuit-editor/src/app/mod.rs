@@ -239,15 +239,16 @@ pub struct CircuitApp {
     dock_before_start: Option<Dock<Tab>>,
     /// The start window's page in view.
     start_page: start::Page,
-    /// The panels hidden with their part of the window (the title bar's
-    /// buttons), to show again; and what the side bar showed.
-    hidden_panels: Vec<Tab>,
+    /// The panel regions hidden with the title bar's layout buttons, with their
+    /// full split subtrees so reopening restores the exact layout.
+    hidden_bottom: Option<SavedRegion>,
+    hidden_right: Option<SavedRegion>,
     /// What happened that is worth a look: the corner's cards and the bell's list.
     notices: notices::Notices,
     /// The bottom panels fill the window: how much of it the workspaces
     /// had before, to give back.
     bottom_before: Option<f32>,
-    side_before: Option<String>,
+    side_before: Option<chrome::SavedSide>,
     /// With two views in the side bar: the one folded away to its heading
     /// (true: the lower one).
     side_folded: Option<bool>,
@@ -514,7 +515,8 @@ impl CircuitApp {
             dock_before_tour: None,
             dock_before_start: None,
             start_page: Default::default(),
-            hidden_panels: Vec::new(),
+            hidden_bottom: None,
+            hidden_right: None,
             notices: Default::default(),
             bottom_before: None,
             side_before: None,
