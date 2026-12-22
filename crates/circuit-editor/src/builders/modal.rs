@@ -992,19 +992,26 @@ fn input_preview(ui: &mut Ui, input: &Value, width: f32) {
                 p => p.to_string(),
             };
             let dyn_opts = text_of(input, "options_from").trim();
+            let box_w = (width - 22.0).max(80.0);
             Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(4).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
-                ui.set_width(width - 22.0);
+                ui.set_width(box_w);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(placeholder).size(13.5).color(discord::MUTED));
-                    if !dyn_opts.is_empty() {
-                        ui.label(RichText::new(format!("· {dyn_opts}")).size(11.5).italics().color(discord::LINK));
-                    }
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let text_w = (box_w - 18.0).max(40.0);
+                    ui.allocate_ui_with_layout(vec2(text_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(placeholder).size(13.5).color(discord::MUTED)).truncate());
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(10.0, 6.0), egui::Sense::hover());
                         ui.painter().add(egui::Shape::convex_polygon(vec![r.left_top(), r.right_top(), r.center_bottom()], discord::TEXT, Stroke::NONE));
                     });
                 });
             });
+            if !dyn_opts.is_empty() {
+                ui.allocate_ui_with_layout(vec2(width.max(102.0), 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(tf!("Dynamic options from {source}", source = dyn_opts)).size(11.0).italics().color(discord::LINK)).truncate());
+                });
+            }
         }
         _ => {}
     }

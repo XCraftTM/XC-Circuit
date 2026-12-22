@@ -1532,18 +1532,30 @@ fn preview_select(ui: &mut Ui, s: &Value, width: f32) {
         p => p.to_string(),
     };
     let dyn_opts = text_of(s, "options_from").trim();
-    Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(4).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
-        ui.set_width(width.min(400.0) - 26.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(placeholder).size(13.5).color(discord::MUTED));
-            if !dyn_opts.is_empty() {
-                ui.label(RichText::new(format!("· {dyn_opts}")).size(11.5).italics().color(discord::LINK));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(10.0, 6.0), egui::Sense::hover());
-                ui.painter().add(egui::Shape::convex_polygon(vec![r.left_top(), r.right_top(), r.center_bottom()], discord::TEXT, Stroke::NONE));
+    let outer_w = width.clamp(106.0, 400.0);
+    let box_w = outer_w - 26.0;
+    ui.vertical(|ui| {
+        ui.set_max_width(outer_w);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(4).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+            ui.set_width(box_w);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let text_w = (box_w - 18.0).max(40.0);
+                ui.allocate_ui_with_layout(vec2(text_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(placeholder).size(13.5).color(discord::MUTED)).truncate());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 6.0), egui::Sense::hover());
+                    ui.painter().add(egui::Shape::convex_polygon(vec![r.left_top(), r.right_top(), r.center_bottom()], discord::TEXT, Stroke::NONE));
+                });
             });
         });
+        if !dyn_opts.is_empty() {
+            ui.allocate_ui_with_layout(vec2(outer_w, 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(tf!("Dynamic options from {source}", source = dyn_opts)).size(11.0).italics().color(discord::LINK)).truncate());
+            });
+        }
     });
 }
 

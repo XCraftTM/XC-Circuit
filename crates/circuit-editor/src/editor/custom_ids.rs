@@ -43,6 +43,9 @@ pub struct Ids {
     pub handlers: Vec<Handler>,
     /// Kinds with ids that are connected or hold ${…}: not known before the bot runs.
     pub unknown: BTreeSet<&'static str>,
+    /// Dynamic custom-id prefixes (e.g. from `buttons_from` or `Buttons from List`)
+    /// offered as dropdown suggestions without triggering "unhandled" warnings.
+    pub extra_suggestions: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
 fn kind_of(name: &str) -> Option<&'static str> {
@@ -72,9 +75,23 @@ fn collect_with(project: &Project, reg: &Registry, hidden: &mut dyn FnMut(&str, 
         for (node_id, node) in &ws.nodes {
             let Some(def) = reg.block(&node.block) else { continue };
             // Only blocks with ids to give or wait for are looked at closer.
-            let matters = def.fields.values().any(|f| f.custom_id_of.is_some() || f.suggest.is_some() || matches!(f.type_name.as_str(), "layout" | "modal"));
+            let is_dynamic_buttons = def.id == "discord.buttons_from_list";
+            let matters = is_dynamic_buttons || def.fields.values().any(|f| f.custom_id_of.is_some() || f.suggest.is_some() || matches!(f.type_name.as_str(), "layout" | "modal"));
             if !matters {
                 continue;
+            }
+            if is_dynamic_buttons {
+                let style_wired = ws.links_into(node_id, "style").next().is_some();
+                let style = node.values.get("style").and_then(Value::as_str).unwrap_or("primary");
+                if style_wired || style != "link" {
+                    ids.unknown.insert(BUTTON);
+                    if ws.links_into(node_id, "idPrefix").next().is_none() {
+                        let prefix = node.values.get("idPrefix").and_then(Value::as_str).unwrap_or("btn:").trim();
+                        if !prefix.is_empty() && !prefix.contains("${") {
+                            ids.extra_suggestions.entry(BUTTON).or_default().insert(prefix.to_string());
+                        }
+                    }
+                }
             }
             let hidden = hidden(ws_key, ws, node_id);
             for (key, f) in def.fields.iter().filter(|(k, _)| !hidden.contains(*k)) {
@@ -94,7 +111,13 @@ fn collect_with(project: &Project, reg: &Registry, hidden: &mut dyn FnMut(&str, 
                 match f.type_name.as_str() {
                     "layout" => {
                         if let Some(v) = value {
-                            walk_layout(v.get("components").unwrap_or(&Value::Null), &mut give);
+                            let mut suggest_prefix = |kind: &'static str, prefix: &str| {
+                                let p = prefix.trim();
+                                if !p.is_empty() && !p.contains("${") {
+                                    ids.extra_suggestions.entry(kind).or_default().insert(p.to_string());
+                                }
+                            };
+                            walk_layout(v.get("components").unwrap_or(&Value::Null), &mut give, &mut suggest_prefix);
                         }
                     }
                     "modal" => {
@@ -180,7 +203,7 @@ fn form_inputs(list: &Value, label: Option<&str>, out: &mut Vec<Value>) {
 }
 
 /// Buttons (not links or premium) and menus in a layout, nested ones too.
-fn walk_layout(list: &Value, give: &mut dyn FnMut(&'static str, &str)) {
+fn walk_layout(list: &Value, give: &mut dyn FnMut(&'static str, &str), suggest_prefix: &mut dyn FnMut(&'static str, &str)) {
     for c in list.as_array().into_iter().flatten() {
         let ty = c.get("type").and_then(Value::as_u64).unwrap_or(0);
         let id = c.get("custom_id").and_then(Value::as_str);
@@ -189,10 +212,20 @@ fn walk_layout(list: &Value, give: &mut dyn FnMut(&'static str, &str)) {
             (3 | 5 | 6 | 7 | 8, Some(id)) => give(SELECT, id),
             _ => {}
         }
-        if let Some(a) = c.get("accessory") {
-            walk_layout(&Value::Array(vec![a.clone()]), give);
+        // Dynamic buttons in a row (`buttons_from`) generate custom ids at runtime.
+        if ty == 1 && c.get("buttons_from").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+            let style = c.get("button_style").and_then(Value::as_u64).unwrap_or(1);
+            if style != 5 && style != 6 {
+                give(BUTTON, "${buttons_from}");
+                if let Some(prefix) = c.get("button_id_prefix").and_then(Value::as_str) {
+                    suggest_prefix(BUTTON, prefix);
+                }
+            }
         }
-        walk_layout(c.get("components").unwrap_or(&Value::Null), give);
+        if let Some(a) = c.get("accessory") {
+            walk_layout(&Value::Array(vec![a.clone()]), give, suggest_prefix);
+        }
+        walk_layout(c.get("components").unwrap_or(&Value::Null), give, suggest_prefix);
     }
 }
 
@@ -214,6 +247,9 @@ impl Ids {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for s in &self.sources {
             out.entry(s.kind.to_string()).or_default().insert(s.id.clone());
+        }
+        for (k, set) in &self.extra_suggestions {
+            out.entry((*k).to_string()).or_default().extend(set.iter().cloned());
         }
         out.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
     }
@@ -358,6 +394,55 @@ mod tests {
         let ids = collect(&project, &ed.reg);
         let problems = ids.problems();
         assert!(problems.iter().any(|(_, n, m)| n == "onTypo" && m.contains("no button has the custom id “tiket-close”")), "{problems:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dynamic_button_lists_suppress_false_warnings_and_suggest_prefixes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ed = crate::editor::Editor::new(vec![root.join("plugins")], None).unwrap();
+        let dir = std::env::temp_dir().join(format!("xc-dynamic-custom-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut project = Project::create(&dir, "DynamicIds", "discord-bot").unwrap();
+        let node = |block: &str, values: Value| circuit_core::Node { block: block.into(), values: values.as_object().cloned().unwrap_or_default(), ..Default::default() };
+
+        // 1. Layout Builder row with `buttons_from` marks button ids as runtime-generated
+        //    and suggests its prefix without creating an unhandled-button warning.
+        {
+            let ws = project.workspaces.values_mut().next().unwrap();
+            ws.nodes.insert(
+                "lay".into(),
+                node("discord.build_layout@1", json!({ "layout": { "components": [{ "type": 17, "components": [
+                    { "type": 1, "components": [], "buttons_from": "${actions}", "button_id_prefix": "dyn-action:", "button_style": 1 }
+                ] }] } })),
+            );
+            ws.nodes.insert("onDyn".into(), node("discord.on_button@1", json!({ "customId": "dyn-action:Open Modal", "match": "equals" })));
+        }
+        let ids = collect(&project, &ed.reg);
+        assert!(ids.unknown.contains(BUTTON));
+        assert!(ids.suggestions()[BUTTON].contains(&"dyn-action:".to_string()));
+        assert!(ids.problems().is_empty(), "dynamic layout buttons must not trigger false warnings: {:?}", ids.problems());
+
+        // 2. Standalone `discord.buttons_from_list` does the same for non-link buttons.
+        {
+            let ws = project.workspaces.values_mut().next().unwrap();
+            ws.nodes.shift_remove("lay");
+            ws.nodes.insert("btns".into(), node("discord.buttons_from_list@1", json!({ "style": "secondary", "idPrefix": "dyn-role:" })));
+        }
+        let ids = collect(&project, &ed.reg);
+        assert!(ids.unknown.contains(BUTTON));
+        assert!(ids.suggestions()[BUTTON].contains(&"dyn-role:".to_string()));
+        assert!(ids.problems().is_empty(), "Buttons from List must not trigger false warnings: {:?}", ids.problems());
+
+        // 3. Link-style `discord.buttons_from_list` does NOT generate button custom ids.
+        {
+            let ws = project.workspaces.values_mut().next().unwrap();
+            ws.nodes.get_mut("btns").unwrap().values.insert("style".into(), json!("link"));
+        }
+        let ids = collect(&project, &ed.reg);
+        assert!(!ids.unknown.contains(BUTTON));
+        assert!(ids.problems().iter().any(|(_, n, m)| n == "onDyn" && m.contains("no button has the custom id")), "{:?}", ids.problems());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
