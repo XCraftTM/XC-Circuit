@@ -2,7 +2,13 @@
 
 All notable changes to XC™ Circuit. Versions follow [semantic versioning](https://semver.org); while in Early Access (0.x), a new minor version may change how things work. Projects are upgraded automatically when they open.
 
-## Unreleased
+## 0.5.1
+
+A feature release bringing **Dynamic Lists** across Core blocks, Visual Builders, Discord and Fluxer — wire any live list (roles, channels, database rows, stored data, `Make List`) straight into menus, buttons, embeds, layouts, modals, polls and multi-item actions:
+
+- **Core list shaping**: new **Map List** and **Filter List** blocks plus **List Tools** upgrades (*Sort descending*, *Sort by property*, *Flatten nested lists*, *Page of items*).
+- **Dynamic Visual Builders**: list-driven fields across Embed Builder (`More fields from a list`), Layout Builder (`Options from list`, `Picked from list`, `Buttons from list`, `Pictures from list`, `Repeat for list`) and Modal Builder (`Options from list`, `Picked from list`).
+- **Dynamic Discord & Fluxer blocks + guide**: new **Buttons from List** block, upgraded **Select Menu**, **Create Poll**, multi-role/reaction/tag/welcome/onboarding blocks, and a dedicated [Dynamic lists and components](https://xcrafttm.github.io/XC-Circuit/explanations/dynamic-lists) documentation page.
 
 ### Added
 - **Core list shaping (`Map List`, `Filter List` & `List Tools` upgrades)**: new **Map List** block (`core.map_list`) turns any list into formatted text, plucked properties, Select/Modal options (`{ label, value, description, emoji, default }`), Embed fields (`{ name, value, inline }`), Button data, or custom objects using `${item}`, `${index}` and `${number}`; new **Filter List** block (`core.filter_list`) filters lists by value or property; and **List Tools** adds *Sort descending*, *Sort by property* (e.g. `-xp`), *Flatten nested lists*, and *Page of items* (`"1, 25"`).
@@ -15,6 +21,10 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
   - New **Buttons from List** block (`discord.buttons_from_list`) turns `list<text>`, objects, or Discord roles/channels/members straight into up to 25 buttons ready for **Send Message › Components**.
   - **Select Menu** now skips its untouched `"red | Red / blue | Blue"` placeholder automatically when **Items** is connected, auto-reads Discord entities (`{ name, id }`), adds optional custom property mapping (`labelField`, `valueField`, `descriptionField`, `emojiField`), and adds dynamic **Picked at first** (`defaultValues`) for User/Role/Channel/Mentionable menus.
   - **Create Poll** adds an **Items** list input (skipping untouched `Yes / No` defaults), and **Add Reaction**, **Add Role**, **Remove Role**, **Forum Tags**, **Create Forum Post**, **Send Message** (`stickers`), **Welcome Screen**, **Onboarding**, and Fluxer's **Change Message** & **Give or Take Role** now accept lists directly.
+- **Dynamic lists documentation**: added the new [Dynamic lists and components](https://xcrafttm.github.io/XC-Circuit/explanations/dynamic-lists) explanation page covering list shaping, dynamic builder fields, standalone blocks, accepted input shapes, custom-id handling and a complete `/roles` walkthrough.
+
+### Fixed
+- **Dynamic button custom-id checks & select preview truncation**: `Button Pressed` no longer shows false *"no button has the custom id"* warnings when buttons are generated via `buttons_from` or **Buttons from List** (and suggests configured prefixes in the Custom id dropdown); select menu previews in `Build Layout` and `Show Modal` now truncate placeholders cleanly without clipping the dropdown chevron and display `Dynamic options from ${…}` on its own line below.
 
 ## 0.5.0
 

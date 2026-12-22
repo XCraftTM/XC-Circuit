@@ -6,8 +6,8 @@ description = "Blocks, pin types and the build mode for Discord bots made with d
 
 [engines]
 circuit = "^1.0"
-# Dynamic list inputs inside Embed/Layout/Modal Builders (`ctx.fillValue`) and Buttons from List need XC Circuit 0.6.0 or newer.
-app = "0.6.0"
+# Dynamic list inputs inside Embed/Layout/Modal Builders (`ctx.fillValue`) and Buttons from List need XC Circuit 0.5.1 or newer.
+app = "0.5.1"
 
 [dependencies]
 "xc.core" = "^1.0"
