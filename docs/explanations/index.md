@@ -14,6 +14,7 @@ These pages explain how XC™ Circuit works and why it works that way. Read them
 ## Visual builders & media
 
 - **[Visual builders](./builders)**: Embed Builder, Layout Builder (Components V2), Modal Builder (including Radio Groups, Checkboxes and File Uploads), Slash Commands and Discord JSON.
+- **[Dynamic lists and components](./dynamic-lists)**: wiring live lists into Select Menus, Buttons, Modals, Embeds, Layouts, Polls and multi-item actions, plus Filter List, Map List and List Tools.
 - **[Pictures with Build Canvas](./canvas)**: designing dynamic rank, welcome and profile cards.
 - **[New-post alerts](./alerts)**: YouTube, Twitch, RSS and social alerts.
 - **[Captcha](./captcha)** · **[Transcripts](./transcripts)** · **[Server tools](./server-tools)**: verification captchas, ticket transcripts, and SSH/Docker/RCON/Minecraft blocks.

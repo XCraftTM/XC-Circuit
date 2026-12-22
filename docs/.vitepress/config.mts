@@ -80,6 +80,7 @@ export default defineConfig({
             { text: "Variables and stored data", link: "/explanations/data" },
             { text: "Databases", link: "/explanations/databases" },
             { text: "Visual builders (Embeds, Layouts, Modals)", link: "/explanations/builders" },
+            { text: "Dynamic lists and components", link: "/explanations/dynamic-lists" },
             { text: "Pictures with Build Canvas", link: "/explanations/canvas" },
             { text: "New-post alerts", link: "/explanations/alerts" },
             { text: "Server tools", link: "/explanations/server-tools" },

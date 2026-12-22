@@ -62,4 +62,4 @@ Every builder includes a **JSON** tab holding Discord's exact payload format:
 - During a [Live session](./live), edits made in any builder sync in both directions with teammates using 3-way merging, show a presence banner when someone else is editing the same builder, and respect guest edit permissions.
 - XC Circuit remembers which builders were open (including floating windows) when you close the app or switch projects, so you pick up right where you left off.
 
-For drawing dynamic images (welcome cards, rank cards, profiles), see [Pictures with Build Canvas](./canvas).
+For wiring live lists (roles, channels, database rows, `Map List`, `Filter List`) into any builder or standalone component, see [Dynamic lists and components](./dynamic-lists). For drawing dynamic images (welcome cards, rank cards, profiles), see [Pictures with Build Canvas](./canvas).
