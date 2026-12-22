@@ -11,11 +11,31 @@ const TOOLS = {
   join: ["Join into text", true, "text"],
   reverse: ["Reverse", false, "list"],
   sort: ["Sort", false, "list"],
+  sortDesc: ["Sort descending", false, "list"],
+  sortBy: ["Sort by property", true, "list"],
   unique: ["Remove duplicates", false, "list"],
+  flatten: ["Flatten nested lists", false, "list"],
   random: ["Random item", false, "item"],
   shuffle: ["Shuffle", false, "list"],
   slice: ["First N items", true, "list"],
+  page: ["Page of items", true, "list"],
 };
+
+const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
+
+function readPath(obj, pathStr) {
+  const parts = String(pathStr ?? "")
+    .split(".")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.length) return obj;
+  let cur = obj;
+  for (const seg of parts) {
+    if (cur == null || typeof cur !== "object" || FORBIDDEN.has(seg)) return undefined;
+    cur = cur instanceof Map ? cur.get(seg) : cur[seg];
+  }
+  return cur;
+}
 
 function asList(v, ctx) {
   if (typeof ctx?.util?.asList === "function") return ctx.util.asList(v);
@@ -83,11 +103,40 @@ function parseIntArg(v, label) {
   return n;
 }
 
-function sortList(items) {
+function sortList(items, desc = false) {
+  const factor = desc ? -1 : 1;
   if (items.every((x) => typeof x === "number" && Number.isFinite(x))) {
-    return [...items].sort((a, b) => a - b);
+    return [...items].sort((a, b) => (a - b) * factor);
   }
-  return [...items].sort((a, b) => safeStr(a).localeCompare(safeStr(b)));
+  return [...items].sort((a, b) => safeStr(a).localeCompare(safeStr(b)) * factor);
+}
+
+function sortByProperty(items, spec) {
+  const raw = String(spec ?? "").trim();
+  if (!raw) return sortList(items);
+  const desc = raw.startsWith("-");
+  const path = desc || raw.startsWith("+") ? raw.slice(1).trim() : raw;
+  const factor = desc ? -1 : 1;
+  const keyed = items.map((item, i) => ({ item, i, val: readPath(item, path) }));
+  keyed.sort((a, b) => {
+    const an = typeof a.val === "number" && Number.isFinite(a.val);
+    const bn = typeof b.val === "number" && Number.isFinite(b.val);
+    if (an && bn) return (a.val - b.val) * factor || a.i - b.i;
+    const cmp = safeStr(a.val).localeCompare(safeStr(b.val)) * factor;
+    return cmp || a.i - b.i;
+  });
+  return keyed.map((k) => k.item);
+}
+
+function pageOf(items, spec) {
+  const parts = String(spec ?? "1")
+    .split(/[,/\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const page = Math.max(1, Math.floor(Number(parts[0])) || 1);
+  const size = Math.max(1, Math.floor(Number(parts[1])) || 25);
+  const start = (page - 1) * size;
+  return items.slice(start, start + size);
 }
 
 module.exports = {
@@ -97,7 +146,7 @@ module.exports = {
     name: "List Tools",
     description: "Reads or changes a list: length, first/last, contains, add, remove, join, sort, random …",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "lists",
@@ -111,7 +160,13 @@ module.exports = {
   fields: {
     list: { type: "list<any>", pin: "only", required: true, description: "The list." },
     tool: { type: "select", pin: false, default: "length", choices: Object.fromEntries(Object.entries(TOOLS).map(([k, [l]]) => [k, l])), description: "What to do." },
-    other: { type: "any", default: "", label: "With", description: "The item, position, separator or count, depending on the tool.", show: { tool: Object.keys(TOOLS).filter((k) => TOOLS[k][1]) } },
+    other: {
+      type: "any",
+      default: "",
+      label: "With",
+      description: "The item, position, separator, property name (use -prop for descending), count, or page (\"1, 25\"), depending on the tool.",
+      show: { tool: Object.keys(TOOLS).filter((k) => TOOLS[k][1]) },
+    },
   },
   outputs: {
     result: { type: "any", description: "The result." },
@@ -136,7 +191,10 @@ module.exports = {
       join: () => l.map((x) => safeStr(x)).join(other === undefined || other === null ? ", " : safeStr(other)),
       reverse: () => [...l].reverse(),
       sort: () => sortList(l),
+      sortDesc: () => sortList(l, true),
+      sortBy: () => sortByProperty(l, other),
       unique: () => [...new Set(l)],
+      flatten: () => l.flat(1),
       random: () => (l.length ? l[Math.floor(Math.random() * l.length)] : undefined),
       shuffle: () => shuffleList(l, ctx),
       slice: () => {
@@ -144,6 +202,7 @@ module.exports = {
         if (count < 0) throw new Error(`Count must be 0 or more, not "${other}"`);
         return l.slice(0, count);
       },
+      page: () => pageOf(l, other),
     };
     if (!Object.prototype.hasOwnProperty.call(handlers, tool)) {
       throw new Error(`Unknown list tool "${tool}"`);

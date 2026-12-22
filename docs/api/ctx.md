@@ -154,13 +154,14 @@ Reads the block's inputs again. Loops whose condition changes while they run (Lo
 
 `{ name, mode, settings, data }`: the project's name, build mode, settings (without secrets) and data, such as `data.slashCommands`. `settings.databases` lists the databases (without passwords).
 
-## fill
+## fill · fillValue
 
 ```js
 ctx.fill("Hello ${name}!", { name: "Alex" })
+ctx.fillValue("${items}", fields)   // returns the real array / object, not a string
 ```
 
-Fills `${…}` in a text the way text fields are filled: from the event, run variables, earlier outputs and the names you pass.
+`ctx.fill` fills `${…}` in a text the way text fields are filled: from the event, run variables, earlier outputs and the names you pass. `ctx.fillValue` works the same way, except a text that is a single `${…}` expression gives its actual JavaScript value (such as a list, object or number) instead of turning it into text.
 
 ## db
 

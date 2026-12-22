@@ -114,6 +114,8 @@ export interface Ctx {
   signal: { emit(name: string, data?: unknown): void };
   /** Fills ${…} in a text like text fields are filled: from the event, run variables, earlier outputs and `vars`. */
   fill(text: string, vars?: Record<string, unknown>): string;
+  /** Evaluates a single ${…} to its real value (list, object, number …), or fills text templates otherwise. */
+  fillValue(text: string, vars?: Record<string, unknown>): any;
   /** The outputs of the event that started this run. */
   event: Record<string, unknown> | undefined;
   /** The block's own field values as filled in (without connected values). */

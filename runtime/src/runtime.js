@@ -445,6 +445,15 @@ class Runtime {
         }
         return fillTemplate(String(text ?? ""), run, ownFields, { ...placed, ...vars });
       },
+      /** Evaluates a single ${…} to its actual JS value (list, object, number …), or fills text templates otherwise. */
+      fillValue: (text, vars) => {
+        const placed = resolved ? resolved.placed : {};
+        const ownFields = resolved ? resolved.fields : {};
+        if (!vars || (resolved && vars === resolved.fields)) {
+          return fillValue(String(text ?? ""), run, ownFields, placed);
+        }
+        return fillValue(String(text ?? ""), run, ownFields, { ...placed, ...vars });
+      },
     };
     for (const [id, api] of rt.libs) ctx[id] = api;
     return ctx;
