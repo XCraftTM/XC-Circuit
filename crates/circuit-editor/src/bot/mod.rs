@@ -88,8 +88,11 @@ pub fn format_ms(ms: f64) -> String {
 pub struct ExportDraft {
     dir: PathBuf,
     include_token: bool,
+    include_files: bool,
+    include_data: bool,
     install: bool,
     token_saved: bool,
+    is_v3: bool,
     name: String,
     pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
 }
@@ -130,22 +133,28 @@ impl BotUi {
     pub fn start(&mut self, ed: &mut Editor, ctx: &egui::Context) {
         let Some(project) = &ed.project else { return };
         let mode = ed.mode();
+        let token_env = ed.token_env();
         let bundle = match build_bundle(project, &ed.reg, mode) {
             Ok(b) => b,
             Err(e) => return ed.log(Level::Error, format!("Could not prepare the bot: {e:#}")),
         };
         let mut env = Vec::new();
         for (key, _) in settings::secret_keys(ed) {
-            if let Some(v) = secrets::get(&project.root, &key) {
+            if let Some(v) = secrets::get_bot(&project.root, token_env, &key) {
                 env.push((format!("XC_SECRET_{}", key.to_uppercase()), v));
             }
         }
+        let (run_dir, data_dir) = if !project.is_legacy_layout() {
+            (project.root.clone(), project.data_dir())
+        } else {
+            (project.root.join(".circuit").join("run"), project.data_dir())
+        };
         let cfg = SessionConfig {
             bundle: bundle.value,
             dependencies: bundle.dependencies,
             packages_dir: app_data_dir().join("packages"),
-            run_dir: project.root.join(".circuit").join("run"),
-            data_dir: project.root.join(".circuit").join("data"),
+            run_dir,
+            data_dir,
             env,
         };
         let name = project.meta.name.clone();
@@ -311,8 +320,18 @@ impl BotUi {
         let Some(project) = &ed.project else { return };
         let folder = circuit_runner::export::folder_name(&project.meta.name);
         let base = dirs::document_dir().unwrap_or_else(|| project.root.clone()).join("XC Circuit Exports");
-        let token_saved = secrets::get(&project.root, "token").is_some();
-        self.export = Some(ExportDraft { dir: base.join(folder), include_token: token_saved, install: true, token_saved, name: project.meta.name.clone(), pick: None });
+        let token_saved = secrets::get_bot(&project.root, ed.token_env(), "token").is_some();
+        self.export = Some(ExportDraft {
+            dir: base.join(folder),
+            include_token: token_saved,
+            include_files: true,
+            include_data: false,
+            install: true,
+            token_saved,
+            is_v3: !project.is_legacy_layout(),
+            name: project.meta.name.clone(),
+            pick: None,
+        });
     }
 
     pub fn windows(&mut self, ctx: &egui::Context, ed: &mut Editor) {
@@ -385,6 +404,17 @@ impl BotUi {
             },
             |ui, part| match part {
                 Part::Body => {
+                    if draft.is_v3 {
+                        kit::note(
+                            ui,
+                            &ed.reg.icons,
+                            &theme,
+                            "info",
+                            t!("Already directly runnable"),
+                            t!("Your project folder is already directly runnable with node index.js. Use Export when you want a clean deploy copy without editor files."),
+                        );
+                        ui.add_space(10.0);
+                    }
                     kit::section(ui, &theme, t!("Destination"));
                     kit::field(ui, &theme, t!("Folder"), Some(t!("Created if it doesn't exist. It must be empty, or a folder you exported a bot to before.")), |ui| {
                         ui.horizontal(|ui| {
@@ -409,6 +439,8 @@ impl BotUi {
                     ui.add_enabled_ui(draft.token_saved, |ui| {
                         kit::toggle_row(ui, &theme, &mut draft.include_token, t!("Include the bot token and secrets"), &token_text);
                     });
+                    kit::toggle_row(ui, &theme, &mut draft.include_files, t!("Include project files"), t!("Copies your own files from the project folder (such as config files, images or audio)."));
+                    kit::toggle_row(ui, &theme, &mut draft.include_data, t!("Include saved data"), t!("Copies store.json and SQLite database files into the export folder."));
                     kit::toggle_row(ui, &theme, &mut draft.install, t!("Install npm packages now"), t!("Runs npm install in the folder so it's ready to start. Needs internet."));
 
                     kit::section(ui, &theme, t!("What you get"));
@@ -443,12 +475,14 @@ impl BotUi {
 
     fn run_export(&mut self, ed: &mut Editor, draft: ExportDraft) {
         let Some(project) = &ed.project else { return };
+        let project_root = project.root.clone();
         let bundle = match build_bundle(project, &ed.reg, ed.mode()) {
             Ok(b) => b,
             Err(e) => return ed.log(Level::Error, format!("Export failed: {e:#}")),
         };
         let opts = export_options(ed, draft.include_token, draft.install);
         let dir = draft.dir.clone();
+        let (include_files, include_data) = (draft.include_files, draft.include_data);
         let (tx, rx) = channel();
         self.jobs.push(rx);
         ed.log(Level::Info, format!("Exporting to {} …", dir.display()));
@@ -456,8 +490,19 @@ impl BotUi {
             let mut log = |line: String| {
                 let _ = tx.send((Level::Info, line));
             };
-            match circuit_runner::export(&dir, &bundle, &opts, &mut log) {
-                Ok(()) => {
+            let res = (|| -> anyhow::Result<usize> {
+                circuit_runner::export(&dir, &bundle, &opts, &mut log)?;
+                if include_files || include_data {
+                    circuit_runner::export::copy_project_extras(&project_root, &dir, include_files, include_data)
+                } else {
+                    Ok(0)
+                }
+            })();
+            match res {
+                Ok(copied) => {
+                    if copied > 0 {
+                        let _ = tx.send((Level::Info, format!("Copied {copied} project files")));
+                    }
                     let _ = tx.send((Level::Success, format!("Exported to {} · start it with: node index.js", dir.display())));
                 }
                 Err(e) => {
@@ -472,18 +517,18 @@ impl BotUi {
 /// mode's other secrets (their values only with `include_secrets`).
 pub(crate) fn export_options(ed: &Editor, include_secrets: bool, install: bool) -> ExportOptions {
     let project = ed.project.as_ref().expect("a project is open");
-    let token = if include_secrets { secrets::get(&project.root, "token") } else { None };
+    let token_env = ed.token_env().to_string();
+    let token = if include_secrets { secrets::get_bot(&project.root, &token_env, "token") } else { None };
     // The mode's other secrets, as lines in .env: with their values when the token goes too.
     let secrets_out = settings::secret_keys(ed)
         .into_iter()
         .filter(|(key, _)| key != "token")
         .map(|(key, label)| ExportSecret {
             env: format!("XC_SECRET_{}", key.to_uppercase()),
-            value: if include_secrets { secrets::get(&project.root, &key) } else { None },
+            value: if include_secrets { secrets::get_bot(&project.root, &token_env, &key) } else { None },
             label,
         })
         .collect();
-    let token_env = ed.mode().map(|m| m.token_env().to_string()).unwrap_or_else(|| "DISCORD_TOKEN".into());
     ExportOptions { name: project.meta.name.clone(), token, token_env, secrets: secrets_out, install }
 }
 

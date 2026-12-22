@@ -112,6 +112,13 @@ impl CircuitApp {
                 if kit::menu_item(ui, t!("Open Project Folder"), None, self.ed.project.is_some()).on_hover_text(t!("Shows the project's files in the system's file manager")).clicked() {
                     self.open_project_folder();
                 }
+                if self.ed.project.as_ref().is_some_and(|p| p.is_legacy_layout())
+                    && kit::menu_item(ui, t!("Upgrade Project Layout…"), None, true)
+                        .on_hover_text(t!("Switch this project to the portable folder layout (index.js, .env and files in the root)"))
+                        .clicked()
+                {
+                    self.upgrade_layout_ask = true;
+                }
                 ui.separator();
                 if kit::menu_item(ui, t!("Settings…"), Some(self.key_label(Hotkey::Settings)), true).clicked() {
                     self.open_settings();

@@ -27,6 +27,12 @@ pub fn settings_of(ed: &Editor) -> Hosting {
     ed.project.as_ref().and_then(|p| p.meta.data.get(DATA_KEY)).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
+/// Whether user files in the project folder are uploaded alongside the bot
+/// (kept as `data.hosting.includeFiles`, defaulting to true).
+fn include_files_of(ed: &Editor) -> bool {
+    ed.project.as_ref().and_then(|p| p.meta.data.get(DATA_KEY)).and_then(|v| v.get("includeFiles")).and_then(serde_json::Value::as_bool).unwrap_or(true)
+}
+
 /// The project's hosting secrets, to use: none while its server isn't the one
 /// saved on this computer (see [`approved`]), so they can't be sent elsewhere.
 fn secrets_of(ed: &Editor) -> Secrets {
@@ -110,6 +116,7 @@ pub struct Outcome {
 /// The Server tab's edits, applied with Save (and before uploading).
 pub struct Draft {
     h: Hosting,
+    include_files: bool,
     /// Typed passwords and keys; empty keeps the saved one.
     password: String,
     password_saved: bool,
@@ -239,6 +246,7 @@ impl HostingUi {
         });
         self.draft = Some(Draft {
             h: h.clone(),
+            include_files: true,
             password: String::new(),
             password_saved: false,
             api_key: String::new(),
@@ -299,6 +307,7 @@ impl HostingUi {
         let s = saved_secrets(ed);
         self.draft = Some(Draft {
             h,
+            include_files: include_files_of(ed),
             password: String::new(),
             password_saved: s.password.is_some(),
             api_key: String::new(),
@@ -332,10 +341,15 @@ impl HostingUi {
     /// The open project's saved secret values, for redacting remote consoles and events.
     fn project_secrets(ed: &Editor) -> Vec<String> {
         let Some(p) = &ed.project else { return Vec::new() };
-        super::settings::secret_keys(ed)
+        let token_env = ed.token_env();
+        let mut out: Vec<String> = super::settings::secret_keys(ed)
             .into_iter()
-            .filter_map(|(k, _)| secrets::get(&p.root, &k))
-            .collect()
+            .filter_map(|(k, _)| secrets::get_bot(&p.root, token_env, &k))
+            .chain(secrets::all_env_values(&p.root))
+            .collect();
+        out.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        out.dedup();
+        out
     }
 
     pub fn busy(&self) -> Option<&'static str> {
@@ -767,7 +781,10 @@ impl HostingUi {
             }
         }
         let Some(p) = &mut ed.project else { return false };
-        let value = serde_json::to_value(&d.h).unwrap_or_default();
+        let mut value = serde_json::to_value(&d.h).unwrap_or_default();
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("includeFiles".into(), serde_json::Value::Bool(d.include_files));
+        }
         if p.meta.data.get(DATA_KEY) != Some(&value) {
             p.meta.data.insert(DATA_KEY.into(), value);
             ed.edited = true;
@@ -813,7 +830,10 @@ impl HostingUi {
             return;
         }
         let s = secrets_of(ed);
+        let include_files = include_files_of(ed);
         let Some(project) = &ed.project else { return };
+        let project_root = project.root.clone();
+        let is_v3 = !project.is_legacy_layout();
         let bundle = match build_bundle(project, &ed.reg, ed.mode()) {
             Ok(b) => b,
             Err(e) => return ed.log(Level::Error, format!("Could not prepare the bot: {e:#}")),
@@ -842,8 +862,21 @@ impl HostingUi {
             }
             let _forget = Forget(stage.join(".env"));
             let result = (|| {
+                if stage.exists() {
+                    let _ = std::fs::remove_dir_all(&stage);
+                }
                 circuit_runner::export(&stage, &bundle, &opts, &mut log)?;
-                hosting::upload(&stage, &h, &s, &record, &known_hosts(), &mut log)
+                let extras = if include_files {
+                    circuit_runner::export::copy_project_extras(&project_root, &stage, true, false)?;
+                    if is_v3 {
+                        hosting::collect_user_files(&project_root)?
+                    } else {
+                        hosting::collect_user_files(&stage)?.into_iter().filter(|f| f != "README.txt").collect()
+                    }
+                } else {
+                    Vec::new()
+                };
+                hosting::upload_with_files(&stage, &h, &s, &record, &known_hosts(), &extras, &mut log)
             })();
             let said = match result {
                 Ok(up) if up.sent.is_empty() => Ok(tf!("Nothing new to upload to {place}: it has this version already.", place = where_to)),
@@ -1108,6 +1141,13 @@ impl HostingUi {
                             &mut d.h.include_token,
                             t!("Send the bot token"),
                             &tf!("Uploads .env with {variable} and the other secrets, so the bot can log in there. Turn it off to fill in .env on the remote yourself.", variable = token_env),
+                        );
+                        kit::toggle_row(
+                            ui,
+                            &theme,
+                            &mut d.include_files,
+                            t!("Upload project files"),
+                            t!("Also uploads your own files from the project folder (such as config files, images or audio). Stored data (store.json, databases) and .env are handled separately."),
                         );
                         if d.h.kind.is_panel() {
                             kit::toggle_row(

@@ -41,7 +41,7 @@ impl Profile {
         let root = root.to_path_buf();
         // The token too is read there: the credential store can be slow.
         std::thread::spawn(move || {
-            let profile = match circuit_runner::secrets::get(&root, "token") {
+            let profile = match circuit_runner::secrets::get_bot(&root, "DISCORD_TOKEN", "token") {
                 Some(token) => load(&token).map(Some).map_err(|e| format!("{e:#}")),
                 None => Ok(None),
             };

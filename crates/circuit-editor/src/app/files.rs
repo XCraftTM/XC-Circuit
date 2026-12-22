@@ -3,18 +3,22 @@
 use super::*;
 
 /// A new project at `dir` from a template folder: its workspaces, slash
-/// commands and settings, under the folder's name.
+/// commands and settings, under the folder's name. Always writes layout 3.
 pub(super) fn create_from_template(template: &Path, dir: &Path, name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(!circuit_core::project::is_project(dir), "there is already a project in that folder");
     let mut project = Project::load(template)?;
     project.root = dir.to_path_buf();
     project.meta.name = name.to_string();
+    project.meta.layout = circuit_core::project::LAYOUT;
+    project.converted_from = None;
     // A project of its own, not the template again.
     project.meta.id = circuit_core::project::new_id();
     project.save()?;
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
-        std::fs::write(ignore, ".circuit/\n")?;
+        std::fs::write(ignore, circuit_core::project::LAYOUT3_GITIGNORE)?;
+    } else {
+        circuit_core::project::ensure_layout3_gitignore(dir)?;
     }
     Ok(())
 }
@@ -57,23 +61,76 @@ pub(super) fn writable_example(examples: &Path) -> Option<PathBuf> {
     if circuit_core::project::is_project(&to) {
         return Some(to);
     }
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(to)?;
         for e in std::fs::read_dir(from)? {
             let e = e?;
-            let name = e.file_name();
-            if name == ".circuit" {
+            let ft = e.file_type()?;
+            if ft.is_symlink() {
                 continue;
             }
-            if e.file_type()?.is_dir() {
-                copy(&e.path(), &to.join(&name))?;
-            } else {
-                std::fs::copy(e.path(), to.join(&name))?;
+            let dst = to.join(e.file_name());
+            if ft.is_dir() {
+                copy_tree(&e.path(), &dst)?;
+            } else if ft.is_file() {
+                std::fs::copy(e.path(), dst)?;
             }
         }
         Ok(())
     }
-    match copy(&from, &to) {
+    fn copy_example_root(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let ft = e.file_type()?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = e.file_name();
+            let lossy = name.to_string_lossy();
+            let lower = lossy.to_ascii_lowercase();
+            // Never copy secrets, runtime data, node_modules or git metadata.
+            if lower == ".git"
+                || lower == "node_modules"
+                || lower == "store.json"
+                || lower == ".env"
+                || (lower.starts_with(".env.") && lower != ".env.example")
+                || lower.ends_with(".db")
+                || lower.ends_with(".db-wal")
+                || lower.ends_with(".db-shm")
+                || lower.ends_with(".sqlite")
+                || lower.ends_with(".sqlite3")
+            {
+                continue;
+            }
+            if name == circuit_core::project::LOCAL_DIR {
+                // Layout 3 keeps shared project files inside `.circuit/`; copy only those
+                // and skip local.json, run/, backups/, assets/, data/ and caches.
+                let src_meta = e.path();
+                let dst_meta = to.join(&name);
+                let v3 = src_meta.join(circuit_core::project::V3_PROJECT_FILE);
+                if v3.is_file() {
+                    std::fs::create_dir_all(&dst_meta)?;
+                    std::fs::copy(&v3, dst_meta.join(circuit_core::project::V3_PROJECT_FILE))?;
+                }
+                for shared_dir in ["workspaces", "commands"] {
+                    let src_sub = src_meta.join(shared_dir);
+                    if src_sub.is_dir() {
+                        copy_tree(&src_sub, &dst_meta.join(shared_dir))?;
+                    }
+                }
+                continue;
+            }
+            let dst = to.join(&name);
+            if ft.is_dir() {
+                copy_tree(&e.path(), &dst)?;
+            } else if ft.is_file() {
+                std::fs::copy(e.path(), dst)?;
+            }
+        }
+        Ok(())
+    }
+    match copy_example_root(&from, &to) {
         Ok(()) => {
             // The user's own project from here on, not the example everyone has.
             let _ = circuit_core::project::give_new_id(&to);

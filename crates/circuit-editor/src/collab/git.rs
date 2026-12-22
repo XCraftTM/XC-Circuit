@@ -77,7 +77,8 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
 /// of the conflict's file.
 fn conflict_words(id: &str, mine: Option<&serde_json::Value>, theirs: Option<&serde_json::Value>) -> String {
     let (file, part) = circuit_sync::conflict_parts(id);
-    let stem = file.trim_start_matches("workspaces/").trim_start_matches("commands/").trim_end_matches(".json");
+    let rel = file.strip_prefix(".circuit/").unwrap_or(file);
+    let stem = rel.trim_start_matches("workspaces/").trim_start_matches("commands/").trim_end_matches(".json");
     let name_of = |v: Option<&serde_json::Value>| v.and_then(|v| v["name"].as_str()).map(str::to_string);
     let workspace = name_of(mine).or_else(|| name_of(theirs)).unwrap_or_else(|| stem.to_string());
     let Some((kind, key)) = part.split_once('/') else {
@@ -1071,7 +1072,7 @@ impl GitUi {
                 if !circuit_core::project::is_project(&to) {
                     // Nothing of the user's: the folder was made just now.
                     let _ = std::fs::remove_dir_all(&to);
-                    anyhow::bail!("That repository holds no XC Circuit project (no circuit.project.json).");
+                    anyhow::bail!("That repository holds no XC Circuit project (no project file).");
                 }
                 Ok(to)
             })()
@@ -1552,13 +1553,14 @@ impl GitUi {
 /// editor, where it belongs, and an icon for it.
 fn changed_words(ed: &Editor, file: &str) -> (String, &'static str, &'static str) {
     let stem = |f: &str| f.rsplit('/').next().unwrap_or(f).trim_end_matches(".json").to_string();
-    if let Some(key) = file.strip_prefix("workspaces/") {
+    let rel = file.strip_prefix(".circuit/").unwrap_or(file);
+    if let Some(key) = rel.strip_prefix("workspaces/") {
         let key = key.trim_end_matches(".json");
         let name = ed.project.as_ref().and_then(|p| p.workspaces.get(key)).map(|w| w.name.clone()).unwrap_or_else(|| key.to_string());
         (name, t!("Workspace"), "workspace")
-    } else if file.starts_with("commands/") {
-        (format!("/{}", stem(file)), t!("Slash command"), "slash")
-    } else if file == circuit_core::project::PROJECT_FILE {
+    } else if rel.starts_with("commands/") {
+        (format!("/{}", stem(rel)), t!("Slash command"), "slash")
+    } else if file == circuit_core::project::PROJECT_FILE || rel == circuit_core::project::V3_PROJECT_FILE {
         (t!("Bot settings").to_string(), t!("Project"), "bolt")
     } else if file.starts_with("plugins/") {
         (stem(file), t!("Plugin"), "plug")
@@ -1600,6 +1602,7 @@ mod tests {
         assert_eq!(conflict_words("workspaces/main.json#notes/n2", Some(&theirs), Some(&mine)), "The note “Test4” in Start: deleted here, changed in the stored version");
         assert_eq!(conflict_words("workspaces/main.json#nodes/4", Some(&mine), Some(&theirs)), "Block #4 (core.log) in Main: changed here and in the stored version, in different ways");
         assert_eq!(conflict_words("workspaces/main.json#name", Some(&mine), Some(&theirs)), "The name of the workspace main: “Main” here, “Start” in the stored version");
+        assert_eq!(conflict_words(".circuit/workspaces/main.json#name", Some(&mine), Some(&theirs)), "The name of the workspace main: “Main” here, “Start” in the stored version");
         assert!(conflict_words("notes.txt", None, None).starts_with("notes.txt: changed here"));
     }
 
@@ -1637,7 +1640,7 @@ mod tests {
         ui.open(&ed);
         wait(&mut ui, &mut ed);
         let state = ui.state.clone().unwrap();
-        assert!(state.remote.as_deref() == Some(stored.as_str()) && state.changed.iter().any(|f| f == "workspaces/main.json"), "{state:?}");
+        assert!(state.remote.as_deref() == Some(stored.as_str()) && state.changed.iter().any(|f| f == ".circuit/workspaces/main.json"), "{state:?}");
         assert_eq!(ui.address, stored, "the address it is stored at shows");
 
         // A webhook address in a block: asked about before anything is stored.
@@ -1663,7 +1666,7 @@ mod tests {
         let nobody = Login::default();
         let them = Who { name: "them".into(), email: "them@example.com".into() };
         let other = Sync::get(&stored, &other_dir, &nobody).unwrap();
-        let file = other_dir.join("workspaces/main.json");
+        let file = other_dir.join(".circuit/workspaces/main.json");
         let rename = |to: &str| {
             let text = std::fs::read_to_string(&file).unwrap();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1683,9 +1686,9 @@ mod tests {
         ed.project.as_mut().unwrap().workspaces["main"].name = "Mine".into();
         ui.fetch(&mut ed);
         wait(&mut ui, &mut ed);
-        assert_eq!(ui.conflicts, ["workspaces/main.json#name"], "{:?}", ui.said);
+        assert_eq!(ui.conflicts, [".circuit/workspaces/main.json#name"], "{:?}", ui.said);
         assert_eq!(ed.project.as_ref().unwrap().workspaces["main"].name, "Mine");
-        ui.keep.insert("workspaces/main.json#name".into(), Side::Theirs);
+        ui.keep.insert(".circuit/workspaces/main.json#name".into(), Side::Theirs);
         ui.fetch(&mut ed);
         wait(&mut ui, &mut ed);
         assert!(ui.conflicts.is_empty(), "{:?}", ui.said);

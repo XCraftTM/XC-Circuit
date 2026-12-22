@@ -322,6 +322,8 @@ mod tests {
             open_project_pick: None,
             plugin_zip_pick: None,
             plugin_replace_ask: None,
+            upgrade_layout_ask: false,
+            upgrade_banner_dismissed: None,
             sessions: Sessions::new(),
             ed,
             dock,
@@ -461,7 +463,8 @@ mod tests {
         let saved_dock = app.dock.clone();
 
         // Remove workspace "tickets" (and its block #2) from disk before restarting.
-        std::fs::remove_file(dir.join("workspaces").join("tickets.json")).unwrap();
+        let tickets_file = app.ed.project.as_ref().unwrap().workspace_path("tickets");
+        std::fs::remove_file(tickets_file).unwrap();
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut ed2 = Editor::new(vec![root.join("plugins")], None).unwrap();
@@ -474,5 +477,62 @@ mod tests {
         assert!(app2.ed.actions.iter().any(|a| matches!(a, Action::OpenWorkspace(_))), "falls back to opening the remaining workspace");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layout_2_upgrades_to_layout_3_with_backup_env_and_runnable_index() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let base = std::env::temp_dir().join(format!("xc-upgrade-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("legacy-bot");
+        std::fs::create_dir_all(dir.join("workspaces")).unwrap();
+        std::fs::create_dir_all(dir.join(".circuit/data/files")).unwrap();
+        std::fs::write(
+            dir.join(circuit_core::project::PROJECT_FILE),
+            serde_json::json!({ "layout": 2, "id": "legacyupgrade01", "name": "Legacy Bot", "mode": "none" }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("workspaces/main.json"),
+            serde_json::json!({
+                "name": "Main",
+                "nodes": {
+                    "1": { "block": "core.on_start@1", "at": [0, 0] },
+                    "2": { "block": "core.log@1", "at": [200, 0], "values": { "message": "upgraded" } }
+                },
+                "links": ["1.next > 2.in"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join(".circuit/data/store.json"), r#"{"global":{"runs":3}}"#).unwrap();
+        std::fs::write(dir.join(".circuit/data/files/notes.txt"), "hello root").unwrap();
+        std::fs::write(dir.join(".circuit/data/files/conflict.txt"), "from-legacy").unwrap();
+        std::fs::write(dir.join("conflict.txt"), "existing-root").unwrap();
+
+        let mut ed = Editor::new(vec![root.join("plugins")], None).unwrap();
+        ed.backups = circuit_core::backup::Backups::new(base.join("backups"));
+        ed.open_project(&dir);
+        assert!(ed.project.as_ref().unwrap().is_legacy_layout(), "starts in layout 2");
+
+        let mut app = bare_app(ed, default_layout());
+        app.perform_layout_upgrade();
+
+        assert!(!app.ed.project.as_ref().unwrap().is_legacy_layout(), "upgraded to layout 3");
+        assert!(dir.join(".circuit/project.json").is_file());
+        assert!(dir.join(".circuit/workspaces/main.json").is_file());
+        assert!(!dir.join(circuit_core::project::PROJECT_FILE).exists(), "legacy project file removed");
+        assert_eq!(std::fs::read_to_string(dir.join("store.json")).unwrap(), r#"{"global":{"runs":3}}"#);
+        assert_eq!(std::fs::read_to_string(dir.join("notes.txt")).unwrap(), "hello root");
+        assert_eq!(std::fs::read_to_string(dir.join("conflict.txt")).unwrap(), "existing-root", "existing root file never overwritten");
+        assert!(dir.join(".circuit/data/files/conflict.txt").is_file(), "conflicting file stays untouched");
+        assert!(dir.join(".env").is_file(), ".env created");
+        assert!(dir.join(".gitignore").is_file(), ".gitignore updated");
+        assert!(dir.join("index.js").is_file() && dir.join("package.json").is_file(), "runnable index.js and package.json written");
+        assert!(app.ed.backups.list(&dir).iter().any(|s| s.info.reason == "Before layout upgrade"), "backup created before upgrade");
+        assert!(app.ed.notes.iter().any(|(lvl, msg)| *lvl == Level::Success && msg.contains("store.json")), "success notice: {:?}", app.ed.notes);
+        assert!(app.ed.notes.iter().any(|(lvl, msg)| *lvl == Level::Warn && msg.contains("conflict.txt")), "skipped-file warning notice: {:?}", app.ed.notes);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

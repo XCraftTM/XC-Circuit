@@ -13,6 +13,7 @@ pub enum Cmd {
     OpenRecent(std::path::PathBuf),
     CloseProject,
     OpenProjectFolder,
+    UpgradeProjectLayout,
     ReopenTab,
     Save,
     ReloadPlugins,

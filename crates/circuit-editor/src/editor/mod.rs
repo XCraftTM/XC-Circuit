@@ -515,13 +515,37 @@ impl Editor {
         crate::app::watchdog::mark("saving the project");
         let Some(project) = self.project.as_mut() else { return };
         let copy = project.take_save();
+        let runnable = if !copy.is_legacy_layout() {
+            let mode = self.mode();
+            let token_env = mode.map(|m| m.token_env().to_string()).unwrap_or_else(|| "DISCORD_TOKEN".into());
+            match circuit_runner::build_bundle(&copy, &self.reg, mode) {
+                Ok(bundle) => Some(Ok((bundle, token_env))),
+                Err(e) => Some(Err(format!("{e:#}"))),
+            }
+        } else {
+            None
+        };
+        let Some(project) = self.project.as_ref() else { return };
         self.history.track(project, true);
         self.history.mark_saved();
         self.edited = false;
         let id = self.saver.next_id();
         self.last_save = id;
         let backup = self.prefs.backups.then_some((self.prefs.backup_keep, self.prefs.backup_days));
-        self.saver.send(saver::Job::Save { id, project: copy, backups: self.backups.clone(), backup });
+        self.saver.send(saver::Job::Save { id, project: copy, backups: self.backups.clone(), backup, runnable });
+    }
+
+    /// Writes `index.js` and `package.json` synchronously for a layout 3 project
+    /// (used right after creating a new project or upgrading its layout).
+    pub fn write_runnable_now(&self) -> Result<(), String> {
+        let Some(project) = &self.project else { return Ok(()) };
+        if project.is_legacy_layout() {
+            return Ok(());
+        }
+        let mode = self.mode();
+        let token_env = self.token_env();
+        let bundle = circuit_runner::build_bundle(project, &self.reg, mode).map_err(|e| format!("{e:#}"))?;
+        circuit_runner::export::write_runnable_project(&project.root, &bundle, &project.meta.name, token_env).map_err(|e| format!("{e:#}"))
     }
 
     /// The builders open, by kind and number, in the order they were opened.
@@ -574,10 +598,13 @@ impl Editor {
 
     fn saving_done(&mut self, done: saver::Done) {
         match done {
-            saver::Done::Saved { id, root, name, removed, result, backup } => match result {
+            saver::Done::Saved { id, root, name, removed, result, backup, runnable } => match result {
                 Ok(()) => {
                     self.saves += 1;
                     self.log(Level::Success, format!("Saved {name}"));
+                    if let Some(Err(e)) = runnable {
+                        self.log(Level::Warn, tf!("Saved, but couldn't update index.js: {error}", error = e));
+                    }
                     if let Some(Err(e)) = backup {
                         self.log(Level::Warn, format!("Saved, but the backup couldn't be made: {e}"));
                     }
@@ -712,6 +739,11 @@ impl Editor {
             return None;
         }
         self.reg.mode(id).or_else(|| self.reg.modes.first())
+    }
+
+    /// Environment variable name holding the bot token for the current build mode.
+    pub fn token_env(&self) -> &str {
+        self.mode().map(|m| m.token_env()).unwrap_or("DISCORD_TOKEN")
     }
 
     pub fn workspace(&self, key: &str) -> Option<&Workspace> {

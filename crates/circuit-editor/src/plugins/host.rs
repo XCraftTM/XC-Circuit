@@ -561,7 +561,7 @@ impl api::Host for EditorHost<'_> {
                 }
                 if secret {
                     v["secret"] = Value::Bool(true);
-                    v["saved"] = Value::Bool(circuit_runner::secrets::get(&project.root, &s.key).is_some());
+                    v["saved"] = Value::Bool(circuit_runner::secrets::get_bot(&project.root, mode.token_env(), &s.key).is_some());
                 }
                 if s.is_private() {
                     v["private"] = Value::Bool(true);

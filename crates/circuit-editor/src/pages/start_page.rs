@@ -56,8 +56,16 @@ fn branch_in(head: &str) -> Option<String> {
 }
 
 fn read_entry(path: &str, reg: &Registry) -> Entry {
-    let folder = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
-    let meta: Option<serde_json::Value> = [circuit_core::project::PROJECT_FILE, circuit_core::project::OLD_PROJECT_FILE].iter().find_map(|file| std::fs::read_to_string(Path::new(path).join(file)).ok()).and_then(|t| serde_json::from_str(&t).ok());
+    let root = Path::new(path);
+    let folder = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
+    let meta: Option<serde_json::Value> = [
+        root.join(circuit_core::project::LOCAL_DIR).join(circuit_core::project::V3_PROJECT_FILE),
+        root.join(circuit_core::project::PROJECT_FILE),
+        root.join(circuit_core::project::OLD_PROJECT_FILE),
+    ]
+    .iter()
+    .find_map(|file| std::fs::read_to_string(file).ok())
+    .and_then(|t| serde_json::from_str(&t).ok());
     let text = |k: &str| meta.as_ref().and_then(|m| m.get(k)).and_then(|v| v.as_str()).map(str::to_string);
     let kind = text("mode")
         .map(|m| match reg.mode(&m) {

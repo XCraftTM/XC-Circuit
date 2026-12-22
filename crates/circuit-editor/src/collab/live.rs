@@ -115,11 +115,18 @@ fn put(ed: &mut Editor, key: &str, state: Option<&Value>, rebase: impl Fn(&Value
     ed.edited = true;
 }
 
-/// The project's files that aren't workspaces, as they are stored: for a
-/// guest's copy.
+/// Shared layout 3 project file relative path in `Welcome.files`.
+const V3_PROJECT_REL: &str = ".circuit/project.json";
+
+/// The project's shared metadata file (layout 3 `.circuit/project.json` or
+/// legacy `circuit.project.json`), for a guest's copy. Never reads `.env`
+/// or `.circuit/local.json`.
 fn other_files(root: &std::path::Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
-    if let Ok(text) = std::fs::read_to_string(root.join(circuit_core::project::PROJECT_FILE)) {
+    let v3 = root.join(circuit_core::project::LOCAL_DIR).join(circuit_core::project::V3_PROJECT_FILE);
+    if let Ok(text) = std::fs::read_to_string(&v3) {
+        files.insert(V3_PROJECT_REL.to_string(), text);
+    } else if let Ok(text) = std::fs::read_to_string(root.join(circuit_core::project::PROJECT_FILE)) {
         files.insert(circuit_core::project::PROJECT_FILE.to_string(), text);
     }
     files
@@ -1077,10 +1084,20 @@ impl LiveUi {
             // Console: it drops its oldest lines now and then. Skip MCP agent
             // audit lines and scrub project secrets before forwarding.
             let new = (ed.log_count.saturating_sub(self.told.0) as usize).min(ed.log.len());
+            let token_env = ed.token_env();
             let secrets: Vec<String> = ed
                 .project
                 .as_ref()
-                .map(|p| crate::bot::settings::secret_keys(ed).into_iter().filter_map(|(k, _)| circuit_runner::secrets::get(&p.root, &k)).collect())
+                .map(|p| {
+                    let mut list: Vec<String> = crate::bot::settings::secret_keys(ed)
+                        .into_iter()
+                        .filter_map(|(k, _)| circuit_runner::secrets::get_bot(&p.root, token_env, &k))
+                        .chain(circuit_runner::secrets::all_env_values(&p.root))
+                        .collect();
+                    list.sort_by_key(|v| std::cmp::Reverse(v.len()));
+                    list.dedup();
+                    list
+                })
                 .unwrap_or_default();
             let batch = &ed.log[ed.log.len() - new..];
             let take = batch.len().min(100);
@@ -2342,26 +2359,33 @@ fn level_of(name: &str) -> Level {
     }
 }
 
-/// Writes a guest's copy of the session's project: its other files, and
-/// each workspace.
+/// Writes a guest's copy of the session's project: its shared project file,
+/// workspaces and slash commands (preserving layout 3 `.circuit/` or layout 2).
+/// Never writes `.env`, `.circuit/local.json`, plugins, or traversal paths.
 fn write_copy(folder: &std::path::Path, files: &BTreeMap<String, String>, docs: &Docs) -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(folder);
-    std::fs::create_dir_all(folder.join("workspaces"))?;
+    let is_v3 = files.contains_key(V3_PROJECT_REL);
+    let shared_base = if is_v3 { folder.join(circuit_core::project::LOCAL_DIR) } else { folder.to_path_buf() };
+    std::fs::create_dir_all(shared_base.join("workspaces"))?;
     for (path, text) in files {
-        // Strict allowlist: only the shared project file may arrive in Welcome.files
-        // (never `.circuit/local.json`, plugins, or paths outside the folder).
-        if path != circuit_core::project::PROJECT_FILE {
+        // Strict allowlist: only the shared project metadata file may arrive in Welcome.files
+        // (never `.env`, `.circuit/local.json`, plugins, or paths outside the folder).
+        if path != circuit_core::project::PROJECT_FILE && path != V3_PROJECT_REL {
             continue;
         }
-        std::fs::write(folder.join(path), text)?;
+        let target = folder.join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, text)?;
     }
     for (key, state) in docs.iter().filter(|(k, _)| *k != META) {
         if circuit_core::project::is_valid_workspace_key(key) {
-            std::fs::write(folder.join("workspaces").join(format!("{key}.json")), serde_json::to_string_pretty(state)? + "\n")?;
+            std::fs::write(shared_base.join("workspaces").join(format!("{key}.json")), serde_json::to_string_pretty(state)? + "\n")?;
         }
     }
     if let Some(commands) = docs.get(META).map(|m| &m["slashCommands"]).and_then(Value::as_array).filter(|c| !c.is_empty()) {
-        std::fs::create_dir_all(folder.join("commands"))?;
+        std::fs::create_dir_all(shared_base.join("commands"))?;
         let mut written: Vec<String> = Vec::new();
         for command in commands {
             let root = command["name"].as_str().unwrap_or("command").split_whitespace().next().unwrap_or("command");
@@ -2372,7 +2396,7 @@ fn write_copy(folder: &std::path::Path, files: &BTreeMap<String, String>, docs: 
                 base
             };
             written.push(stem.clone());
-            std::fs::write(folder.join("commands").join(format!("{stem}.json")), serde_json::to_string_pretty(&serde_json::json!([command]))? + "\n")?;
+            std::fs::write(shared_base.join("commands").join(format!("{stem}.json")), serde_json::to_string_pretty(&serde_json::json!([command]))? + "\n")?;
         }
     }
     Ok(())
@@ -2453,12 +2477,23 @@ mod tests {
         put(&mut ed, META, Some(&serde_json::json!({ "slashCommands": [{ "name": "ping" }] })), |v| v.clone());
         assert_eq!(docs_of(&mut ed)[META]["slashCommands"][0]["name"], "ping");
 
-        // A guest's copy is a project that opens.
+        // A guest's copy is a project that opens, and never receives .env or .circuit/local.json.
         let copy = dir.join("copy");
         write_copy(&copy, &other_files(&dir.join("bot")), &docs_of(&mut ed)).unwrap();
-        write_copy(&copy, &BTreeMap::from([("../outside.txt".to_string(), "x".to_string())]), &Docs::new()).unwrap();
+        write_copy(
+            &copy,
+            &BTreeMap::from([
+                ("../outside.txt".to_string(), "x".to_string()),
+                (".env".to_string(), "DISCORD_TOKEN=secret".to_string()),
+                (".circuit/local.json".to_string(), "{}".to_string()),
+            ]),
+            &Docs::new(),
+        )
+        .unwrap();
         assert!(!dir.join("outside.txt").exists(), "nothing lands outside the folder");
+        assert!(!copy.join(".env").exists() && !copy.join(".circuit/local.json").exists(), "secrets and local settings never arrive");
         write_copy(&copy, &other_files(&dir.join("bot")), &docs_of(&mut ed)).unwrap();
+        assert!(circuit_core::project::is_layout_3(&copy), "guest copy preserves layout 3");
         let opened = circuit_core::Project::load(&copy).unwrap();
         assert_eq!((opened.meta.name.as_str(), opened.workspaces["main"].nodes.len()), ("Bot", 2));
         assert_eq!(opened.meta.data["slashCommands"][0]["name"], "ping");

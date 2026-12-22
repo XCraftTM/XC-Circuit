@@ -70,6 +70,8 @@ impl CircuitApp {
         self.restore = Default::default();
         self.stored = Default::default();
         self.closed_tabs.clear();
+        self.upgrade_layout_ask = false;
+        self.upgrade_banner_dismissed = None;
         close_tabs(&mut self.dock, |t| {
             matches!(
                 t,

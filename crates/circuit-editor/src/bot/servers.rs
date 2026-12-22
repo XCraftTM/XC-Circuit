@@ -51,12 +51,15 @@ pub enum Pick {
     Category,
     Role,
     Server,
+    /// Non-protected user files in the project's files root.
+    File,
 }
 
 impl Pick {
     /// From a field's `pick`, or the pin type of a channel or server id field.
     pub fn of(pick: Option<&str>, type_name: &str) -> Option<Pick> {
         match pick {
+            Some("file") => return Some(Pick::File),
             Some("server") | Some("guild") => return Some(Pick::Server),
             Some("role") => return Some(Pick::Role),
             Some("category") => return Some(Pick::Category),
@@ -77,7 +80,7 @@ impl Pick {
             Pick::Channel => matches!(c.kind, 0 | 5 | 15 | 16),
             Pick::Voice => matches!(c.kind, 2 | 13),
             Pick::Category => c.kind == 4,
-            Pick::Role | Pick::Server => false,
+            Pick::Role | Pick::Server | Pick::File => false,
         }
     }
 }
@@ -110,7 +113,7 @@ impl Servers {
         let root = root.to_path_buf();
         // The token too is read there: the credential store can be slow.
         std::thread::spawn(move || {
-            let servers = match circuit_runner::secrets::get(&root, "token") {
+            let servers = match circuit_runner::secrets::get_bot(&root, "DISCORD_TOKEN", "token") {
                 Some(token) => load(&token).map(Some).map_err(|e| format!("{e:#}")),
                 None => Ok(None),
             };
@@ -253,6 +256,8 @@ mod tests {
         assert_eq!(Pick::of(Some("role"), "text"), Some(Pick::Role));
         assert_eq!(Pick::of(Some("server"), "text"), Some(Pick::Server));
         assert_eq!(Pick::of(None, "discord.guild"), Some(Pick::Server));
+        assert_eq!(Pick::of(Some("file"), "text"), Some(Pick::File));
+        assert!(!Pick::File.takes(&s.channels[0]));
         assert_eq!(Pick::of(None, "discord.thread"), None, "threads aren't listed by Discord here");
     }
 }

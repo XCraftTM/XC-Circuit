@@ -58,8 +58,12 @@ enum Confirm {
 
 /// The bot's saved data and its backups (made by the bot when it starts).
 fn bot_data(root: &Path) -> (PathBuf, PathBuf) {
-    let data = root.join(".circuit").join("data");
-    (data.join("store.json"), data.join("backups"))
+    if circuit_core::project::is_layout_3(root) {
+        (root.join("store.json"), root.join(circuit_core::project::LOCAL_DIR).join("backups"))
+    } else {
+        let data = root.join(".circuit").join("data");
+        (data.join("store.json"), data.join("backups"))
+    }
 }
 
 #[derive(Clone)]
@@ -95,6 +99,7 @@ fn reason_text(reason: &str) -> String {
         "Saved" => t!("Saved").into(),
         "Before restore" => t!("Before restore").into(),
         "Before the new project layout" => t!("Before the new project layout").into(),
+        "Before layout upgrade" => t!("Before layout upgrade").into(),
         other => other.into(),
     }
 }

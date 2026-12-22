@@ -81,10 +81,12 @@ fn ping_bot(dir: &Path) {
     p.meta.settings.insert("databaseDefault".into(), serde_json::json!("db1"));
     p.save().unwrap();
 
-    let store_dir = dir.join(".circuit").join("data");
-    std::fs::create_dir_all(&store_dir).unwrap();
+    let store_file = p.store_file();
+    if let Some(parent) = store_file.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
     std::fs::write(
-        store_dir.join("store.json"),
+        store_file,
         serde_json::to_string_pretty(&serde_json::json!({
             "user:counts": { "384920194827165": 14, "918273645102938": 7, "551209834712650": 3 },
             "member:xp": { "112233:384920194827165": 750, "112233:918273645102938": 420 },

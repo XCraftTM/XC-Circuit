@@ -40,16 +40,16 @@ struct Secret {
 }
 
 impl Secret {
-    fn load(root: &std::path::Path, key: &str) -> Secret {
-        Secret { saved: secrets::get(root, key).is_some(), ..Default::default() }
+    fn load(root: &std::path::Path, token_env: &str, key: &str) -> Secret {
+        Secret { saved: secrets::get_bot(root, token_env, key).is_some(), ..Default::default() }
     }
 
     /// What the bot would get: what's typed, or else what's saved.
-    fn current(&self, root: &std::path::Path, key: &str) -> Option<String> {
+    fn current(&self, root: &std::path::Path, token_env: &str, key: &str) -> Option<String> {
         if !self.value.trim().is_empty() {
             Some(self.value.trim().to_string())
         } else if self.saved && !self.remove {
-            secrets::get(root, key)
+            secrets::get_bot(root, token_env, key)
         } else {
             None
         }
@@ -78,7 +78,7 @@ struct Connection {
 }
 
 impl Connection {
-    fn from_value(v: &Value, root: &std::path::Path) -> Option<Connection> {
+    fn from_value(v: &Value, root: &std::path::Path, token_env: &str) -> Option<Connection> {
         let text = |k: &str| match v.get(k) {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Number(n)) => n.to_string(),
@@ -97,8 +97,8 @@ impl Connection {
             database: text("database"),
             file: text("file"),
             ssl: v.get("ssl").and_then(Value::as_bool).unwrap_or(false),
-            password: Secret::load(root, &secret_key(&id, "password")),
-            url: Secret::load(root, &secret_key(&id, "url")),
+            password: Secret::load(root, token_env, &secret_key(&id, "password")),
+            url: Secret::load(root, token_env, &secret_key(&id, "url")),
             test: None,
             id,
         })
@@ -184,10 +184,10 @@ pub enum Ask {
 }
 
 impl DatabasesDraft {
-    pub fn load(settings: &Map<String, Value>, root: &std::path::Path) -> DatabasesDraft {
+    pub fn load(settings: &Map<String, Value>, root: &std::path::Path, token_env: &str) -> DatabasesDraft {
         let text = |k: &str| settings.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         DatabasesDraft {
-            list: listed(settings).filter_map(|v| Connection::from_value(v, root)).collect(),
+            list: listed(settings).filter_map(|v| Connection::from_value(v, root, token_env)).collect(),
             default: text("databaseDefault"),
             store_in: Some(text("storeIn")).filter(|s| !s.is_empty()).unwrap_or_else(|| "json".into()),
             removed: Vec::new(),
@@ -208,9 +208,9 @@ impl DatabasesDraft {
         ]
     }
 
-    /// Writes the settings into the project and the secrets into the
-    /// keyring. Gives whether the project changed, and errors.
-    pub fn save(&mut self, settings: &mut Map<String, Value>, root: &std::path::Path) -> (bool, Vec<String>) {
+    /// Writes the settings into the project and the secrets into `.env` (or
+    /// the keyring on legacy layouts). Gives whether the project changed, and errors.
+    pub fn save(&mut self, settings: &mut Map<String, Value>, root: &std::path::Path, token_env: &str) -> (bool, Vec<String>) {
         let mut changed = false;
         for (key, value) in self.values() {
             match value {
@@ -230,9 +230,9 @@ impl DatabasesDraft {
             for (part, s) in [("password", &c.password), ("url", &c.url)] {
                 let key = secret_key(&c.id, part);
                 let result = if !s.value.trim().is_empty() {
-                    secrets::set(root, &key, s.value.trim())
+                    secrets::set_bot(root, token_env, &key, s.value.trim())
                 } else if s.remove {
-                    secrets::set(root, &key, "")
+                    secrets::delete_bot(root, token_env, &key)
                 } else {
                     Ok(())
                 };
@@ -243,7 +243,7 @@ impl DatabasesDraft {
         }
         for id in std::mem::take(&mut self.removed) {
             for part in ["password", "url"] {
-                let _ = secrets::set(root, &secret_key(&id, part), "");
+                let _ = secrets::delete_bot(root, token_env, &secret_key(&id, part));
             }
         }
         (changed, errors)
@@ -252,11 +252,12 @@ impl DatabasesDraft {
     /// Starts Test for connection `i`: connects the way the bot will, on its own thread.
     pub fn start_test(&mut self, i: usize, ed: &Editor, packages_dir: std::path::PathBuf, repaint: egui::Context) {
         let (Some(project), Some(c)) = (&ed.project, self.list.get(i)) else { return };
+        let token_env = ed.token_env();
         let spec = c.to_value();
         let mut secrets_env = Vec::new();
         for part in ["password", "url"] {
             let s = if part == "password" { &c.password } else { &c.url };
-            if let Some(v) = s.current(&project.root, &secret_key(&c.id, part)) {
+            if let Some(v) = s.current(&project.root, token_env, &secret_key(&c.id, part)) {
                 secrets_env.push((format!("XC_SECRET_{}", secret_key(&c.id, part).to_uppercase()), v));
             }
         }
@@ -273,8 +274,8 @@ impl DatabasesDraft {
             Ok(b) => b.dependencies,
             Err(_) => circuit_runner::bundle::database_dependencies(&draft.meta.settings),
         };
-        let run_dir = project.root.join(".circuit").join("run");
-        let data_dir = project.root.join(".circuit").join("data");
+        let run_dir = project.meta_dir().join("run");
+        let data_dir = project.data_dir();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let cfg = TestConfig { spec: &spec, secrets: secrets_env, dependencies: &deps, packages_dir: &packages_dir, run_dir: &run_dir, data_dir: &data_dir };
@@ -553,8 +554,8 @@ mod tests {
     #[test]
     fn saves_what_each_kind_uses() {
         let mut settings = Map::new();
-        let mut d = DatabasesDraft::load(&settings, &root());
-        assert_eq!(d.save(&mut settings, &root()), (false, vec![]), "nothing to save");
+        let mut d = DatabasesDraft::load(&settings, &root(), "DISCORD_TOKEN");
+        assert_eq!(d.save(&mut settings, &root(), "DISCORD_TOKEN"), (false, vec![]), "nothing to save");
         d.add();
         d.add();
         assert_eq!(d.names(), ["Database", "Database 2"]);
@@ -567,7 +568,7 @@ mod tests {
         d.list[1].host = "ignored".into();
         d.list[1].file = "levels.sqlite".into();
         d.store_in = "db2".into();
-        let (changed, errors) = d.save(&mut settings, &root());
+        let (changed, errors) = d.save(&mut settings, &root(), "DISCORD_TOKEN");
         assert!(changed && errors.is_empty());
         assert_eq!(settings["databases"], json!([
             { "id": "db1", "name": "Database", "kind": "mariadb", "host": "localhost", "port": 3307, "ssl": true },
@@ -575,14 +576,14 @@ mod tests {
         ]));
         assert_eq!((settings["databaseDefault"].as_str(), settings["storeIn"].as_str()), (Some("db1"), Some("db2")));
         // Read back as it was.
-        let mut again = DatabasesDraft::load(&settings, &root());
+        let mut again = DatabasesDraft::load(&settings, &root(), "DISCORD_TOKEN");
         assert_eq!(again.list[0].port, "3307");
         assert_eq!(again.store_in, "db2");
         // Removing one: the store goes back to the JSON file, which isn't written.
         again.list.remove(1);
         again.removed.push("db2".into());
         again.store_in = "json".into();
-        again.save(&mut settings, &root());
+        again.save(&mut settings, &root(), "DISCORD_TOKEN");
         assert!(!settings.contains_key("storeIn"));
         assert_eq!(settings["databases"].as_array().unwrap().len(), 1);
         assert_eq!(secret_keys(&settings), [("db_db1_password".to_string(), "Database: password".to_string()), ("db_db1_url".to_string(), "Database: connection URL".to_string())]);
@@ -590,7 +591,7 @@ mod tests {
 
     #[test]
     fn names_and_ports_are_checked() {
-        let mut d = DatabasesDraft::load(&Map::new(), &root());
+        let mut d = DatabasesDraft::load(&Map::new(), &root(), "DISCORD_TOKEN");
         d.add();
         d.add();
         assert_eq!(d.problems(), 0);

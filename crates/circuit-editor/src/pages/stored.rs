@@ -18,6 +18,11 @@ use crate::ui::theme::Theme;
 
 /// Rows of a table shown at a time.
 const PAGE: u64 = 50;
+/// Recursion cap and maximum entries for the Bot Data › Files tab.
+const MAX_FILES_DEPTH: usize = 6;
+const MAX_FILES_COUNT: usize = 500;
+/// Maximum file size (bytes) opened inline in the text editor.
+const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024;
 
 /// What the panel shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,8 +30,36 @@ enum Show {
     /// The stored values, wherever they're kept.
     #[default]
     Values,
+    /// User files in the project's files root (`<root>` in layout 3, `.circuit/data/files` in legacy).
+    Files,
     /// A database's tables (its id).
     Tables(String),
+}
+
+/// One non-protected user file listed in the Files tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileEntry {
+    rel: String,
+    size: u64,
+}
+
+enum OpenFileKind {
+    Text { text: String, original: String },
+    Binary,
+}
+
+struct OpenFile {
+    rel: String,
+    size: u64,
+    kind: OpenFileKind,
+    error: Option<String>,
+    copied_at: Option<Instant>,
+}
+
+struct NewFileForm {
+    path: String,
+    text: String,
+    error: Option<String>,
 }
 
 /// A form open in the panel.
@@ -102,6 +135,13 @@ pub struct StoredView {
     /// Why store.json couldn't be read: nothing is changed then, as saving
     /// would put what little is shown in place of the whole file.
     unreadable: Option<String>,
+    /// Files tab state: cached listing, filter, open file viewer/editor, new-file form, 2-click delete.
+    file_entries: Vec<FileEntry>,
+    files_loaded: Option<(PathBuf, Instant)>,
+    file_filter: String,
+    file_open: Option<OpenFile>,
+    file_new: Option<NewFileForm>,
+    file_confirm_delete: Option<String>,
 }
 
 /// store.json's values by bucket: none when the file isn't there yet (or is
@@ -116,7 +156,171 @@ fn read_store(file: &std::path::Path) -> Result<Map<String, Value>, String> {
 }
 
 fn file(ed: &Editor) -> Option<PathBuf> {
-    ed.project.as_ref().map(|p| p.root.join(".circuit").join("data").join("store.json"))
+    ed.project.as_ref().map(|p| p.store_file())
+}
+
+fn files_root(ed: &Editor) -> Option<PathBuf> {
+    ed.project.as_ref().map(|p| p.files_root())
+}
+
+fn format_file_size(bytes: u64) -> String {
+    match bytes {
+        0..1_024 => format!("{bytes} B"),
+        1_024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1_024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// Lists non-protected user files inside `root` (recursively up to depth 6),
+/// skipping symlinks and `Project::is_protected_file(rel, true)`.
+fn list_user_files(root: &std::path::Path) -> Vec<FileEntry> {
+    let mut out = Vec::new();
+    if !root.is_dir() {
+        return out;
+    }
+    fn walk(root: &std::path::Path, dir: &std::path::Path, depth: usize, out: &mut Vec<FileEntry>) {
+        if depth > MAX_FILES_DEPTH || out.len() >= MAX_FILES_COUNT {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if out.len() >= MAX_FILES_COUNT {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if circuit_core::Project::is_protected_file(&rel, true) {
+                continue;
+            }
+            if ft.is_dir() {
+                walk(root, &path, depth + 1, out);
+            } else if ft.is_file() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                out.push(FileEntry { rel, size });
+            }
+        }
+    }
+    walk(root, root, 0, &mut out);
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    out
+}
+
+/// Validates and normalizes a relative user file path for creating, editing or deleting.
+fn validate_user_file_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(t!("Enter a file path, such as notes.txt.").to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err(t!("That path isn't allowed.").to_string());
+    }
+    let norm = trimmed.replace('\\', "/");
+    if norm.starts_with('/') || norm.ends_with('/') || norm.contains(':') {
+        return Err(t!("Use a relative path inside the project folder, such as notes.txt or data/config.json.").to_string());
+    }
+    let mut parts = Vec::new();
+    for seg in norm.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(t!("That path isn't allowed.").to_string());
+        }
+        if seg.chars().any(char::is_control) {
+            return Err(t!("That path isn't allowed.").to_string());
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return Err(t!("Enter a file path, such as notes.txt.").to_string());
+    }
+    let rel = parts.join("/");
+    if circuit_core::Project::is_protected_file(&rel, true) {
+        return Err(t!("That file name is reserved by XC Circuit.").to_string());
+    }
+    Ok(rel)
+}
+
+/// Resolves a validated user file path under `root`, refusing symlinks or escapes.
+fn resolve_safe_user_file(root: &std::path::Path, raw: &str) -> Result<(String, PathBuf), String> {
+    let rel = validate_user_file_path(raw)?;
+    let mut cur = root.to_path_buf();
+    for seg in rel.split('/') {
+        cur.push(seg);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(t!("Symlinks can't be edited here.").to_string());
+        }
+    }
+    if root.exists()
+        && let Ok(canon_root) = root.canonicalize()
+    {
+        let mut check = cur.as_path();
+        while !check.exists() {
+            let Some(parent) = check.parent() else { break };
+            check = parent;
+        }
+        if let Ok(canon_existing) = check.canonicalize()
+            && !canon_existing.starts_with(&canon_root)
+        {
+            return Err(t!("That path leaves the project folder.").to_string());
+        }
+    }
+    Ok((rel, cur))
+}
+
+fn read_open_file(root: &std::path::Path, rel: &str) -> Result<OpenFile, String> {
+    let (rel, full) = resolve_safe_user_file(root, rel)?;
+    let meta = std::fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(t!("That file can't be opened here.").to_string());
+    }
+    let size = meta.len();
+    let kind = if size > MAX_TEXT_FILE_BYTES {
+        OpenFileKind::Binary
+    } else {
+        let bytes = std::fs::read(&full).map_err(|e| e.to_string())?;
+        match String::from_utf8(bytes) {
+            Ok(text) => OpenFileKind::Text { original: text.clone(), text },
+            Err(_) => OpenFileKind::Binary,
+        }
+    };
+    Ok(OpenFile { rel, size, kind, error: None, copied_at: None })
+}
+
+fn write_file_atomic(root: &std::path::Path, raw: &str, content: &str, must_not_exist: bool) -> Result<(String, PathBuf), String> {
+    let (rel, full) = resolve_safe_user_file(root, raw)?;
+    if must_not_exist && full.exists() {
+        return Err(t!("That file already exists.").to_string());
+    }
+    let parent = full.parent().ok_or_else(|| t!("That path isn't allowed.").to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if let (Ok(canon_root), Ok(canon_parent)) = (root.canonicalize(), parent.canonicalize())
+        && !canon_parent.starts_with(&canon_root)
+    {
+        return Err(t!("That path leaves the project folder.").to_string());
+    }
+    let name = full.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = parent.join(format!(".{name}.{}.xc-tmp", std::process::id()));
+    std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, &full) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok((rel, full))
+}
+
+fn delete_user_file(root: &std::path::Path, raw: &str) -> Result<(), String> {
+    let (_, full) = resolve_safe_user_file(root, raw)?;
+    let meta = std::fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(t!("Only regular files can be deleted here.").to_string());
+    }
+    std::fs::remove_file(&full).map_err(|e| e.to_string())
 }
 
 /// The bot's database connections: (id, name).
@@ -214,18 +418,19 @@ impl StoredView {
     fn ask(&mut self, ed: &Editor, db: &str, request: Value, then: Then, ctx: &egui::Context) {
         let Some(project) = &ed.project else { return };
         let Some(spec) = spec(ed, db) else { return };
+        let token_env = ed.token_env();
         let mut secrets = Vec::new();
         for part in ["password", "url"] {
             let key = crate::bot::databases::secret_key(db, part);
-            if let Some(v) = circuit_runner::secrets::get(&project.root, &key) {
+            if let Some(v) = circuit_runner::secrets::get_bot(&project.root, token_env, &key) {
                 secrets.push((format!("XC_SECRET_{}", key.to_uppercase()), v));
             }
         }
         // Every package the bot needs (metadata only — no disk I/O on the UI thread).
         let deps = circuit_runner::bundle::collect_dependencies(project, &ed.reg, ed.mode());
         let packages = crate::bot::app_data_dir().join("packages");
-        let run = project.root.join(".circuit").join("run");
-        let data = project.root.join(".circuit").join("data");
+        let run = project.meta_dir().join("run");
+        let data = project.data_dir();
         // What the helper was started for: other settings or secrets start another.
         let signature = {
             use std::hash::{Hash, Hasher};
@@ -324,6 +529,7 @@ impl StoredView {
                 None => self.read_json(ed),
                 Some(db) => self.ask(ed, &db, json!({ "op": "store" }), Then::Values, ctx),
             },
+            Show::Files => self.read_files(ed),
             Show::Tables(db) => match &self.page {
                 Some(p) => {
                     let request = json!({ "op": "rows", "table": p.table, "offset": p.offset, "limit": PAGE });
@@ -331,6 +537,19 @@ impl StoredView {
                 }
                 None => self.ask(ed, &db, json!({ "op": "tables" }), Then::Tables, ctx),
             },
+        }
+    }
+
+    fn read_files(&mut self, ed: &Editor) {
+        match files_root(ed) {
+            Some(root) => {
+                self.file_entries = list_user_files(&root);
+                self.files_loaded = Some((root, Instant::now()));
+            }
+            None => {
+                self.file_entries.clear();
+                self.files_loaded = None;
+            }
         }
     }
 
@@ -409,6 +628,26 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
             }
         }
         (Show::Values, Some(_)) if view.loaded.is_none() && !busy && view.error.is_none() => view.refresh(ed, &ctx),
+        (Show::Files, _) => {
+            let root = files_root(ed);
+            let max_age = Duration::from_secs(if bot_running { 5 } else { 30 });
+            let stale = match (&view.files_loaded, &root) {
+                (Some((loaded_root, at)), Some(cur)) => loaded_root != cur || at.elapsed() > max_age,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if stale {
+                if view.files_loaded.as_ref().map(|(r, _)| r) != root.as_ref() {
+                    view.file_open = None;
+                    view.file_new = None;
+                    view.file_confirm_delete = None;
+                }
+                view.read_files(ed);
+            }
+            if bot_running {
+                ctx.request_repaint_after(Duration::from_secs(5));
+            }
+        }
         (Show::Tables(db), _) if view.tables_for.as_ref() != Some(db) && !busy => {
             view.tables_for = Some(db.clone());
             view.tables.clear();
@@ -422,34 +661,32 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
     let values_locked = bot_running || unreadable.is_some();
 
     Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-        if !dbs.is_empty() {
-            let label = match &view.show {
-                Show::Values => t!("Stored values").to_string(),
-                Show::Tables(id) => tf!("{name} › tables", name = name_of(ed, id)),
-            };
-            let mut pick = None;
-            kit::dropdown(ui, egui::Id::unique("stored-show"), ui.available_width().min(320.0), label, |ui| {
-                if kit::option(ui, view.show == Show::Values, t!("Stored values")).clicked() {
-                    pick = Some(Show::Values);
-                }
-                for (id, name) in &dbs {
-                    if kit::option(ui, view.show == Show::Tables(id.clone()), tf!("{name} › tables", name = name)).clicked() {
-                        pick = Some(Show::Tables(id.clone()));
-                    }
-                }
-            })
-            .accessible_name(t!("Show"));
-            if let Some(p) = pick
-                && p != view.show
-            {
-                view.cancel_job();
-                view.show = p;
-                view.form = None;
-                view.error = None;
-                view.tables_for = None;
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if kit::filter_chip(ui, &theme, t!("Values"), theme.accent, view.show == Show::Values).clicked() {
+                pick = Some(Show::Values);
             }
-            ui.add_space(6.0);
+            if kit::filter_chip(ui, &theme, t!("Files"), theme.accent, view.show == Show::Files).clicked() {
+                pick = Some(Show::Files);
+            }
+            for (id, name) in &dbs {
+                if kit::filter_chip(ui, &theme, name, theme.accent, view.show == Show::Tables(id.clone())).clicked() {
+                    pick = Some(Show::Tables(id.clone()));
+                }
+            }
+        });
+        if let Some(p) = pick
+            && p != view.show
+        {
+            view.cancel_job();
+            view.show = p;
+            view.form = None;
+            view.error = None;
+            view.tables_for = None;
+            view.file_confirm_delete = None;
         }
+        ui.add_space(6.0);
         match view.show.clone() {
             Show::Values => {
                 let mut refresh = false;
@@ -470,8 +707,10 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
                 if add {
                     view.form = Some(Form::Value { bucket: "global".into(), name: String::new(), text: String::new(), new: true, was: Value::Null });
                 }
+                let is_legacy = ed.project.as_ref().is_some_and(|p| p.is_legacy_layout());
                 let place = match &store {
-                    None => t!("Kept in the bot's data folder, in store.json.").to_string(),
+                    None if is_legacy => t!("Kept in the bot's data folder, in store.json.").to_string(),
+                    None => t!("Kept in the project folder, in store.json.").to_string(),
                     Some(db) => tf!("Kept in the database {name}, in the table xc_store.", name = name_of(ed, db)),
                 };
                 let state = if bot_running { t!("Bot running: read-only.") } else { t!("Changes apply on the next run.") };
@@ -479,6 +718,39 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
                 if let Some(why) = &unreadable {
                     ui.add(egui::Label::new(RichText::new(tf!("store.json can't be read right now, so nothing can be changed here (saving would replace the whole file): {why}", why = why)).size(12.0).color(theme.error)).wrap());
                 }
+            }
+            Show::Files => {
+                let has_project = ed.project.is_some();
+                ui.add(TextLine::new(&mut view.file_filter).hint(t!("Filter files")).width(ui.available_width()));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui.add_enabled_ui(has_project, |ui| kit::button(ui, &theme, t!("New file"))).inner.clicked() {
+                        view.file_new = Some(NewFileForm { path: String::new(), text: String::new(), error: None });
+                    }
+                    if ui.add_enabled_ui(has_project, |ui| kit::button(ui, &theme, t!("Refresh"))).inner.clicked() {
+                        view.read_files(ed);
+                    }
+                    if ui
+                        .add_enabled_ui(has_project, |ui| kit::button(ui, &theme, t!("Open folder")))
+                        .inner
+                        .on_hover_text(t!("Shows the files folder in the system's file manager"))
+                        .clicked()
+                        && let Some(dir) = files_root(ed)
+                    {
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Err(e) = open::that(&dir) {
+                            ed.log(Level::Error, tf!("Couldn't open {folder}: {error}", folder = dir.display(), error = e));
+                        }
+                    }
+                });
+                let is_legacy = ed.project.as_ref().is_some_and(|p| p.is_legacy_layout());
+                let hint_text = if is_legacy {
+                    t!("Files in .circuit/data/files that Read File and Write File can use.")
+                } else {
+                    t!("Files in the project folder that Read File and Write File can use.")
+                };
+                kit::hint(ui, &theme, hint_text);
             }
             Show::Tables(_) => {
                 let mut pick = None;
@@ -555,6 +827,13 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, view: &mut StoredView, bot_running: b
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 12 }).show(ui, |ui| {
                     form_ui(ui, &theme, ed, view, &ctx);
                     values_ui(ui, &theme, ed, view, values_locked || busy, &ctx);
+                });
+            });
+        }
+        Show::Files => {
+            ScrollArea::vertical().id_salt("stored-files").auto_shrink([false, false]).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 12 }).show(ui, |ui| {
+                    files_ui(ui, &theme, ed, view);
                 });
             });
         }
@@ -648,6 +927,251 @@ fn form_ui(ui: &mut Ui, theme: &Theme, ed: &mut Editor, view: &mut StoredView, c
             view.ask(ed, &db, request, Then::Changed, ctx);
         }
         None => {}
+    }
+}
+
+/// User files list, inline text editor/viewer, new-file creation and 2-click delete.
+fn files_ui(ui: &mut Ui, theme: &Theme, ed: &mut Editor, view: &mut StoredView) {
+    let Some(root) = files_root(ed) else {
+        ui.label(RichText::new(t!("Open a project to see its files.")).color(theme.text_muted));
+        return;
+    };
+    let icon = |name: &str| ed.reg.icons.get(name).cloned();
+    let (copy_icon, trash, check, cross) = (icon("copy"), icon("trash"), icon("check"), icon("x"));
+
+    // New file form
+    if view.file_new.is_some() {
+        let mut create = false;
+        let mut cancel = false;
+        Frame::new().fill(theme.panel_header).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some(form) = view.file_new.as_mut() else { return };
+            kit::field(ui, theme, t!("File path"), Some(t!("Relative path inside the folder, such as notes.txt or data/config.json.")), |ui| {
+                ui.add(TextLine::new(&mut form.path).hint("notes.txt"))
+            });
+            kit::field(ui, theme, t!("Content"), None, |ui| {
+                ui.add(TextArea::new("stored-new-file-content", &mut form.text).rows(4))
+            });
+            if let Some(err) = &form.error {
+                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(theme.error)).wrap());
+                ui.add_space(4.0);
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled_ui(!form.path.trim().is_empty(), |ui| kit::primary_button(ui, theme, t!("Create"))).inner.clicked() {
+                    create = true;
+                }
+                if kit::secondary_button(ui, theme, t!("Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if cancel {
+            view.file_new = None;
+        } else if create && let Some(form) = view.file_new.as_mut() {
+            match write_file_atomic(&root, &form.path, &form.text, true) {
+                Ok((rel, _)) => {
+                    ed.log(Level::Success, tf!("Created {file}", file = rel));
+                    view.file_new = None;
+                    view.read_files(ed);
+                    view.file_open = read_open_file(&root, &rel).ok();
+                }
+                Err(e) => form.error = Some(e),
+            }
+        }
+    }
+
+    // Open file viewer / editor
+    if view.file_open.is_some() {
+        let mut close_open = false;
+        let mut save_open = false;
+        let mut reload_open = false;
+        let mut delete_open = false;
+        let mut open_external = false;
+        Frame::new().fill(theme.panel_header).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some(open) = view.file_open.as_mut() else { return };
+            let dirty = matches!(&open.kind, OpenFileKind::Text { text, original } if text != original);
+            ui.horizontal(|ui| {
+                let title = if dirty { format!("• {}", open.rel) } else { open.rel.clone() };
+                ui.add(egui::Label::new(RichText::new(title).monospace().strong().color(theme.text)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::row_icon(ui, theme, cross.as_deref(), "×", t!("Close")).clicked() {
+                        close_open = true;
+                    }
+                    ui.label(RichText::new(format_file_size(open.size)).size(11.0).color(theme.text_muted));
+                });
+            });
+            ui.add_space(4.0);
+            match &mut open.kind {
+                OpenFileKind::Text { text, .. } => {
+                    ui.add(TextArea::new(("stored-file-edit", open.rel.as_str()), text).rows(8));
+                }
+                OpenFileKind::Binary => {
+                    ui.label(RichText::new(t!("Binary or large file — edit it in an external app.")).size(12.0).color(theme.text_muted));
+                }
+            }
+            if let Some(err) = &open.error {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(theme.error)).wrap());
+            }
+            ui.add_space(6.0);
+            let confirming = view.file_confirm_delete.as_deref() == Some(open.rel.as_str());
+            let copied = open.copied_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if matches!(open.kind, OpenFileKind::Text { .. }) {
+                    if ui.add_enabled_ui(dirty, |ui| kit::primary_button(ui, theme, t!("Save"))).inner.clicked() {
+                        save_open = true;
+                    }
+                    if kit::secondary_button(ui, theme, t!("Reload")).clicked() {
+                        reload_open = true;
+                    }
+                }
+                if kit::button(ui, theme, if copied { t!("Copied") } else { t!("Copy path") }).clicked() {
+                    ui.ctx().copy_text(open.rel.clone());
+                    open.copied_at = Some(Instant::now());
+                    ui.ctx().request_repaint_after(Duration::from_secs(2));
+                }
+                if kit::button(ui, theme, t!("Show in folder")).clicked() {
+                    open_external = true;
+                }
+                if confirming {
+                    if kit::danger_button(ui, theme, t!("Confirm delete")).clicked() {
+                        delete_open = true;
+                    }
+                    if kit::secondary_button(ui, theme, t!("Keep it")).clicked() {
+                        view.file_confirm_delete = None;
+                    }
+                } else if kit::danger_button(ui, theme, t!("Delete")).clicked() {
+                    view.file_confirm_delete = Some(open.rel.clone());
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if close_open {
+            view.file_open = None;
+            view.file_confirm_delete = None;
+        } else if open_external
+            && let Some(open) = &view.file_open
+            && let Ok((_, full)) = resolve_safe_user_file(&root, &open.rel)
+        {
+            crate::editor::show_in_folder(&full);
+        } else if reload_open && let Some(rel) = view.file_open.as_ref().map(|o| o.rel.clone()) {
+            match read_open_file(&root, &rel) {
+                Ok(reloaded) => view.file_open = Some(reloaded),
+                Err(e) => {
+                    if let Some(o) = view.file_open.as_mut() {
+                        o.error = Some(e);
+                    }
+                }
+            }
+        } else if save_open && let Some(open) = view.file_open.as_mut() {
+            if let OpenFileKind::Text { text, original } = &mut open.kind {
+                match write_file_atomic(&root, &open.rel, text, false) {
+                    Ok((_, full)) => {
+                        *original = text.clone();
+                        open.size = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(text.len() as u64);
+                        open.error = None;
+                        ed.log(Level::Success, tf!("Saved {file}", file = open.rel));
+                        view.read_files(ed);
+                    }
+                    Err(e) => open.error = Some(e),
+                }
+            }
+        } else if delete_open && let Some(rel) = view.file_open.as_ref().map(|o| o.rel.clone()) {
+            match delete_user_file(&root, &rel) {
+                Ok(()) => {
+                    ed.log(Level::Info, tf!("Deleted {file}", file = rel));
+                    view.file_open = None;
+                    view.file_confirm_delete = None;
+                    view.read_files(ed);
+                }
+                Err(e) => {
+                    if let Some(o) = view.file_open.as_mut() {
+                        o.error = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
+    let filter = view.file_filter.trim().to_lowercase();
+    let entries: Vec<FileEntry> = view
+        .file_entries
+        .iter()
+        .filter(|e| filter.is_empty() || e.rel.to_lowercase().contains(&filter))
+        .cloned()
+        .collect();
+    if entries.is_empty() {
+        let msg = if view.file_entries.is_empty() {
+            t!("No files yet. Click New file or use Write File in a workspace.")
+        } else {
+            t!("No matching files.")
+        };
+        ui.label(RichText::new(msg).color(theme.text_muted));
+        return;
+    }
+
+    let mut open_rel: Option<String> = None;
+    let mut delete_rel: Option<String> = None;
+    for entry in &entries {
+        let active = view.file_open.as_ref().is_some_and(|o| o.rel == entry.rel);
+        let confirming = view.file_confirm_delete.as_deref() == Some(entry.rel.as_str());
+        ui.horizontal(|ui| {
+            let text_color = if active { theme.accent } else { theme.text };
+            let label = ui.add(
+                egui::Label::new(RichText::new(&entry.rel).monospace().size(12.0).color(text_color))
+                    .truncate()
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            );
+            if label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                open_rel = Some(entry.rel.clone());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if confirming {
+                    if kit::row_icon(ui, theme, cross.as_deref(), "×", t!("Keep it")).clicked() {
+                        view.file_confirm_delete = None;
+                    }
+                    if kit::row_icon(ui, theme, check.as_deref(), "✓", t!("Delete this file")).clicked() {
+                        delete_rel = Some(entry.rel.clone());
+                    }
+                } else {
+                    if kit::row_icon(ui, theme, trash.as_deref(), "×", t!("Delete")).clicked() {
+                        view.file_confirm_delete = Some(entry.rel.clone());
+                    }
+                    if kit::row_icon(ui, theme, copy_icon.as_deref(), "C", t!("Copy path")).clicked() {
+                        ui.ctx().copy_text(entry.rel.clone());
+                    }
+                }
+                ui.label(RichText::new(format_file_size(entry.size)).size(11.0).color(theme.text_muted));
+            });
+        });
+        ui.add_space(2.0);
+    }
+
+    if let Some(rel) = open_rel {
+        match read_open_file(&root, &rel) {
+            Ok(open) => {
+                view.file_open = Some(open);
+                view.file_confirm_delete = None;
+            }
+            Err(e) => ed.log(Level::Error, tf!("Couldn't open {file}: {error}", file = rel, error = e)),
+        }
+    }
+    if let Some(rel) = delete_rel {
+        match delete_user_file(&root, &rel) {
+            Ok(()) => {
+                ed.log(Level::Info, tf!("Deleted {file}", file = rel));
+                if view.file_open.as_ref().is_some_and(|o| o.rel == rel) {
+                    view.file_open = None;
+                }
+                view.file_confirm_delete = None;
+                view.read_files(ed);
+            }
+            Err(e) => ed.log(Level::Error, tf!("Couldn't delete {file}: {error}", file = rel, error = e)),
+        }
     }
 }
 
@@ -895,6 +1419,68 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(&file).unwrap();
         assert!(read_store(&file).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_files_listing_validation_and_crud() {
+        let dir = std::env::temp_dir().join(format!("xc-stored-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".circuit/workspaces")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+
+        for (rel, body) in [
+            (".env", "DISCORD_TOKEN=secret"),
+            (".env.local", "SECRET=1"),
+            (".env.example", "DISCORD_TOKEN="),
+            (".circuit/project.json", "{}"),
+            (".git/HEAD", "ref"),
+            ("node_modules/pkg/a.js", ""),
+            ("index.js", "// bot"),
+            ("package.json", "{}"),
+            ("package-lock.json", "{}"),
+            (".gitignore", ".env\n"),
+            ("store.json", "{}"),
+            ("bot.db-wal", ""),
+            ("notes.txt", "hello"),
+        ] {
+            std::fs::write(dir.join(rel), body).unwrap();
+        }
+
+        let entries = list_user_files(&dir);
+        let rels: Vec<&str> = entries.iter().map(|e| e.rel.as_str()).collect();
+        assert_eq!(rels, [".env.example", "notes.txt"]);
+
+        // Validation blocks traversal, absolute paths, and reserved files.
+        for bad in ["", "  ", "../secret", "a/../b", "/etc/passwd", "C:\\foo.txt", "a/", ".env", ".env.prod", ".circuit/local.json", "index.js", "package.json", "store.json", "bot.db-wal", "a\0b"] {
+            assert!(validate_user_file_path(bad).is_err(), "expected error for {bad:?}");
+        }
+        assert_eq!(validate_user_file_path(" data\\config.json ").unwrap(), "data/config.json");
+
+        // Create nested file atomically, refuse duplicate, read back, edit, and delete.
+        let (rel, _) = write_file_atomic(&dir, "data/config.json", "{\"ok\":true}", true).unwrap();
+        assert_eq!(rel, "data/config.json");
+        assert!(write_file_atomic(&dir, "data/config.json", "again", true).is_err(), "must not overwrite on create");
+        let open = read_open_file(&dir, "data/config.json").unwrap();
+        assert!(matches!(open.kind, OpenFileKind::Text { ref text, .. } if text == "{\"ok\":true}"));
+
+        write_file_atomic(&dir, "data/config.json", "{\"ok\":false}", false).unwrap();
+        let open = read_open_file(&dir, "data/config.json").unwrap();
+        assert!(matches!(open.kind, OpenFileKind::Text { ref text, .. } if text == "{\"ok\":false}"));
+
+        // Non-UTF-8 file opens safely as Binary.
+        std::fs::write(dir.join("pic.bin"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        let bin = read_open_file(&dir, "pic.bin").unwrap();
+        assert!(matches!(bin.kind, OpenFileKind::Binary));
+
+        // Delete removes user file and refuses protected files.
+        delete_user_file(&dir, "data/config.json").unwrap();
+        assert!(!dir.join("data/config.json").exists());
+        assert!(delete_user_file(&dir, ".env").is_err());
+        assert!(delete_user_file(&dir, "store.json").is_err());
+        assert!(delete_user_file(&dir, "index.js").is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

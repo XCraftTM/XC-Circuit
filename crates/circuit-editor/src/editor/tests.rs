@@ -300,7 +300,7 @@ fn saving_happens_on_its_own_thread() {
     let other = ed.project.as_ref().unwrap().workspace_path("other");
 
     // Something in the way of the project file: the save fails.
-    let meta = dir.join("bot").join(circuit_core::project::PROJECT_FILE);
+    let meta = ed.project.as_ref().unwrap().project_file();
     std::fs::remove_file(&meta).unwrap();
     std::fs::create_dir(&meta).unwrap();
     ed.project.as_mut().unwrap().remove_workspace("other");
@@ -317,6 +317,7 @@ fn saving_happens_on_its_own_thread() {
     ed.finish_saving();
     assert!(!ed.unsaved_now() && ed.saves == 1);
     assert!(meta.is_file() && !other.exists(), "written, and the removed workspace's file is gone");
+    assert!(dir.join("bot/index.js").is_file() && dir.join("bot/package.json").is_file(), "layout 3 save auto-generates runnable index.js and package.json");
     assert_eq!(ed.backups.list(&dir.join("bot")).len(), 1, "with a backup");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -475,7 +476,7 @@ fn a_project_s_own_plugins_wait_for_a_yes() {
     // Another folder with the same plugins has to be said yes to itself.
     let copy = dir.join("copy");
     std::fs::create_dir_all(&copy).unwrap();
-    for part in [circuit_core::project::PROJECT_FILE, "workspaces", "plugins"] {
+    for part in [".circuit/project.json", ".circuit/workspaces", "plugins"] {
         copy_all(&bot.join(part), &copy.join(part));
     }
     ed.open_project(&copy);
@@ -511,7 +512,7 @@ fn private_settings_stay_on_this_computer() {
     settings.insert("devServer".into(), serde_json::json!("123456789012345678"));
     settings.insert("serverToolsAllowed".into(), serde_json::json!(true));
     ed.project.as_mut().unwrap().save().unwrap();
-    let shared = std::fs::read_to_string(dir.join(circuit_core::project::PROJECT_FILE)).unwrap();
+    let shared = std::fs::read_to_string(ed.project.as_ref().unwrap().project_file()).unwrap();
     assert!(shared.contains("\"prefix\": \"?\"") && !shared.contains("devServer") && !shared.contains("serverToolsAllowed"), "{shared}");
     let local = std::fs::read_to_string(dir.join(".circuit").join("local.json")).unwrap();
     assert!(local.contains("123456789012345678") && local.contains("serverToolsAllowed"), "{local}");
@@ -543,6 +544,9 @@ fn copy_all(from: &std::path::Path, to: &std::path::Path) {
             copy_all(&e.path(), &to.join(e.file_name()));
         }
     } else {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
         std::fs::copy(from, to).unwrap();
     }
 }

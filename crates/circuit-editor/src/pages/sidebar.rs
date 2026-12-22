@@ -85,6 +85,7 @@ enum Do {
     SlashNestFolder(String, Option<String>),
     Export(crate::editor::exchange::Preselect),
     Import,
+    OpenProjectFolder,
 }
 
 /// What a dragged folder carries (a dragged workspace carries its key).
@@ -557,12 +558,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
         ui.add_space(4.0);
 
         // The project: collapses everything; dropping a workspace here takes it out of its folder.
-        let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-project"), 0, Some(is_open(PROJECT_ROW)), None, &project.meta.name, false, true, 54.0, false);
+        let (resp, _) = row(ui, &theme, &icons, Id::unique("sidebar-project"), 0, Some(is_open(PROJECT_ROW)), None, &project.meta.name, false, true, 78.0, false);
         let buttons = resp.rect;
         if can_edit_ws && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 16.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-folder"), "folder-plus", t!("New folder")).clicked() {
             todo.push(Do::NewFolder(None));
         } else if can_edit_ws && row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 40.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-new-ws"), "plus", t!("New workspace")).clicked() {
             todo.push(Do::NewWorkspace(None));
+        } else if row_button(ui, &theme, &icons, Rect::from_center_size(pos2(buttons.right() - 64.0, buttons.center().y), vec2(22.0, 22.0)), Id::unique("sidebar-open-folder"), "folder", t!("Open project folder")).clicked() {
+            todo.push(Do::OpenProjectFolder);
         } else if resp.clicked() {
             todo.push(Do::Toggle(PROJECT_ROW.into()));
         }
@@ -592,6 +595,10 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, problems: &HashMap<&str, usize>) {
             }
             if item(ui, &theme, &icons, "folder-plus", t!("New folder"), false).clicked() {
                 todo.push(Do::NewFolder(None));
+                ui.close();
+            }
+            if item(ui, &theme, &icons, "folder", t!("Open project folder"), false).clicked() {
+                todo.push(Do::OpenProjectFolder);
                 ui.close();
             }
             ui.separator();
@@ -1501,6 +1508,12 @@ fn apply(ed: &mut Editor, ctx: &egui::Context, todo: Vec<Do>, renaming: &mut Opt
             }
             Do::Export(preselect) => crate::editor::exchange::open_export(ed, preselect),
             Do::Import => crate::editor::exchange::pick_import(ed, ctx),
+            Do::OpenProjectFolder => {
+                let root = project.root.clone();
+                if let Err(e) = open::that(&root) {
+                    ed.log(crate::editor::Level::Error, tf!("Couldn't open {folder}: {error}", folder = root.display(), error = e));
+                }
+            }
         }
     }
 }

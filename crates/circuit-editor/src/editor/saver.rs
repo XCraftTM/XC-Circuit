@@ -14,8 +14,15 @@ use circuit_core::backup::Backups;
 
 pub enum Job {
     /// Saves the project, then makes a backup of it if `backup` says how
-    /// many to keep (the newest, and of the last days).
-    Save { id: u64, project: Project, backups: Backups, backup: Option<(usize, u32)> },
+    /// many to keep (the newest, and of the last days). On layout 3 projects,
+    /// `runnable` also writes `index.js` and `package.json` into the root.
+    Save {
+        id: u64,
+        project: Project,
+        backups: Backups,
+        backup: Option<(usize, u32)>,
+        runnable: Option<Result<(circuit_runner::Bundle, String), String>>,
+    },
     /// Writes the crash recovery copy of unsaved changes.
     Recovery { project: Project, backups: Backups },
     /// Deletes the crash recovery copy.
@@ -32,6 +39,8 @@ pub enum Done {
         result: Result<(), String>,
         /// The backup, when one was asked for and the save worked.
         backup: Option<Result<(), String>>,
+        /// Writing `index.js` and `package.json` for layout 3 projects.
+        runnable: Option<Result<(), String>>,
     },
     Recovery(Result<(), String>),
     Cleared,
@@ -122,9 +131,17 @@ impl Drop for Saver {
 
 fn run(job: Job) -> Done {
     match job {
-        Job::Save { id, mut project, backups, backup } => {
+        Job::Save { id, mut project, backups, backup, runnable } => {
             let removed = project.removed.clone();
             let result = project.save().map_err(|e| format!("{e:#}"));
+            let runnable = match (&result, runnable) {
+                (Ok(()), Some(Ok((bundle, token_env)))) if !project.is_legacy_layout() => Some(
+                    circuit_runner::export::write_runnable_project(&project.root, &bundle, &project.meta.name, &token_env)
+                        .map_err(|e| format!("{e:#}")),
+                ),
+                (Ok(()), Some(Err(e))) if !project.is_legacy_layout() => Some(Err(e)),
+                _ => None,
+            };
             let backup = match (&result, backup) {
                 (Ok(()), Some((keep, days))) => {
                     backups.clear_recovery(&project.root);
@@ -138,7 +155,7 @@ fn run(job: Job) -> Done {
                 }
                 (Err(_), _) => None,
             };
-            Done::Saved { id, root: project.root, name: project.meta.name, removed, result, backup }
+            Done::Saved { id, root: project.root, name: project.meta.name, removed, result, backup, runnable }
         }
         Job::Recovery { project, backups } => Done::Recovery(backups.write_recovery(&project).map_err(|e| format!("{e:#}"))),
         Job::ClearRecovery { root, backups } => {
@@ -167,7 +184,7 @@ mod tests {
         saver.send(Job::Recovery { project: project.clone(), backups: backups.clone() });
         project.meta.name = "Renamed".into();
         let id = saver.next_id();
-        saver.send(Job::Save { id, project: project.take_save(), backups: backups.clone(), backup: Some((5, 14)) });
+        saver.send(Job::Save { id, project: project.take_save(), backups: backups.clone(), backup: Some((5, 14)), runnable: None });
         assert!(saver.busy());
         let done = saver.wait();
         assert!(!saver.busy());
@@ -175,7 +192,7 @@ mod tests {
         let Done::Saved { id: got, name, result, backup, .. } = &done[1] else { panic!("the save comes second") };
         assert_eq!((*got, name.as_str()), (id, "Renamed"));
         assert!(result.is_ok() && matches!(backup, Some(Ok(()))));
-        assert!(std::fs::read_to_string(dir.join("bot").join(circuit_core::project::PROJECT_FILE)).unwrap().contains("Renamed"), "written to disk");
+        assert!(std::fs::read_to_string(project.project_file()).unwrap().contains("Renamed"), "written to disk");
         assert!(backups.read_recovery(&project).is_none(), "the save clears the recovery copy");
         assert_eq!(backups.list(&project.root).len(), 1, "and makes a backup");
         let _ = std::fs::remove_dir_all(&dir);
@@ -191,7 +208,7 @@ mod tests {
         std::fs::write(&project.root, "").unwrap();
         let mut saver = Saver::default();
         let id = saver.next_id();
-        saver.send(Job::Save { id, project: project.take_save(), backups: Backups::new(dir.join("backups")), backup: Some((5, 14)) });
+        saver.send(Job::Save { id, project: project.take_save(), backups: Backups::new(dir.join("backups")), backup: Some((5, 14)), runnable: None });
         assert!(project.removed.is_empty(), "handed over with the copy");
         let Done::Saved { result, removed, backup, .. } = saver.wait().remove(0) else { panic!() };
         assert!(result.is_err());
@@ -208,9 +225,9 @@ mod tests {
         {
             let mut saver = Saver::default();
             let id = saver.next_id();
-            saver.send(Job::Save { id, project: project.take_save(), backups: Backups::new(dir.join("backups")), backup: None });
+            saver.send(Job::Save { id, project: project.take_save(), backups: Backups::new(dir.join("backups")), backup: None, runnable: None });
         }
-        assert!(std::fs::read_to_string(dir.join("bot").join(circuit_core::project::PROJECT_FILE)).unwrap().contains("Kept"));
+        assert!(std::fs::read_to_string(project.project_file()).unwrap().contains("Kept"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

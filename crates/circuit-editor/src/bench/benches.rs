@@ -422,7 +422,7 @@ fn bench_tasks() {
         let start = Instant::now();
         let bundle = circuit_runner::build_bundle(&p, &ed.reg, None).unwrap();
         let session = circuit_runner::Session::start(
-            circuit_runner::SessionConfig { bundle: bundle.value, dependencies: bundle.dependencies, packages_dir: dir.join("packages"), run_dir: dir.join(".circuit/run"), data_dir: dir.join(".circuit/data"), env: vec![] },
+            circuit_runner::SessionConfig { bundle: bundle.value, dependencies: bundle.dependencies, packages_dir: dir.join("packages"), run_dir: dir.clone(), data_dir: p.data_dir(), env: vec![] },
             || {},
         );
         let deadline = Instant::now() + Duration::from_secs(20);

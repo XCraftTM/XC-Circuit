@@ -47,6 +47,9 @@ impl CircuitApp {
         if self.ed.project.is_some() {
             items.push(Item::new(t!("File"), t!("Close Project"), Cmd::CloseProject));
             items.push(Item::new(t!("File"), t!("Open Project Folder"), Cmd::OpenProjectFolder));
+            if self.ed.project.as_ref().is_some_and(|p| p.is_legacy_layout()) {
+                items.push(Item::new(t!("File"), t!("Upgrade Project Layout"), Cmd::UpgradeProjectLayout));
+            }
             if !self.closed_tabs.is_empty() {
                 items.push(Item::new(t!("File"), t!("Reopen Closed Tab"), Cmd::ReopenTab).shortcut(self.key_label(Hotkey::ReopenTab)));
             }
@@ -128,6 +131,7 @@ impl CircuitApp {
             Cmd::OpenRecent(path) => self.open_recent(&path),
             Cmd::CloseProject => self.close_project(),
             Cmd::OpenProjectFolder => self.open_project_folder(),
+            Cmd::UpgradeProjectLayout => self.upgrade_layout_ask = true,
             Cmd::ReopenTab => {
                 self.reopen_tab();
             }

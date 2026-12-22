@@ -104,6 +104,147 @@ impl CircuitApp {
         }
     }
 
+    /// Confirmation modal for upgrading a legacy layout 1/2 project to layout 3.
+    pub(super) fn upgrade_layout_dialog(&mut self, ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
+        if !self.upgrade_layout_ask {
+            return;
+        }
+        if !self.ed.project.as_ref().is_some_and(|p| p.is_legacy_layout()) {
+            self.upgrade_layout_ask = false;
+            return;
+        }
+        let icon = self.ed.reg.icons.get("package").cloned();
+        let bot_running = self.bot.state != BotState::Stopped;
+        let (mut upgrade, mut cancel) = (false, false);
+        let close = dialog::show(
+            ctx,
+            theme,
+            dialog::Spec {
+                id: "upgrade-project-layout",
+                title: t!("Upgrade project layout?"),
+                subtitle: Some(t!("Turn this project into a directly runnable bot folder")),
+                icon: icon.as_deref(),
+                width: 520.0,
+            },
+            |ui, part| match part {
+                dialog::Part::Body => {
+                    ui.label(RichText::new(t!("What will happen:")).size(13.0).strong().color(theme.text));
+                    ui.add_space(6.0);
+                    for line in [
+                        t!("Saves a backup snapshot first so you can always restore."),
+                        t!("Moves project files (circuit.project.json, workspaces/, commands/) into .circuit/."),
+                        t!("Moves store.json, SQLite files and files from .circuit/data/files/ into the project root without overwriting existing files."),
+                        t!("Moves saved bot secrets from the system credential store into .env."),
+                        t!("Updates .gitignore and creates runnable index.js and package.json files."),
+                    ] {
+                        ui.label(RichText::new(format!("• {line}")).size(12.5).color(theme.text_muted));
+                        ui.add_space(3.0);
+                    }
+                    if bot_running {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(t!("The running bot will be stopped first.")).size(12.5).color(theme.warning));
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(t!("Note: XC Circuit 0.4 or older can't open projects in the new layout.")).size(12.0).color(theme.text_muted));
+                }
+                dialog::Part::Footer => {
+                    upgrade = kit::primary_button(ui, theme, t!("Upgrade layout")).clicked();
+                    cancel = kit::secondary_button(ui, theme, t!("Cancel")).clicked();
+                }
+            },
+        );
+        if upgrade {
+            self.upgrade_layout_ask = false;
+            self.perform_layout_upgrade();
+        } else if cancel || close {
+            self.upgrade_layout_ask = false;
+        }
+    }
+
+    /// Executes the explicit layout 1/2 -> layout 3 upgrade for the open project.
+    pub(super) fn perform_layout_upgrade(&mut self) {
+        if self.bot.state != BotState::Stopped {
+            self.bot.stop(&mut self.ed);
+        }
+        self.ed.finish_saving();
+        let Some(project) = self.ed.project.as_ref() else { return };
+        if !project.is_legacy_layout() {
+            return;
+        }
+        if let Err(e) = self.ed.backups.snapshot(project, "Before layout upgrade") {
+            let msg = tf!("Couldn't create a backup before upgrading, so nothing was changed: {error}", error = format!("{e:#}"));
+            self.ed.log(Level::Error, msg.clone());
+            self.ed.notes.push((Level::Error, msg));
+            return;
+        }
+        let token_env = self.ed.token_env().to_string();
+        let mut secret_keys = crate::bot::settings::secret_keys(&self.ed);
+        if !secret_keys.iter().any(|(k, _)| k == "token") {
+            secret_keys.insert(0, ("token".into(), "Bot token".into()));
+        }
+        let report = match self.ed.project.as_mut().expect("project checked").migrate_to_layout_3() {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = tf!("Layout upgrade failed: {error}", error = format!("{e:#}"));
+                self.ed.log(Level::Error, msg.clone());
+                self.ed.notes.push((Level::Error, msg));
+                return;
+            }
+        };
+        let root = self.ed.project.as_ref().expect("project open").root.clone();
+        let secrets_moved = match circuit_runner::secrets::migrate_bot_secrets_to_env(&root, &token_env, &secret_keys) {
+            Ok(n) => n,
+            Err(e) => {
+                let msg = tf!("Project upgraded, but moving secrets to .env failed: {error}", error = format!("{e:#}"));
+                self.ed.log(Level::Warn, msg.clone());
+                self.ed.notes.push((Level::Warn, msg));
+                0
+            }
+        };
+        if let Err(e) = self.ed.write_runnable_now() {
+            let msg = tf!("Project upgraded, but couldn't write index.js: {error}", error = e);
+            self.ed.log(Level::Warn, msg.clone());
+            self.ed.notes.push((Level::Warn, msg));
+        }
+        if let Some(p) = self.ed.project.as_ref() {
+            self.ed.history.reset_saved(p);
+        }
+        self.ed.edited = false;
+        self.upgrade_banner_dismissed = None;
+        self.stored = Default::default();
+        self.restore = Default::default();
+        if self.bot.settings.is_some() {
+            self.bot.open_settings(&mut self.ed);
+        }
+        self.ed.fetch_bot_profile();
+
+        let mut parts: Vec<String> = Vec::new();
+        if report.moved_store {
+            parts.push("store.json".to_string());
+        }
+        if !report.moved_databases.is_empty() {
+            parts.push(tf!("{count} databases", count = report.moved_databases.len()));
+        }
+        if report.moved_files > 0 {
+            parts.push(tf!("{count} files", count = report.moved_files));
+        }
+        if secrets_moved > 0 {
+            parts.push(tf!("{count} secrets into .env", count = secrets_moved));
+        }
+        let summary = if parts.is_empty() {
+            t!("Project upgraded to the portable folder layout. It is now directly runnable with node index.js.").to_string()
+        } else {
+            tf!("Project upgraded to the portable folder layout (moved {details}).", details = parts.join(", "))
+        };
+        self.ed.log(Level::Success, summary.clone());
+        self.ed.notes.push((Level::Success, summary));
+        if !report.skipped_files.is_empty() {
+            let warn = tf!("Some files stayed in .circuit/data/files because they already existed or are reserved: {files}", files = report.skipped_files.join(", "));
+            self.ed.log(Level::Warn, warn.clone());
+            self.ed.notes.push((Level::Warn, warn));
+        }
+    }
+
     pub(super) fn own_plugins_dialog(&mut self, ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
         if !self.ed.plugin_ask || self.ed.plugins_waiting.is_empty() {
             return;
@@ -521,6 +662,7 @@ impl CircuitApp {
             || self.ed.ask_delete_workspaces.is_some()
             || self.ed.plugin_ask
             || self.plugin_replace_ask.is_some()
+            || self.upgrade_layout_ask
             || self.ed.recovery_offer.is_some();
         if modal_open || ctx.text_edit_focused() || self.ed.picker.is_some() || self.ed.recording_shortcut(ctx) {
             return;
@@ -592,6 +734,9 @@ impl CircuitApp {
                 match made {
                     Ok(()) => {
                         self.switch_project(&dir);
+                        if let Err(e) = self.ed.write_runnable_now() {
+                            self.ed.log(Level::Warn, tf!("Project created, but couldn't write index.js: {error}", error = e));
+                        }
                         // Kept in a Git repository: which one is asked next.
                         if state.in_git {
                             self.bot.git.open(&self.ed);
@@ -617,6 +762,7 @@ impl CircuitApp {
         if self.setup.is_none() && self.tour.is_none() {
             self.recovery_dialog(ctx, &theme);
             self.own_plugins_dialog(ctx, &theme);
+            self.upgrade_layout_dialog(ctx, &theme);
         }
         if let Some(root) = self.bot.git.get_dialog(ctx, &mut self.ed) {
             self.switch_project(&root);

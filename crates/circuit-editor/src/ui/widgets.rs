@@ -34,6 +34,14 @@ pub struct ServersView {
 const SERVERS: &str = "picker-servers";
 /// Set when someone asked to read the servers again (taken by `servers_wanted_again`).
 const SERVERS_AGAIN: &str = "picker-servers-again";
+/// The open project's `files_root()` for `pick: "file"` dropdowns.
+const FILES_ROOT: &str = "picker-files-root";
+/// Cached file list for `pick: "file"` popups: `(root, read_at, files)`.
+const FILES_CACHE: &str = "picker-files-cache";
+
+/// Maximum depth and count when listing files for `pick: "file"` dropdowns.
+const PICK_FILES_MAX_DEPTH: usize = 5;
+const PICK_FILES_MAX_COUNT: usize = 200;
 
 /// Whether someone asked for the servers again since the last time (and forgets it).
 pub fn servers_wanted_again(ctx: &egui::Context) -> bool {
@@ -49,10 +57,146 @@ pub fn servers_shared(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<std::sync::Arc<ServersView>>(egui::Id::unique(SERVERS)).is_some())
 }
 
+/// Cached file list for `pick: "file"` popups.
+#[derive(Clone)]
+struct FilesCache {
+    root: std::path::PathBuf,
+    at: std::time::Instant,
+    files: Vec<String>,
+}
+
+/// Puts the open project's files root where `pick: "file"` buttons find it.
+pub fn share_files_root(ctx: &egui::Context, root: Option<std::path::PathBuf>) {
+    let key = egui::Id::unique(FILES_ROOT);
+    let same = ctx.data(|d| d.get_temp::<Option<std::path::PathBuf>>(key).as_ref() == Some(&root));
+    if !same {
+        ctx.data_mut(|d| {
+            d.insert_temp(key, root);
+            d.remove::<FilesCache>(egui::Id::unique(FILES_CACHE));
+        });
+    }
+}
+
+/// Sorted relative POSIX paths of existing non-protected user files inside `root`,
+/// bounded to reasonable depth and count for `pick: "file"` dropdowns.
+pub fn list_project_files(root: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if !root.is_dir() {
+        return out;
+    }
+    fn walk(root: &std::path::Path, dir: &std::path::Path, depth: usize, out: &mut Vec<String>) {
+        if depth > PICK_FILES_MAX_DEPTH || out.len() >= PICK_FILES_MAX_COUNT {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if out.len() >= PICK_FILES_MAX_COUNT {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if circuit_core::Project::is_protected_file(&rel, true) {
+                continue;
+            }
+            if ft.is_dir() {
+                walk(root, &path, depth + 1, out);
+            } else if ft.is_file() {
+                out.push(rel);
+            }
+        }
+    }
+    walk(root, root, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// The pick button for `pick: "file"` fields: lists existing user files in the
+/// project's files root while still letting the user type any new/custom path.
+fn file_pick_button(ui: &mut Ui, id: egui::Id, value: &mut Value) -> bool {
+    let root: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp::<Option<std::path::PathBuf>>(egui::Id::unique(FILES_ROOT))).flatten();
+    let current = value.as_str().unwrap_or_default().trim().to_string();
+    let h = ui.spacing().interact_size.y;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, h), egui::Sense::click());
+    let visuals = ui.style().interact(&resp);
+    ui.painter().rect(rect, 4.0, visuals.weak_bg_fill, visuals.bg_stroke, egui::StrokeKind::Inside);
+    let c = rect.center();
+    ui.painter().add(egui::Shape::convex_polygon(vec![c + egui::vec2(-4.0, -2.0), c + egui::vec2(4.0, -2.0), c + egui::vec2(0.0, 3.0)], visuals.fg_stroke.color, egui::Stroke::NONE));
+    let tip = t!("Pick a file from the project folder");
+    kit::describe(&resp, egui::Role::Button, tip);
+    let resp = resp.on_hover_text(tip);
+    let mut picked = None;
+    egui::Popup::menu(&resp).id(id.with("pick-file-list")).show(|ui| {
+        ui.set_min_width(240.0);
+        let search_id = id.with("pick-file-search");
+        let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
+        match &root {
+            None => {
+                ui.label(egui::RichText::new(t!("Open a project to pick a file.")).weak());
+            }
+            Some(dir) => {
+                let cache_id = egui::Id::unique(FILES_CACHE);
+                let cached = ui.ctx().data(|d| d.get_temp::<FilesCache>(cache_id));
+                let files = match cached {
+                    Some(c) if c.root == *dir && c.at.elapsed() < std::time::Duration::from_secs(3) => c.files,
+                    _ => {
+                        let list = list_project_files(dir);
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(cache_id, FilesCache { root: dir.clone(), at: std::time::Instant::now(), files: list.clone() });
+                        });
+                        list
+                    }
+                };
+                if files.is_empty() {
+                    ui.label(egui::RichText::new(t!("No files in the project folder yet. Type a path such as notes.txt.")).weak());
+                } else {
+                    ui.add(kit::TextLine::new(&mut search).hint(t!("Search…")).compact());
+                    let wanted = search.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        let mut shown = 0;
+                        for f in &files {
+                            if !wanted.is_empty() && !f.to_lowercase().contains(&wanted) {
+                                continue;
+                            }
+                            shown += 1;
+                            if kit::option(ui, *f == current, f).clicked() {
+                                picked = Some(f.clone());
+                            }
+                        }
+                        if shown == 0 {
+                            ui.label(egui::RichText::new(t!("No matching files.")).weak());
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.link(t!("Refresh")).clicked() {
+                    ui.ctx().data_mut(|d| d.remove::<FilesCache>(cache_id));
+                }
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(search_id, search));
+    });
+    match picked {
+        Some(p) if p != current => {
+            *value = Value::String(p);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The pick button after an id box: the bot's servers' channels (of the
 /// field's kind) or roles; picking one puts its id in. True when it did.
 fn pick_button(ui: &mut Ui, id: egui::Id, pick: crate::bot::servers::Pick, value: &mut Value) -> bool {
     use crate::bot::servers::Pick;
+    if pick == Pick::File {
+        return file_pick_button(ui, id, value);
+    }
     let view: Option<std::sync::Arc<ServersView>> = ui.ctx().data(|d| d.get_temp(egui::Id::unique(SERVERS)));
     let view = view.unwrap_or_default();
     let current = value.as_str().unwrap_or_default().trim().to_string();
@@ -614,5 +758,37 @@ mod tests {
             assert!((field.height() - button.height()).abs() < 0.5, "{label}: same height, {field:?} {button:?}");
             assert!(field.width() > 100.0, "{label}: the text box gets the rest");
         }
+    }
+
+    #[test]
+    fn project_file_picker_lists_only_safe_user_files() {
+        let dir = std::env::temp_dir().join(format!("xc-pick-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".circuit/workspaces")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("assets/img")).unwrap();
+
+        for (rel, body) in [
+            (".env", "DISCORD_TOKEN=secret"),
+            (".env.local", "SECRET=1"),
+            (".env.example", "DISCORD_TOKEN="),
+            (".circuit/project.json", "{}"),
+            (".git/HEAD", "ref"),
+            ("node_modules/pkg/a.js", ""),
+            ("index.js", "// bot"),
+            ("package.json", "{}"),
+            ("package-lock.json", "{}"),
+            (".gitignore", ".env\n"),
+            ("store.json", "{}"),
+            ("bot.db-wal", ""),
+            ("notes.txt", "hi"),
+            ("assets/img/logo.png", "png"),
+        ] {
+            std::fs::write(dir.join(rel), body).unwrap();
+        }
+        let listed = list_project_files(&dir);
+        assert_eq!(listed, vec![".env.example", "assets/img/logo.png", "notes.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

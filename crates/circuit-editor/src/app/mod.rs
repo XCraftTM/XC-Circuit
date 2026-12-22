@@ -270,6 +270,10 @@ pub struct CircuitApp {
     plugin_zip_pick: Option<crate::ui::file_dialog::FilePick<Option<PathBuf>>>,
     /// Confirmation modal when installing a plugin .zip over an existing plugin: (zip path, plugin name).
     plugin_replace_ask: Option<(PathBuf, String)>,
+    /// Confirmation modal for upgrading a legacy layout 1/2 project to layout 3.
+    upgrade_layout_ask: bool,
+    /// Project root whose layout-upgrade banner was dismissed for this session.
+    upgrade_banner_dismissed: Option<PathBuf>,
     /// Per-project open tabs, builders and floating windows remembered across restarts and project switches.
     sessions: session::Sessions,
 }
@@ -373,12 +377,22 @@ impl CircuitApp {
         // The last project; the example on the very first start; nothing (the
         // start page) when the last one was closed.
         let closed = last_project.as_ref().is_some_and(|p| p.as_os_str().is_empty());
-        // A project folder (or its circuit.project.json) given on the command line, or
+        // A project folder (or its project file) given on the command line, or
         // in XC_CIRCUIT_PROJECT, opens instead.
         let asked = std::env::var_os("XC_CIRCUIT_PROJECT")
             .map(PathBuf::from)
             .or_else(|| std::env::args_os().nth(1).map(PathBuf::from))
-            .map(|p| if p.ends_with(circuit_core::project::PROJECT_FILE) || p.ends_with(circuit_core::project::OLD_PROJECT_FILE) { p.parent().map(Path::to_path_buf).unwrap_or(p) } else { p })
+            .map(|p| {
+                if p.file_name() == Some(std::ffi::OsStr::new(circuit_core::project::V3_PROJECT_FILE))
+                    && p.parent().and_then(|d| d.file_name()) == Some(std::ffi::OsStr::new(circuit_core::project::LOCAL_DIR))
+                {
+                    p.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(p)
+                } else if p.ends_with(circuit_core::project::PROJECT_FILE) || p.ends_with(circuit_core::project::OLD_PROJECT_FILE) {
+                    p.parent().map(Path::to_path_buf).unwrap_or(p)
+                } else {
+                    p
+                }
+            })
             .filter(|p| circuit_core::project::is_project(p));
         let last_saved_root = last_project.clone();
         let project = if let Some(p) = asked {
@@ -465,6 +479,8 @@ impl CircuitApp {
             open_project_pick: None,
             plugin_zip_pick: None,
             plugin_replace_ask: None,
+            upgrade_layout_ask: false,
+            upgrade_banner_dismissed: None,
             sessions: session::Sessions::new(),
             ed,
             dock,
@@ -768,6 +784,7 @@ impl eframe::App for CircuitApp {
             let s = &self.ed.servers;
             crate::ui::widgets::share_servers(ui.ctx(), crate::ui::widgets::ServersView { list: s.shown.clone(), busy: s.busy(), no_token: s.no_token, error: s.error.clone() });
         }
+        crate::ui::widgets::share_files_root(ui.ctx(), self.ed.project.as_ref().map(|p| p.files_root()));
         watchdog::mark("in plugins and AI agents' requests");
         self.run_plugins(&ctx);
         if self.watcher.poll() {
@@ -825,6 +842,43 @@ impl eframe::App for CircuitApp {
             watchdog::mark("in the menus");
             self.menu_bar(ui)
         });
+        }
+        if !start
+            && self.setup.is_none()
+            && self.tour.is_none()
+            && let Some(legacy_root) = self.ed.project.as_ref().filter(|p| p.is_legacy_layout()).map(|p| p.root.clone())
+            && self.upgrade_banner_dismissed.as_ref() != Some(&legacy_root)
+        {
+            egui::Panel::top("layout-upgrade-banner")
+                .frame(Frame::new().fill(theme.panel_header).inner_margin(Margin::symmetric(12, 6)))
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, theme.line));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(path) = self.ed.reg.icons.get("info") {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+                            egui::Image::from_uri(crate::editor::file_uri(path)).tint(theme.accent).paint_at(ui, r);
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(t!("This project uses the older folder layout. Upgrade it so the folder runs directly with node index.js, .env and root files."))
+                                    .size(12.5)
+                                    .color(theme.text),
+                            )
+                            .wrap(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if crate::ui::kit::secondary_button(ui, &theme, t!("Later")).clicked() {
+                                self.upgrade_banner_dismissed = Some(legacy_root.clone());
+                            }
+                            if crate::ui::kit::primary_button(ui, &theme, t!("Upgrade…")).clicked() {
+                                self.upgrade_layout_ask = true;
+                            }
+                        });
+                    });
+                });
         }
         if !start && !self.ed.prefs.status_bar_hidden {
         egui::Panel::bottom("status")

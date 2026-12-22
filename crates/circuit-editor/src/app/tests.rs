@@ -157,9 +157,11 @@ fn projects_start_from_templates() {
         let made = Project::load(&dir).unwrap();
         let template = Project::load(entry.path()).unwrap();
         assert_eq!(made.meta.name, "My Bot");
+        assert!(!made.is_legacy_layout(), "new projects from templates always start in layout 3");
         assert_eq!(made.workspaces.len(), template.workspaces.len());
         assert_eq!(made.meta.data, template.meta.data, "slash commands come along");
-        assert!(dir.join(".gitignore").is_file());
+        let ignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(ignore.contains(".env") && ignore.contains(".circuit/local.json"), "layout 3 .gitignore written");
         assert!(create_from_template(&entry.path(), &dir, "Again").is_err(), "an existing project isn't overwritten");
     }
     let _ = std::fs::remove_dir_all(base);

@@ -379,12 +379,13 @@ impl BotUi {
         let (Some(project), Some(mode)) = (&ed.project, ed.mode()) else { return };
         let tr = |s: &str| crate::i18n::tr(s).into_owned();
         let all = ed.reg.bot_settings(mode);
+        let token_env = mode.token_env();
         let mut warnings = all.problems.clone();
         let fields: Vec<SettingField> = all
             .settings
             .iter()
             .map(|s| {
-                let saved = s.is_secret() && secrets::get(&project.root, &s.key).is_some();
+                let saved = s.is_secret() && secrets::get_bot(&project.root, token_env, &s.key).is_some();
                 let (field, bad) = SettingField::new(s, project.meta.settings.get(&s.key), saved);
                 warnings.extend(bad);
                 field
@@ -403,7 +404,7 @@ impl BotUi {
             pages.push(PageInfo { id: INTENTS.into(), name: t!("Privileged intents").into(), icon: Some("shield".into()), description: None });
         }
         let intents = privileged_intents(project, &ed.reg, mode);
-        let app_id = secrets::get(&project.root, "token").and_then(|t| app_id_from_token(&t));
+        let app_id = secrets::get_bot(&project.root, token_env, "token").and_then(|t| app_id_from_token(&t));
         let intents_page = mode.intents_page.as_ref().map(|page| match &app_id {
             Some(id) => page.replace("{appId}", id),
             // Without the bot's id: the list of the account's applications.
@@ -411,7 +412,7 @@ impl BotUi {
         });
         // Reopening (after Save, or Undo) stays on the page shown.
         let page = self.settings.as_ref().map(|d| d.page.clone()).filter(|p| pages.iter().any(|x| x.id == *p)).or_else(|| pages.first().map(|p| p.id.clone())).unwrap_or_default();
-        let databases = DatabasesDraft::load(&project.meta.settings, &project.root);
+        let databases = DatabasesDraft::load(&project.meta.settings, &project.root, token_env);
         let needed = needed_permissions(project, &ed.reg);
         let invite = mode.invite_url.as_ref().map(|url| {
             let mut permissions: Vec<(String, String)> = mode.invite_permissions.iter().map(|(name, n)| (n.clone(), tr(name))).collect();
@@ -600,15 +601,16 @@ impl BotUi {
 
     fn save_settings(&mut self, ed: &mut Editor, close: bool) {
         let Some(draft) = &mut self.settings else { return };
+        let token_env = ed.token_env().to_string();
         let mut token_changed = false;
         if let Some(project) = ed.project.as_mut() {
             let mut errors = Vec::new();
             for f in &draft.fields {
                 if f.kind == Kind::Secret {
                     let result = if f.remove && f.value.is_empty() {
-                        secrets::set(&project.root, &f.key, "")
+                        secrets::delete_bot(&project.root, &token_env, &f.key)
                     } else if !f.value.is_empty() {
-                        secrets::set(&project.root, &f.key, f.value.trim())
+                        secrets::set_bot(&project.root, &token_env, &f.key, f.value.trim())
                     } else {
                         Ok(())
                     };
@@ -634,7 +636,7 @@ impl BotUi {
                     _ => {}
                 }
             }
-            let (changed, db_errors) = draft.databases.save(&mut project.meta.settings, &project.root);
+            let (changed, db_errors) = draft.databases.save(&mut project.meta.settings, &project.root, &token_env);
             ed.edited |= changed;
             for e in errors.into_iter().chain(db_errors) {
                 ed.log(Level::Error, e);
@@ -855,8 +857,12 @@ fn setting_ui(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, roo
                     f.remove = !f.remove;
                 }
             });
-            let store = if cfg!(windows) { t!("Windows Credential Manager") } else { t!("the system keyring") };
-            kit::hint(ui, theme, tf!("Kept in {store}, never in project files.", store = store));
+            if ed.project.as_ref().is_some_and(|p| !p.is_legacy_layout()) {
+                kit::hint(ui, theme, t!("Kept in this project's .env file (gitignored, never shared in Git)."));
+            } else {
+                let store = if cfg!(windows) { t!("Windows Credential Manager") } else { t!("the system keyring") };
+                kit::hint(ui, theme, tf!("Kept in {store}, never in project files.", store = store));
+            }
         }),
     }
 }
@@ -864,6 +870,7 @@ fn setting_ui(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, roo
 /// A hidden text with buttons to show it and to copy it (or the saved one) without showing it.
 fn secret_input(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, root: Option<&std::path::Path>, width: f32) {
     let icon = |name: &str| ed.reg.icons.get(name).map(|p| p.as_path());
+    let token_env = ed.token_env();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let hint = if f.saved && !f.remove { t!("Saved — type to replace") } else { f.placeholder.as_str() };
@@ -874,7 +881,7 @@ fn secret_input(ui: &mut Ui, ed: &Editor, theme: &Theme, f: &mut SettingField, r
         if kit::icon_button(ui, theme, eye, if f.reveal { t!("Hide") } else { "Show" }, tip).clicked() {
             f.reveal = !f.reveal;
         }
-        let saved_value = || if f.kind == Kind::Secret && f.saved { root.and_then(|r| secrets::get(r, &f.key)) } else { None };
+        let saved_value = || if f.kind == Kind::Secret && f.saved { root.and_then(|r| secrets::get_bot(r, token_env, &f.key)) } else { None };
         let can_copy = !f.value.is_empty() || (f.saved && !f.remove);
         let copied = f.copied.is_some_and(|t| t.elapsed() < COPIED_FOR);
         let (copy, tip) = if copied { (icon("check"), t!("Copied")) } else { (icon("copy"), t!("Copy without showing it")) };

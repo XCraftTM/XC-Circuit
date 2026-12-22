@@ -620,8 +620,10 @@ mod tests {
         assert!(bundle.dependencies.is_empty());
         // The pin type conversions go along, for the runtime to apply on wires.
         assert_eq!(bundle.value["types"]["discord.member"]["converts"][0]["via"], "v => v.user");
+        let p = ed.project.as_ref().unwrap();
+        let run_dir = if p.is_legacy_layout() { dir.join(".circuit/run") } else { dir.clone() };
         let session = circuit_runner::Session::start(
-            circuit_runner::SessionConfig { bundle: bundle.value, dependencies: bundle.dependencies, packages_dir: dir.join("packages"), run_dir: dir.join(".circuit/run"), data_dir: dir.join(".circuit/data"), env: vec![] },
+            circuit_runner::SessionConfig { bundle: bundle.value, dependencies: bundle.dependencies, packages_dir: dir.join("packages"), run_dir, data_dir: p.data_dir(), env: vec![] },
             || {},
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

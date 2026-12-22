@@ -263,7 +263,8 @@ impl HostUi {
     fn send_secrets(&mut self, ed: &Editor) {
         let Some(project) = &ed.project else { return };
         let id = project.meta.id.clone();
-        let mine: BTreeMap<String, String> = travelling(ed).into_iter().filter_map(|n| secrets::get(&project.root, &n).filter(|v| !v.is_empty()).map(|v| (n, v))).collect();
+        let token_env = ed.token_env();
+        let mine: BTreeMap<String, String> = travelling(ed).into_iter().filter_map(|n| secrets::get_bot(&project.root, token_env, &n).filter(|v| !v.is_empty()).map(|v| (n, v))).collect();
         self.run(Some("Sending the secrets"), move || {
             Done::Sent((|| {
                 let (mut link, _, key) = linked()?;
@@ -451,9 +452,10 @@ impl HostUi {
                 // Only write secrets if the same project is still open (guards against switching projects while fetching).
                 let Some(root) = ed.project.as_ref().map(|p| p.root.clone()).filter(|r| *r == for_root) else { return };
                 let wanted = travelling(ed);
+                let token_env = ed.token_env();
                 let mut count = 0;
                 for (name, value) in all.iter().filter(|(n, v)| wanted.contains(n) && !v.is_empty()) {
-                    if secrets::set(&root, name, value).is_ok() {
+                    if secrets::set_bot(&root, token_env, name, value).is_ok() {
                         count += 1;
                     }
                 }
@@ -742,23 +744,24 @@ mod tests {
         // A secret of the project: sealed, sent, gone here, and back.
         let project = ed.project.as_ref().unwrap();
         let (root, id) = (project.root.clone(), project.meta.id.clone());
-        secrets::set(&root, "token", "bot-token-for-the-test").unwrap();
+        let token_env = ed.token_env().to_string();
+        secrets::set_bot(&root, &token_env, "token", "bot-token-for-the-test").unwrap();
         ui.send_secrets(&ed);
         wait(&mut ui, &mut ed);
         assert_eq!(ui.said.clone().map(|(ok, _)| ok), Some(true), "{:?}", ui.said);
         let sealed = first.vault_get(&id).unwrap().0.unwrap();
         assert!(!sealed.contains("bot-token") && String::from_utf8(key.open(&sealed).unwrap()).unwrap().contains("bot-token-for-the-test"));
-        secrets::set(&root, "token", "").unwrap();
-        assert!(secrets::get(&root, "token").is_none());
+        secrets::delete_bot(&root, &token_env, "token").unwrap();
+        assert!(secrets::get_bot(&root, &token_env, "token").is_none());
         ui.get_secrets(&ed);
         wait(&mut ui, &mut ed);
-        assert_eq!(secrets::get(&root, "token").as_deref(), Some("bot-token-for-the-test"), "{:?}", ui.said);
+        assert_eq!(secrets::get_bot(&root, &token_env, "token").as_deref(), Some("bot-token-for-the-test"), "{:?}", ui.said);
 
         // Keeping the project there: the address Share › Git… connects to.
         assert_eq!(host_link::project_address(&paired.address, "My Bot"), format!("{address}/git/my-bot.git"));
 
         // Unpairing: off the host's list, nothing kept here.
-        secrets::set(&root, "token", "").unwrap();
+        secrets::delete_bot(&root, &token_env, "token").unwrap();
         ui.unpair();
         wait(&mut ui, &mut ed);
         assert!(ui.paired.is_none() && load_pairing().is_none() && crate::bot::sync_login(&host_of(&address)).is_none());
