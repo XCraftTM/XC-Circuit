@@ -15,6 +15,10 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 - **Bundled examples & templates updated to Layout 3**: `examples/DemoBot`, all 9 Discord starter templates and all 6 Fluxer starter templates now use Layout 3.
 - **Git Sync tracks `index.js` & `package.json`**: cloned repositories are ready for `npm install` + `node index.js`, while `.env*`, `node_modules/`, `store.json`, `*.db*` and machine-local `.circuit/` caches remain gitignored and hard-blocked from commits.
 
+### Fixed
+- **Light theme visuals on dark-mode operating systems**: applies the active XC Circuit theme visuals to both egui theme slots so inputs, dropdowns, menu bar text and canvas block fields always render cleanly in Light theme even when Windows/macOS/Linux is in dark mode.
+- **Inspector & Builder visual polish**: fixes Inspector picker fields (`pick: "file"` and channel/role/server pickers) stretching vertically in top-down layouts and keeps search popups compact; truncates long block names in narrow Inspector headers so `#id` badges never clip; adds a 2-column medium layout to Slash Commands Builder and lowers side-by-side thresholds in Embed, Layout and Modal Builders so forms and live previews sit side by side in the default 1440×900 layout without clipping; prevents Canvas Builder's `See-through` checkbox from clipping at the divider; widens the Settings sidebar slightly so `Privileged intents` no longer truncates; removes the duplicate folder icon from the Workspaces project row; and flushes pending `store.json` changes before `Read File("store.json")` reads from disk.
+
 ## 0.4.1
 
 A stability, reliability and quality-of-life release hardening the runtime engine and all **284 bundled blocks** across Discord, Fluxer, Core and Server Tools:

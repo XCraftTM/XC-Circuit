@@ -420,11 +420,13 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             }
             Part::Body => {
                 req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
+                let form_w = (ui.available_width() * 0.54).clamp(380.0, FORM_W);
                 ui.horizontal_top(|ui| {
                     let h = dialog::remaining_height(ui, 420.0);
-                    ui.allocate_ui_with_layout(vec2(FORM_W, h), egui::Layout::top_down(egui::Align::Min), |ui| form_column(ui, &theme, edit, None));
+                    ui.allocate_ui_with_layout(vec2(form_w, h), egui::Layout::top_down(egui::Align::Min), |ui| form_column(ui, &theme, edit, None));
                     ui.add_space(14.0);
-                    ui.vertical(|ui| {
+                    let right_w = ui.available_width().max(260.0);
+                    ui.allocate_ui_with_layout(vec2(right_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
                         dialog::preview_and_values(ui, &theme, "embed-preview", |ui| preview_message(ui, &theme, &edit.draft, bot.as_ref()), |ui| crate::editor::values::list(ui, &theme, &values));
                     });
                 });
@@ -515,7 +517,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
 /// The form's width beside the preview.
 const FORM_W: f32 = 470.0;
 /// Below this the preview goes on top of the form.
-const SIDE_BY_SIDE: f32 = FORM_W + 14.0 + 380.0;
+const SIDE_BY_SIDE: f32 = 760.0;
 
 /// Builder | JSON, and the form or the JSON. `values` (the values from
 /// earlier blocks) are listed at the form's end, when given.

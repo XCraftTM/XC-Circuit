@@ -448,7 +448,7 @@ fn connection_ui(ui: &mut Ui, ed: &Editor, theme: &Theme, c: &mut Connection, pr
         let inner = width.min(520.0);
         if c.kind == "sqlite" {
             field(ui, t!("File"), &mut c.file, "bot.sqlite", inner);
-            kit::hint(ui, theme, t!("In the bot's data folder, or a full path. Made when it's first used."));
+            kit::hint(ui, theme, t!("In the project folder, or a full path. Made when it's first used."));
         } else {
             crate::ui::kit::line(ui, |ui| {
                 field(ui, t!("Host"), &mut c.host, "localhost", inner - 110.0);

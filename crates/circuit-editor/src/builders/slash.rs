@@ -888,9 +888,10 @@ fn apply_json(edit: &mut SlashEdit, root: &str, v: &Value) -> Result<String, Str
     Ok(first)
 }
 
-/// Below this the preview goes on top of the form, and the list of commands
-/// gets out of the way once one is picked.
+/// Below this the preview moves above the form while keeping the commands list beside it.
 const SIDE_BY_SIDE: f32 = 230.0 + 18.0 + 380.0 + 20.0 + PREVIEW_W;
+/// Below this the commands list folds into a slim toggle bar on the left.
+const TWO_COLUMNS: f32 = 200.0 + 16.0 + 380.0;
 
 fn body(ui: &mut Ui, theme: &Theme, edit: &mut SlashEdit, issues: &[String], trash: Option<&std::path::Path>, eye: Option<&std::path::Path>) {
     let h = dialog::remaining_height(ui, 420.0);
@@ -915,6 +916,26 @@ fn body(ui: &mut Ui, theme: &Theme, edit: &mut SlashEdit, issues: &[String], tra
                 ui.add_space(20.0);
                 discord_preview(ui, theme, cmd, eye);
             }
+        });
+        return;
+    }
+    if ui.available_width() >= TWO_COLUMNS {
+        // Medium tabs (such as the default center pane with sidebars open):
+        // keep the command list visible on the left, with preview + form on the right.
+        edit.list_open = false;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(200.0, h), top_down, |ui| {
+                ScrollArea::vertical().id_salt("slash-command-list").max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 10.0).max(160.0));
+                    if command_list(ui, theme, edit, issues, trash) {
+                        edit.picked = true;
+                    }
+                });
+            });
+            let r = ui.min_rect();
+            ui.painter().vline(r.right() + 7.0, r.y_range(), Stroke::new(1.0, theme.line));
+            ui.add_space(16.0);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), h), top_down, |ui| form_column(ui, theme, edit, Some(eye)));
         });
         return;
     }

@@ -65,7 +65,7 @@ pub struct SettingsView {
     font_filter: String,
 }
 
-pub const NAV_W: f32 = 190.0;
+pub const NAV_W: f32 = 208.0;
 /// Narrower than this (the page beside the list too cramped), the list of
 /// pages becomes a dropdown above the page: in a narrow dock column, say.
 pub const NARROW_W: f32 = NAV_W + 360.0;

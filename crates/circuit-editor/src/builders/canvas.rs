@@ -635,15 +635,13 @@ fn left_panel(ui: &mut Ui, theme: &Theme, edit: &mut CanvasEdit, icons: &Icons) 
         })
     });
     let heading = kit::section(ui, theme, t!("Background")).id;
-    crate::ui::kit::line(ui, |ui| {
-        let mut clear = d.background.trim().is_empty();
-        if !clear {
-            kit::labelled(ui, heading, |ui| colour_edit(ui, theme, ui.scope_id().with("canvas-bg"), &mut d.background));
-        }
-        if kit::checkbox(ui, theme, &mut clear, t!("See-through")).changed() {
-            d.background = if clear { String::new() } else { "#2B2D31".into() };
-        }
-    });
+    let mut clear = d.background.trim().is_empty();
+    if !clear {
+        kit::labelled(ui, heading, |ui| colour_edit(ui, theme, ui.scope_id().with("canvas-bg"), &mut d.background));
+    }
+    if kit::checkbox(ui, theme, &mut clear, t!("See-through")).changed() {
+        d.background = if clear { String::new() } else { "#2B2D31".into() };
+    }
 
     kit::section(ui, theme, t!("Layers"));
     kit::hint(ui, theme, t!("Top ones are drawn over the ones below."));

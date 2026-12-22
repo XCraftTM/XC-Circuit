@@ -74,20 +74,24 @@ fn inspector_body(ui: &mut Ui, ed: &mut Editor, ask: &mut Option<InspectorAsk>) 
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&def.name).font(fonts::semibold(ui.ctx(), 14.5)).color(theme.text));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            Frame::new()
-                                .fill(theme.field)
-                                .stroke(egui::Stroke::new(1.0, theme.line))
-                                .corner_radius(kit::RADIUS_SM as u8)
-                                .inner_margin(Margin::symmetric(6, 1))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(format!("#{node_id}")).monospace().size(10.5).color(theme.text_muted));
-                                });
-                            if in_live && !can_edit {
-                                ui.label(RichText::new(t!("View only")).size(11.0).color(theme.warning));
-                            }
+                    // Draw the right-aligned id badge first so a long block name truncates
+                    // cleanly instead of pushing the ScrollArea wider than a narrow Inspector.
+                    let row_w = ui.available_width().max(40.0);
+                    let row_h = ui.text_style_height(&egui::TextStyle::Body).max(20.0);
+                    ui.allocate_ui_with_layout(egui::vec2(row_w, row_h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Frame::new()
+                            .fill(theme.field)
+                            .stroke(egui::Stroke::new(1.0, theme.line))
+                            .corner_radius(kit::RADIUS_SM as u8)
+                            .inner_margin(Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(format!("#{node_id}")).monospace().size(10.5).color(theme.text_muted));
+                            });
+                        if in_live && !can_edit {
+                            ui.label(RichText::new(t!("View only")).size(11.0).color(theme.warning));
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&def.name).font(fonts::semibold(ui.ctx(), 14.5)).color(theme.text)).truncate());
                         });
                     });
                     ui.label(RichText::new(tf!("by {author} (v{version})", author = def.author, version = def.version)).size(11.0).color(theme.text_muted));

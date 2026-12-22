@@ -280,7 +280,7 @@ fn project_backups(ui: &mut Ui, ed: &mut Editor, view: &mut RestoreView, theme: 
 fn bot_data_backups(ui: &mut Ui, ed: &mut Editor, view: &mut RestoreView, theme: &Theme, root: &Path, bot_running: bool) {
     heading(ui, theme, t!("The bot's saved data"));
     ui.label(
-        RichText::new(t!("Made by the bot itself each time it starts (the newest 10 are kept). Exported bots do the same in their data/backups folder."))
+        RichText::new(t!("Made by the bot itself each time it starts (the newest 10 are kept in .circuit/backups)."))
             .size(12.5)
             .color(theme.text_muted),
     );

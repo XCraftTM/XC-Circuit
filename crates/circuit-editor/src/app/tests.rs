@@ -349,3 +349,180 @@ fn the_search_box_fits_between_the_menus_and_the_buttons() {
     // No room: none.
     assert!(search_place(narrow, 360.0, 500.0).is_none());
 }
+
+/// Applying Light theme updates both egui theme slots so an OS or harness
+/// dark-mode preference can never leak stock dark inputs or invisible menus.
+#[test]
+fn light_theme_sets_light_visuals_on_both_egui_theme_slots() {
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let ed = Editor::new(vec![plugins], Some("light")).unwrap();
+    assert!(!ed.theme.dark, "light theme is not dark");
+    let ctx = egui::Context::default();
+    ed.theme.apply(&ctx);
+    for slot in [egui::Theme::Light, egui::Theme::Dark] {
+        let v = ctx.style_of(slot).visuals.clone();
+        assert!(!v.dark_mode, "{slot:?} slot must use light visuals");
+        let bg = v.extreme_bg_color;
+        let bg_luma = bg.r() as u32 + bg.g() as u32 + bg.b() as u32;
+        assert!(bg_luma > 550, "{slot:?} input fill too dark: {bg:?}");
+        let fg = v.widgets.inactive.fg_stroke.color;
+        let fg_luma = fg.r() as u32 + fg.g() as u32 + fg.b() as u32;
+        assert!(fg_luma < 200, "{slot:?} text ink too bright on light theme: {fg:?}");
+    }
+}
+
+/// Inspector pick fields (`pick: "file"` and `by_id` pickers) stay single-row
+/// height in top-down panels, and narrow Inspector headers keep `#id` inside.
+#[test]
+fn inspector_pick_fields_stay_compact_and_narrow_header_never_clips() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let dir = std::env::temp_dir().join(format!("xc-ui-inv-insp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut p = circuit_core::Project::create(&dir, "InspTest", "discord-bot").unwrap();
+    let ws: circuit_core::Workspace = serde_json::from_value(serde_json::json!({
+        "name": "Main",
+        "nodes": {
+            "1": { "block": "core.read_file@1", "at": [40, 40], "values": { "path": "notes.txt", "as": "text" } },
+            "2": { "block": "discord.send_message@3", "at": [320, 40], "values": { "mode": "send", "channel": "123456", "text": "hi" } }
+        },
+        "links": []
+    }))
+    .unwrap();
+    p.workspaces.insert("main".into(), ws);
+    p.save().unwrap();
+
+    let mut ed = Editor::new(vec![plugins], Some("graphite")).unwrap();
+    ed.prefs.language = crate::i18n::ENGLISH.into();
+    ed.apply_language();
+    ed.open_project(&dir);
+    ed.selected = Some(("main".into(), "1".into()));
+
+    let mut h = Harness::builder().with_size(egui::vec2(260.0, 700.0)).build_ui(move |ui| {
+        crate::pages::panels::inspector(ui, &mut ed);
+    });
+    h.run_steps(4);
+    let path_label = h.query_all_by_label("Path").map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let pick_btn = h.get_by_label("Pick a file from the project folder").rect();
+    assert!(
+        pick_btn.top() - path_label.bottom() < 48.0,
+        "Inspector pick field stretched vertically: label={path_label:?}, pick_btn={pick_btn:?}"
+    );
+    assert!(pick_btn.height() <= 40.0, "pick button height unexpected: {pick_btn:?}");
+
+    // Narrow Inspector (180px): long block title truncates and `#2` stays inside the panel.
+    let plugins2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut ed2 = Editor::new(vec![plugins2], Some("graphite")).unwrap();
+    ed2.prefs.language = crate::i18n::ENGLISH.into();
+    ed2.apply_language();
+    ed2.open_project(&dir);
+    ed2.selected = Some(("main".into(), "2".into()));
+    let mut h2 = Harness::builder().with_size(egui::vec2(180.0, 640.0)).build_ui(move |ui| {
+        crate::pages::panels::inspector(ui, &mut ed2);
+    });
+    h2.run_steps(4);
+    let badge = h2.get_by_label("#2").rect();
+    assert!(badge.right() <= 181.0, "narrow Inspector #2 badge clipped past right edge: {badge:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Core screens and builders render cleanly across Dark, Light, Narrow and German
+/// without panics, keeping key controls (Slash command editor, Layout Builder Hide, etc.) visible.
+#[test]
+fn core_screens_and_builders_render_across_themes_sizes_and_locales() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let dir = std::env::temp_dir().join(format!("xc-ui-smoke-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut p = circuit_core::Project::create(&dir, "Smoke Bot", "discord-bot").unwrap();
+    let ws: circuit_core::Workspace = serde_json::from_value(serde_json::json!({
+        "name": "Main",
+        "nodes": {
+            "1": { "block": "discord.build_embed@2", "at": [40, 40], "values": { "embed": { "title": "Hi", "color": "#5865F2" } } },
+            "2": { "block": "discord.build_layout@1", "at": [340, 40], "values": { "layout": { "components": [{ "type": 10, "content": "Hello" }] } } },
+            "3": { "block": "discord.show_modal@1", "at": [640, 40], "values": { "form": { "title": "Form", "custom_id": "f1", "components": [] } } },
+            "4": { "block": "core.build_canvas@1", "at": [940, 40], "values": { "canvas": { "width": 400, "height": 200, "background": "#1E1F22", "layers": [] } } }
+        },
+        "links": []
+    }))
+    .unwrap();
+    p.workspaces.insert("main".into(), ws);
+    p.meta.data.insert(
+        crate::builders::slash::DATA_KEY.into(),
+        serde_json::json!([{ "name": "ping", "description": "Answers pong", "contexts": ["guild"], "installs": ["guild"], "options": [] }]),
+    );
+    p.save().unwrap();
+
+    for (theme_id, lang, size) in [
+        ("graphite", crate::i18n::ENGLISH, egui::vec2(1440.0, 900.0)),
+        ("light", crate::i18n::ENGLISH, egui::vec2(1440.0, 900.0)),
+        ("graphite", crate::i18n::ENGLISH, egui::vec2(1024.0, 700.0)),
+        ("graphite", "de", egui::vec2(1280.0, 820.0)),
+    ] {
+        let mut ed = Editor::new(vec![plugins.clone()], Some(theme_id)).unwrap();
+        ed.examples_dir = Some(examples.clone());
+        ed.prefs.language = lang.into();
+        ed.prefs.setup_done = true;
+        ed.apply_language();
+        ed.restyle();
+        ed.open_project(&dir);
+        let bundled = Some(plugins.clone());
+        let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
+            let _ = crate::ui::fonts::install_with(&cc.egui_ctx, None);
+            ed.theme.apply(&cc.egui_ctx);
+            CircuitApp::with_editor(cc, ed, default_layout(), bundled)
+        });
+        h.run_steps(4);
+
+        // Open Slash Commands: on 1440px default layout the command editor is immediately visible beside the list.
+        crate::builders::slash::open(&mut h.state_mut().ed);
+        h.state_mut().sync_dialog_tabs();
+        h.state_mut().dock.focus(&Tab::SlashCommands);
+        h.run_steps(4);
+        if size.x >= 1400.0 && lang == crate::i18n::ENGLISH {
+            assert!(h.query_by_label("Description").is_some(), "Slash Commands editor should be visible at {size:?}");
+        }
+
+        // Open all 4 block builders and verify they render without panic or clipping Hide on 1440px Layout Builder.
+        for (kind, node, field) in [
+            (crate::builders::Kind::Embed, "1", "embed"),
+            (crate::builders::Kind::Layout, "2", "layout"),
+            (crate::builders::Kind::Modal, "3", "form"),
+            (crate::builders::Kind::Canvas, "4", "canvas"),
+        ] {
+            let id = crate::builders::open_for(&mut h.state_mut().ed, kind, "main", node, field).unwrap();
+            h.state_mut().sync_dialog_tabs();
+            h.state_mut().dock.focus(&Tab::Builder(kind, id));
+            h.run_steps(4);
+            if kind == crate::builders::Kind::Layout
+                && size.x >= 1400.0
+                && lang == crate::i18n::ENGLISH
+                && let Some(hide) = h.query_by_label("Hide")
+            {
+                assert!(hide.rect().right() <= size.x, "Layout Builder Hide link clipped off right edge: {:?}", hide.rect());
+            }
+        }
+
+        // Bot Settings, Export, Backups, App Settings
+        {
+            let app = h.state_mut();
+            app.bot.open_settings(&mut app.ed);
+            app.bot.open_export(&app.ed);
+            app.open_settings();
+            open_center(&mut app.dock, Tab::Backups);
+            app.sync_dialog_tabs();
+        }
+        for tab in [Tab::BotSettings, Tab::Export, Tab::Backups, Tab::Settings] {
+            h.state_mut().dock.focus(&tab);
+            h.run_steps(3);
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

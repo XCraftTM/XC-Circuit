@@ -204,10 +204,14 @@ impl Theme {
             v.popup_shadow = Shadow::NONE;
         }
         let theme = if self.dark { egui::Theme::Dark } else { egui::Theme::Light };
-        ctx.set_visuals_of(theme, v);
+        // XC Circuit owns its palette (including custom light/dark themes), so apply `v`
+        // to both egui theme slots: an OS or harness dark-mode preference can never leave
+        // stock dark visuals behind when Light theme is active (or vice versa).
+        ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+        ctx.set_visuals_of(egui::Theme::Light, v);
         let lighter = self.lighter;
         ctx.tessellation_options_mut(|t| t.feathering = !lighter.smoothing);
-        ctx.set_theme(theme);
+        ctx.set_theme(egui::ThemePreference::from(theme));
         let touch = self.touch;
         ctx.all_styles_mut(|s| {
             // Lighter drawing: things appear and go at once, no fading.

@@ -429,7 +429,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             width: 1180.0,
         },
         |ui, part| match part {
-            Part::Body if ui.available_width() < 600.0 + 16.0 + 400.0 => {
+            Part::Body if ui.available_width() < 780.0 => {
                 req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
                 kit::section(ui, &theme, t!("Preview"));
                 dialog::preview_on_top(ui, "modal-preview", 0.45, |ui| preview(ui, &edit.draft, 440.0));
@@ -437,11 +437,13 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             }
             Part::Body => {
                 req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
+                let form_w = (ui.available_width() * 0.54).clamp(400.0, 600.0);
                 ui.horizontal_top(|ui| {
                     let h = dialog::remaining_height(ui, 420.0);
-                    ui.allocate_ui_with_layout(vec2(600.0, h), egui::Layout::top_down(egui::Align::Min), |ui| form(ui, &theme, edit, None));
+                    ui.allocate_ui_with_layout(vec2(form_w, h), egui::Layout::top_down(egui::Align::Min), |ui| form(ui, &theme, edit, None));
                     ui.add_space(16.0);
-                    ui.vertical(|ui| {
+                    let right_w = ui.available_width().max(260.0);
+                    ui.allocate_ui_with_layout(vec2(right_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
                         dialog::preview_and_values(ui, &theme, "modal-preview", |ui| preview(ui, &edit.draft, ui.available_width().min(460.0)), |ui| crate::editor::values::list(ui, &theme, &values));
                     });
                 });

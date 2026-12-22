@@ -498,7 +498,7 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
         |ui, part| match part {
             // Side by side when there's room; in a narrow tab the preview
             // goes on top of the form and the values to its end.
-            Part::Body if ui.available_width() < 620.0 + 16.0 + 400.0 => {
+            Part::Body if ui.available_width() < 780.0 => {
                 req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
                 kit::section(ui, &theme, t!("Preview"));
                 dialog::preview_on_top(ui, "layout-preview", 0.4, |ui| preview(ui, &theme, &edit.draft, bot.as_ref()));
@@ -506,14 +506,19 @@ pub fn tab(ui: &mut Ui, ed: &mut Editor, id: u64) {
             }
             Part::Body => {
                 req_access |= super::live_banner(ui, &theme, &icons, &peers, in_live && !can_edit, paused, edit.missing);
-                ui.horizontal_top(|ui| {
-                    let h = dialog::remaining_height(ui, 420.0);
-                    ui.allocate_ui_with_layout(vec2(620.0, h), egui::Layout::top_down(egui::Align::Min), |ui| form(ui, &theme, edit, None));
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        dialog::preview_and_values(ui, &theme, "layout-preview", |ui| preview(ui, &theme, &edit.draft, bot.as_ref()), |ui| crate::editor::values::list(ui, &theme, &values));
-                    });
-                });
+                let total_w = ui.available_width();
+                let form_w = (total_w * 0.54).clamp(400.0, 620.0);
+                let right_w = (total_w - form_w - 16.0).max(260.0);
+                let h = dialog::remaining_height(ui, 420.0);
+                let (band, _) = ui.allocate_exact_size(vec2(total_w, h), egui::Sense::hover());
+                let left_rect = egui::Rect::from_min_size(band.min, vec2(form_w, h));
+                let right_rect = egui::Rect::from_min_size(egui::pos2(left_rect.right() + 16.0, band.top()), vec2(right_w, h));
+                let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+                form(&mut left_ui, &theme, edit, None);
+                let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+                dialog::preview_and_values(&mut right_ui, &theme, "layout-preview", |ui| preview(ui, &theme, &edit.draft, bot.as_ref()), |ui| crate::editor::values::list(ui, &theme, &values));
             }
             Part::Footer => {
                 let broken = edit.json.as_ref().is_some_and(|j| j.error.is_some());
@@ -628,8 +633,11 @@ fn form(ui: &mut Ui, theme: &Theme, edit: &mut LayoutEdit, values: Option<&crate
     // typed in keeps focus) when a problem line above appears or goes.
     let form_id = ui.scope_id().with("layout-form-scope");
     ui.scope_builder(egui::UiBuilder::new().scope_id(form_id), |ui| {
-        ScrollArea::vertical().id_salt("layout-form").max_height(dialog::remaining_height(ui, 300.0)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_width(ui.available_width() - 12.0);
+        let max_w = ui.available_width();
+        ScrollArea::vertical().id_salt("layout-form").max_width(max_w).max_height(dialog::remaining_height(ui, 300.0)).auto_shrink([false, false]).show(ui, |ui| {
+            let inner_w = (max_w - 14.0).max(200.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             let next = next_id(components(&edit.draft));
             list_editor(ui, theme, list_mut(&mut edit.draft, "components"), true, next);
             if let Some(values) = values {
@@ -1019,7 +1027,7 @@ pub(crate) fn number(ui: &mut Ui, v: &mut Value, key: &str, label: &str) {
 /// names the answer and menus can't be disabled.
 pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_modal: bool) {
     let current = ty(sel);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.set_min_height(crate::ui::kit::input_height(ui));
         let name = label_column(ui, egui::Label::new(RichText::new(t!("Choose from")).size(12.5)));
         let label = SELECT_KINDS.iter().find(|k| k.0 == current).map(|k| crate::i18n::t(k.1)).unwrap_or_default();
@@ -1055,7 +1063,7 @@ pub(crate) fn select_editor(ui: &mut Ui, theme: &Theme, sel: &mut Value, in_moda
         line(ui, sel, "custom_id", t!("Select Menu Used matches this"), t!("Custom id"));
     }
     line(ui, sel, "placeholder", t!("Shown before anything is picked"), t!("Placeholder"));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.set_min_height(crate::ui::kit::input_height(ui));
         label_column(ui, egui::Label::new(RichText::new(t!("How many")).size(12.5)));
         number(ui, sel, "min_values", t!("At least"));
