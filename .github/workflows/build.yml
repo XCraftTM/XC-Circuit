@@ -105,7 +105,7 @@ jobs:
           python tools/third_party_notices.py "$out/THIRD-PARTY-NOTICES.txt" "${{ matrix.target }}"
           cp crates/circuit-editor/assets/fonts/Inter-OFL.txt "$out/licenses/Inter-OFL.txt"
           cp crates/circuit-editor/assets/fonts/JetBrainsMono-OFL.txt "$out/licenses/JetBrainsMono-OFL.txt"
-          rm -rf "$out"/examples/*/.circuit
+          rm -rf "$out"/examples/*/.circuit/{local.json,backups,assets,run,data,upload.json,registered-commands.json,layout-1} "$out"/examples/*/.env "$out"/examples/*/store.json
           # Only what users need: no plugin sources, tools or packages.
           for dir in "$out"/plugins/*/; do
             if [ -f "$dir/Cargo.toml" ]; then rm -rf "$dir/src" "$dir/Cargo.toml" "$dir/Cargo.lock" "$dir/build.rs"; fi

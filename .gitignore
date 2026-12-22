@@ -1,7 +1,15 @@
 /target
-**/.circuit/
+**/.circuit/local.json
+**/.circuit/backups/
+**/.circuit/assets/
+**/.circuit/run/
+**/.circuit/data/
+**/.circuit/upload.json
+**/.circuit/registered-commands.json
+**/.circuit/layout-1/
 *.pdb
 .env
+**/.env
 docs/node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/

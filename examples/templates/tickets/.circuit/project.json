@@ -1,7 +1,7 @@
 {
-  "layout": 2,
-  "id": "51ad1929b1adb85dfb14fdc5c35ee2a6",
-  "name": "Verify",
+  "layout": 3,
+  "id": "4b937a2f3dd449252e4919b6345c4b00",
+  "name": "Tickets",
   "mode": "discord-bot",
   "plugins": {
     "xc.core": "1.0.0",
@@ -11,6 +11,6 @@
     "prefix": "!"
   },
   "folders": [
-    "Commands"
+    "Tickets"
   ]
 }

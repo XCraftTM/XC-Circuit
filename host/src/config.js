@@ -1,7 +1,7 @@
 // Configuration, protocol constants, and IP/URL helpers for XC Circuit Host.
 "use strict";
 
-const VERSION = "0.4.1";
+const VERSION = "0.5.0";
 /// Raised when the messages below change in a way older apps can't follow.
 const PROTOCOL = 1;
 

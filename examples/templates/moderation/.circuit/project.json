@@ -1,7 +1,7 @@
 {
-  "layout": 2,
-  "id": "8cd7c5b5ae95edcb6b839ba00c48b6ae",
-  "name": "DemoBot",
+  "layout": 3,
+  "id": "0f7c378a52c263083f3169a92c180953",
+  "name": "Moderation",
   "mode": "discord-bot",
   "plugins": {
     "xc.core": "1.0.0",
@@ -11,7 +11,6 @@
     "prefix": "!"
   },
   "folders": [
-    "Commands",
-    "Events"
+    "Commands"
   ]
 }

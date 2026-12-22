@@ -1,11 +1,12 @@
 {
-  "layout": 2,
-  "id": "0f7c378a52c263083f3169a92c180953",
-  "name": "Moderation",
+  "layout": 3,
+  "id": "4c8a21a842ac959c5b85c04c85584a59",
+  "name": "Server status",
   "mode": "discord-bot",
   "plugins": {
     "xc.core": "1.0.0",
-    "xc.discord": "1.0.0"
+    "xc.discord": "1.0.0",
+    "xc.server": "1.0.0"
   },
   "settings": {
     "prefix": "!"

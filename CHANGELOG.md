@@ -4,6 +4,17 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+### Added
+- **Unified Portable Bot Folder (Layout 3)**: every new project folder is now a minimal, flat, directly runnable bot (`index.js`, `package.json`, `.env`, `.gitignore`, plus `store.json` / SQLite when used, and your own files directly in the root). All XC Circuit editor and project files live neatly inside `.circuit/` (`project.json`, `workspaces/`, `commands/`, `local.json`, `backups/`, `assets/`). Saving or running automatically updates `index.js` and `package.json` so you can copy, move, or `git clone` any project and run `npm install` + `node index.js` without an extra Export step.
+- **One-click Layout 1/2 → Layout 3 migration**: existing projects keep opening and running untouched until you choose **Upgrade Project Layout…** (from the top banner, **File › Upgrade Project Layout…**, or the Command Palette). Upgrading creates a safety backup snapshot first, moves project metadata into `.circuit/`, moves `store.json`, SQLite databases, and `files/*` into the root without overwriting existing files, migrates OS-keyring bot secrets into `.env`, updates `.gitignore`, and writes `index.js` + `package.json`.
+- **Root-based `Read File` & `Write File` with system-file protection**: file and media blocks now act directly in the bot's root folder so you organize your own files and subfolders freely. Protected system files (`.env*`, `.circuit/`, `.git/`, `node_modules/`, `index.js`, `package.json`, `package-lock.json`, `.gitignore`) stay blocked for both reading and writing (including via symlinks), while `store.json` is readable via `Read File` but write-protected so `Store` data can't be corrupted.
+- **Bot Data › Files tab, `pick: "file"` dropdown & Open Project Folder buttons**: browse, create, edit and delete your bot's files right inside the **Stored Data** panel (`Files` tab), pick existing files from a searchable dropdown on `Read File` / `Write File` / `File Action`, and jump straight to the project folder with one-click **Open project folder** buttons in the Workspaces sidebar header and Bot Data › Files toolbar.
+- **Project `.env` secrets & optional clean Export / Remote files sync**: bot tokens, database passwords and plugin secrets now live directly in the project's `.env` (`0600` on Unix, gitignored and hard-blocked from Git Sync, Live Sessions, Backups and MCP, and redacted in the Console), while app-wide and hosting logins stay in the OS credential store. **Bot › Export…** is now an optional clean deploy copy with checkboxes for project files and stored data, and **Bot › Remote…** adds an optional **Upload project files** toggle (with server-side `store.json` / `*.db` / `.circuit` protection on XC Circuit Host).
+
+### Changed
+- **Bundled examples & templates updated to Layout 3**: `examples/DemoBot`, all 9 Discord starter templates and all 6 Fluxer starter templates now use Layout 3.
+- **Git Sync tracks `index.js` & `package.json`**: cloned repositories are ready for `npm install` + `node index.js`, while `.env*`, `node_modules/`, `store.json`, `*.db*` and machine-local `.circuit/` caches remain gitignored and hard-blocked from commits.
+
 ## 0.4.1
 
 A stability, reliability and quality-of-life release hardening the runtime engine and all **284 bundled blocks** across Discord, Fluxer, Core and Server Tools:

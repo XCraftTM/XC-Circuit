@@ -28,13 +28,13 @@ Variables are gone when the bot stops.
 
 So `xp` for *Member* gives everyone their own XP in each server, while `xp` for *User* follows a person across servers.
 
-The data is kept in `store.json`: in the project's `.circuit/data/` folder while the bot runs from the editor, and in `data/` next to an exported bot. While you work in the editor, the **Stored Data** view in the side bar shows it, and lets you inspect, edit or delete entries live.
+The data is kept in `store.json` directly in the bot's folder root (created the first time a block stores something). Older layout 2 projects still keep it in `.circuit/data/store.json` (and older exports in `data/store.json`). While you work in the editor, the **Bot Data** (Stored Data) view in the side bar shows it, and lets you inspect, edit or delete entries live.
 
 ![The Stored Data side bar view showing saved buckets and values](/screens/stored-data.png)
 
 ## Backups of bot data
 
-A bot backs up its stored data when it starts and every 6 hours, keeping the newest 10 in a `backups` folder next to `store.json`. If the data is empty or damaged at start, the bot asks whether to restore a backup or start empty (a dialog in XC Circuit, a question in the terminal for exported bots).
+A bot backs up its stored data when it starts and every 6 hours, keeping the newest 10 in `.circuit/backups/` (or a `backups` folder next to `store.json` in older layouts). If the data is empty or damaged at start, the bot asks whether to restore a backup or start empty (a dialog in XC Circuit, a question in the terminal when run directly).
 
 ## Timers: later, once
 
@@ -50,17 +50,25 @@ Timers are kept with the stored data, so they still run after the bot restarts. 
 
 ## Files
 
-The blocks in **Files** keep files in the bot's **files folder**: `.circuit/data/files` in the project while it runs from XC Circuit, `data/files` next to an exported bot. Paths are inside it (`notes.txt`, `tickets/123.json`); paths outside it are refused, so a bot can't touch the rest of the computer.
+The blocks in **Files** work directly in the **bot's folder root** — you can place files right in the root (`notes.txt`, `config.json`) or organize them into your own subfolders (`tickets/123.json`, `images/bg.png`). Older layout 2 projects and legacy exports still use `.circuit/data/files/` or `data/files/`.
+
+To keep your bot and computer safe, file blocks follow three rules:
+
+- **Inside the bot's folder only:** paths outside the folder (`..`, absolute paths, or symlinks pointing outside) are refused, so a bot can't touch the rest of the computer.
+- **Protected system files are off-limits:** `.env` and `.env.*` (except `.env.example`), `.circuit/`, `.git/`, `node_modules/`, `index.js`, `package.json`, `package-lock.json` and `.gitignore` are blocked for both reading and writing, and hidden automatically by **List Files**.
+- **`store.json` is write-protected:** **Write File**, **File Action** and **Download File** can't overwrite, move or delete `store.json` (or SQLite `*.db-wal` / `*.db-shm` journal files), so live stored data stays safe. **Read File** can still read `store.json` when you want to inspect or send a copy of it.
 
 | Block | What it does |
 | --- | --- |
 | **Read File** | As text, JSON, a table (CSV: a list of rows, by the first line's column names), lines, or bytes. A missing file gives nothing (or an error, if you like). |
 | **Write File** | Text, JSON, a table or bytes (a Build Canvas picture); replaces the file, or adds to its end (added text gets a line of its own; added rows no second header). |
-| **List Files** | A folder's files, newest first, matching a name like `*.png`. |
+| **List Files** | A folder's files, newest first, matching a name like `*.png` (protected system files are hidden). |
 | **File Action** | Checks that a file is there, deletes, copies or moves it, makes a folder. |
 | **Download File** | Saves a file from the web, or a message's attachment (at most 25 MB unless you say otherwise). An address that comes from `${…}` or a wire (one people type) may only go to the public web; *Private addresses too* lifts that for addresses only you choose. |
 
 Each gives the file's whole **path** on disk, which Send Message's **Files** takes.
+
+In the editor, the **Bot Data › Files** tab lets you browse, create, edit and delete files in the bot's folder directly (with protected system files kept out of sight). To open the folder in your computer's file manager, click the **Open project folder** button in the **Bot Data › Files** toolbar or in the **Workspaces** side bar header.
 
 ## In a database
 

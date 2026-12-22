@@ -1,34 +1,47 @@
 # Project format
 
 ::: info In short
-A project is a folder: `circuit.project.json` (name, mode, shared settings), `commands/*.json` (one slash command each), `workspaces/*.json` (one per canvas: blocks, wires, Try Zones, notes) and `.circuit/local.json` (what stays on your computer).
+A project folder **is** a runnable bot folder: `index.js`, `package.json`, `.env` (your bot secrets), `store.json` and your own files live in the root, while `.circuit/` holds `project.json`, `commands/*.json`, `workspaces/*.json` and this computer's `local.json`.
 :::
 
-A project is a folder. All files are JSON, written with stable key order and indentation so they diff well in Git.
+A project is a flat, portable bot folder. Every XC Circuit project file is JSON, written with stable key order and indentation so it diffs cleanly in Git.
 
-```
+```text
 My Bot/
-├─ circuit.project.json
-├─ commands/
-│  └─ <name>.json
-├─ workspaces/
-│  └─ <key>.json
-├─ plugins/          optional: project plugins
-└─ .circuit/         this computer's part (leave out of Git)
-   ├─ local.json     where the bot is uploaded to, database connections, private settings
-   ├─ data/          the bot's stored data
-   └─ run/           the folder the bot runs from
+├─ index.js                      the runnable bot (updated automatically on Save and Run)
+├─ package.json                  npm packages (`npm install` + `node index.js` works anywhere)
+├─ .env                          bot token and secrets (this computer only, left out of Git)
+├─ .gitignore                    keeps secrets, dependencies, live data and local files out of Git
+├─ store.json                    stored values and timers (created only when used)
+├─ bot.db                        SQLite database, if used (name and path are up to you)
+├─ <your files & folders>        what Read File / Write File use directly
+├─ plugins/                      optional: project plugins
+└─ .circuit/                     XC Circuit project and machine-local files
+   ├─ project.json               name, mode, plugins, shared settings, folders (tracked in Git)
+   ├─ commands/
+   │  └─ <name>.json             one slash command each (tracked in Git)
+   ├─ workspaces/
+   │  └─ <key>.json              one per canvas: blocks, wires, Try Zones, notes (tracked in Git)
+   ├─ local.json                 where the bot is uploaded to, database connections, private settings (gitignored)
+   ├─ backups/                   automatic store.json backups (gitignored)
+   ├─ assets/                    extracted plugin assets such as fonts (gitignored)
+   ├─ registered-commands.json   slash-command sync cache (gitignored)
+   └─ upload.json                remote upload cache (gitignored)
 ```
 
-This is **layout 2**, written since XC Circuit 0.3.0. What is shared (what the bot is) and what is yours alone (where it runs) are kept apart, so a project can be put into Git or synced without your server's address in it.
+This is **layout 3**, written since XC Circuit 0.5.0. Every layout 3 project folder can be copied, moved or deployed as-is:
 
-A project of layout 1 (one `circuit.json` holding everything) is brought to layout 2 when it is opened; its `circuit.json` is kept in `.circuit/layout-1/`. Older versions of XC Circuit can't open a layout 2 project: they look for `circuit.json` and find none.
+- **Always ready to run:** XC Circuit regenerates `index.js` and `package.json` in the folder automatically on every **Save** and **Run**. You can move the folder anywhere and run `npm install` followed by `node index.js` without an extra Export step — clicking **Run** in the editor runs the exact same `index.js`.
+- **Safe in Git:** `index.js`, `package.json`, `.circuit/project.json`, `.circuit/workspaces/` and `.circuit/commands/` are tracked in Git, so `git clone`, `npm install`, `node index.js` works directly on any server. `.gitignore` keeps private files out, and **Share › Git…** also hard-blocks `.env` / `.env.*` (except `.env.example`), `store.json`, SQLite `*.db*` / `*.sqlite*`, `node_modules/` and machine-local files inside `.circuit/` (`local.json`, `backups/`, `assets/`, `run/`, `registered-commands.json`, `upload.json`) so secrets and local data can never be committed even if `.gitignore` is edited.
+- **Upgrading older projects:** Older projects of **layout 2** (`circuit.project.json`, `workspaces/` and `commands/` in the root) and **layout 1** (one `circuit.json`) still open, edit, save and run untouched. Whenever you're ready, upgrade them with the one-click **Upgrade Project Layout…** button (also under **File › Upgrade Project Layout…** and the Command Palette). Upgrading takes a backup snapshot first, moves the project files into `.circuit/`, moves `store.json`, SQLite files and `.circuit/data/files/*` into the bot root (skipping any file that would overwrite one already there), copies saved bot secrets into `.env`, updates `.gitignore`, and writes `index.js` and `package.json`.
 
-## circuit.project.json
+Versions of XC Circuit older than 0.5.0 can't open a layout 3 project: they look for `circuit.project.json` in the root and find none.
+
+## .circuit/project.json
 
 ```json
 {
-  "layout": 2,
+  "layout": 3,
   "id": "8cd7c5b5ae95edcb6b839ba00c48b6ae",
   "name": "DemoBot",
   "mode": "discord-bot",
@@ -40,8 +53,8 @@ A project of layout 1 (one `circuit.json` holding everything) is brought to layo
 
 | Key | Description |
 | --- | --- |
-| `layout` | The version of the project folder's layout, `2`. A version of XC Circuit that only knows older layouts doesn't open the project and says which update it needs; a project of an older layout is brought up to date step by step when it opens. |
-| `id` | What tells this project from every other, wherever its folder is. Saved secrets and backups go by it. |
+| `layout` | The version of the project folder's layout (`3` for new and upgraded projects; `2` for layout 2). A version of XC Circuit that only knows older layouts doesn't open a newer project and says which update it needs; older layouts keep working until you run **Upgrade Project Layout…**. |
+| `id` | What tells this project from every other, wherever its folder is. Backups and machine-local credentials (such as remote hosting passwords) go by it. |
 | `name` | The bot's name. |
 | `mode` | The [build mode](./build-modes) id. |
 | `plugins` | Plugins the project uses, with the versions it was saved with. |
@@ -53,7 +66,7 @@ A project of layout 1 (one `circuit.json` holding everything) is brought to layo
 
 ## Commands
 
-Each file in `commands/` is one slash command: a list of its entries. A plain command has one; a command with subcommands has one per subcommand (and one per group).
+Each file in `.circuit/commands/` is one slash command: a list of its entries. A plain command has one; a command with subcommands has one per subcommand (and one per group).
 
 ```json
 [
@@ -63,6 +76,12 @@ Each file in `commands/` is one slash command: a list of its entries. A plain co
 ```
 
 An entry's `folder` and `disabled` are its side bar folder and whether it's turned off. The file is named after the command (`ticket.json`).
+
+## .env
+
+Bot secrets — your bot token (`DISCORD_TOKEN`, `FLUXER_BOT_TOKEN`), database passwords or URLs, and secrets asked for by plugins — are kept in `.env` in the project root (with `0600` permissions on Linux and macOS). Any custom lines you add to `.env` yourself are preserved when **Bot › Settings** updates its entries.
+
+App-wide and per-computer credentials (GitHub sign-in, XC Circuit Host pairing tokens, SFTP/Calagopus hosting credentials) stay in the OS credential store rather than `.env`. `.env` is never committed to Git, never sent over Live sessions or included in app backups, never readable by file blocks or MCP tools, and its values are redacted as `[hidden secret]` in the Console.
 
 ## .circuit/local.json
 
@@ -87,7 +106,7 @@ In the editor, to plugins and in the running bot the project is whole: `settings
 
 ## Workspaces
 
-Each file in `workspaces/` is one workspace; its file name without `.json` is its **key**.
+Each file in `.circuit/workspaces/` is one workspace; its file name without `.json` is its **key**.
 
 ```json
 {

@@ -129,7 +129,9 @@ Starts every **On Signal** event with that name, without waiting for them.
 | `onCall(name, fn)` | Answers Call blocks with that name: `fn(data)` starts a run and resolves to what it returns. |
 | `call(name, data)` | Runs the When Called flows with that name and resolves to the first one's return value. |
 | `setting(name)` | A setting of Bot › Settings (not a secret). |
-| `dataDir` | The bot's data folder (stored data, SQLite files, the files folder `files/`). |
+| `dataDir` | The bot's data folder — the bot root in layout 3 (where `store.json` and SQLite databases live), or `.circuit/data` / `data` in older layouts. |
+| `filesDir` | Where the bot's user files live — the bot root in layout 3, or `<dataDir>/files` in older layouts. |
+| `metaDir` | Where XC Circuit keeps internal runtime files (`backups/`, extracted `assets/`, `registered-commands.json`) — `.circuit/` in layout 3, or `dataDir` in older layouts. |
 | `secret(name)` | A secret of Bot › Settings, such as an API key a [plugin's page](./build-modes#plugin-settings) asks for. |
 
 ## returnValue
@@ -204,7 +206,7 @@ One-time timers, kept with the [stored data](#store) so they survive restarts. `
 const font = ctx.asset("../../fonts/MyFont.ttf");
 ```
 
-The path on disk of a file the block lists in [`requires.assets`](./blocks#requires), as written there. It's written into the bot's data folder the first time.
+The path on disk of a file the block lists in [`requires.assets`](./blocks#requires), as written there. It's written into `metaDir`'s `assets/` folder (`.circuit/assets/` in layout 3) the first time.
 
 ## util
 
@@ -214,7 +216,8 @@ The path on disk of a file the block lists in [`requires.assets`](./blocks#requi
 | `safeInterval(fn, ms, signal?)` | Calls `fn` every `ms` milliseconds without 32-bit timer overflow, and stops when `signal` aborts or the returned cancel function is called. |
 | `asList(value)` | Turns an Array, Collection, Map, or Set into a plain Array. |
 | `safeJson(value, space?)` | `JSON.stringify` that handles `BigInt`, circular references, and `Invalid Date` without throwing. |
-| `safeFilePath(dataDir, relPath)` | Resolves a relative path inside `<dataDir>/files` and checks symlinks so paths can't escape that folder. |
+| `isProtectedBotPath(relPath, mode?)` | Whether a root-relative path is a protected bot system file (`mode` is `"read"` by default, or `"write"`). Blocks `.circuit/`, `.git/`, `node_modules/`, `.env` / `.env.*` (except `.env.example`), and root `index.js`, `package.json`, `package-lock.json`, `.gitignore` for both modes, plus root `store.json` and SQLite WAL/SHM journal files for `"write"`. |
+| `safeFilePath(baseDir, relPath, options?)` | Resolves a relative path inside the files folder (by default `<baseDir>/files`, or `baseDir` itself with `{ root: true }`) and checks symlinks so paths can't escape. Pass `{ root: true, protectRoot: true, mode: "read" \| "write" }` when resolving against a layout 3 bot root to also enforce `isProtectedBotPath`. |
 | `isURL(text)` | Whether the text is a web address. |
 | `id(length = 10)` | A random id of letters and digits. |
 | `shuffle(list)` | A shuffled copy. |

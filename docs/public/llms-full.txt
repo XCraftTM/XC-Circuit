@@ -1151,13 +1151,13 @@ Variables are gone when the bot stops.
 
 So `xp` for *Member* gives everyone their own XP in each server, while `xp` for *User* follows a person across servers.
 
-The data is kept in `store.json`: in the project's `.circuit/data/` folder while the bot runs from the editor, and in `data/` next to an exported bot. While you work in the editor, the **Stored Data** view in the side bar shows it, and lets you inspect, edit or delete entries live.
+The data is kept in `store.json` directly in the bot's folder root (created the first time a block stores something). Older layout 2 projects still keep it in `.circuit/data/store.json` (and older exports in `data/store.json`). While you work in the editor, the **Bot Data** (Stored Data) view in the side bar shows it, and lets you inspect, edit or delete entries live.
 
 ![The Stored Data side bar view showing saved buckets and values](/screens/stored-data.png)
 
 ## Backups of bot data
 
-A bot backs up its stored data when it starts and every 6 hours, keeping the newest 10 in a `backups` folder next to `store.json`. If the data is empty or damaged at start, the bot asks whether to restore a backup or start empty (a dialog in XC Circuit, a question in the terminal for exported bots).
+A bot backs up its stored data when it starts and every 6 hours, keeping the newest 10 in `.circuit/backups/` (or a `backups` folder next to `store.json` in older layouts). If the data is empty or damaged at start, the bot asks whether to restore a backup or start empty (a dialog in XC Circuit, a question in the terminal when run directly).
 
 ## Timers: later, once
 
@@ -1173,17 +1173,25 @@ Timers are kept with the stored data, so they still run after the bot restarts. 
 
 ## Files
 
-The blocks in **Files** keep files in the bot's **files folder**: `.circuit/data/files` in the project while it runs from XC Circuit, `data/files` next to an exported bot. Paths are inside it (`notes.txt`, `tickets/123.json`); paths outside it are refused, so a bot can't touch the rest of the computer.
+The blocks in **Files** work directly in the **bot's folder root** — you can place files right in the root (`notes.txt`, `config.json`) or organize them into your own subfolders (`tickets/123.json`, `images/bg.png`). Older layout 2 projects and legacy exports still use `.circuit/data/files/` or `data/files/`.
+
+To keep your bot and computer safe, file blocks follow three rules:
+
+- **Inside the bot's folder only:** paths outside the folder (`..`, absolute paths, or symlinks pointing outside) are refused, so a bot can't touch the rest of the computer.
+- **Protected system files are off-limits:** `.env` and `.env.*` (except `.env.example`), `.circuit/`, `.git/`, `node_modules/`, `index.js`, `package.json`, `package-lock.json` and `.gitignore` are blocked for both reading and writing, and hidden automatically by **List Files**.
+- **`store.json` is write-protected:** **Write File**, **File Action** and **Download File** can't overwrite, move or delete `store.json` (or SQLite `*.db-wal` / `*.db-shm` journal files), so live stored data stays safe. **Read File** can still read `store.json` when you want to inspect or send a copy of it.
 
 | Block | What it does |
 | --- | --- |
 | **Read File** | As text, JSON, a table (CSV: a list of rows, by the first line's column names), lines, or bytes. A missing file gives nothing (or an error, if you like). |
 | **Write File** | Text, JSON, a table or bytes (a Build Canvas picture); replaces the file, or adds to its end (added text gets a line of its own; added rows no second header). |
-| **List Files** | A folder's files, newest first, matching a name like `*.png`. |
+| **List Files** | A folder's files, newest first, matching a name like `*.png` (protected system files are hidden). |
 | **File Action** | Checks that a file is there, deletes, copies or moves it, makes a folder. |
 | **Download File** | Saves a file from the web, or a message's attachment (at most 25 MB unless you say otherwise). An address that comes from `${…}` or a wire (one people type) may only go to the public web; *Private addresses too* lifts that for addresses only you choose. |
 
 Each gives the file's whole **path** on disk, which Send Message's **Files** takes.
+
+In the editor, the **Bot Data › Files** tab lets you browse, create, edit and delete files in the bot's folder directly (with protected system files kept out of sight). To open the folder in your computer's file manager, click the **Open project folder** button in the **Bot Data › Files** toolbar or in the **Workspaces** side bar header.
 
 ## In a database
 
@@ -2920,7 +2928,7 @@ fields: {
 | `custom` | boolean | For a field with `choices`: the list ends in **Custom…**, which shows a text box for any other value (and so does a value that isn't one of the choices). The value stays one text, so a `text` field like this can still be connected. Get Property uses it for the properties of the connected value. |
 | `suggest` | `"button"`, `"select"` or `"form"`: a custom id field of an event. It offers the ids of that kind the project gives (in layouts, forms and fields with `customIdOf`), with Custom… for others, and Problems checks the two match. |
 | `customIdOf` | `"button"`, `"select"` or `"form"`: this field gives a button, menu or form its custom id (Button, Select Menu). |
-| `pick` | `"channel"`, `"voice"`, `"category"`, `"role"` or `"server"`: a text field for an id (or name) that gets a button listing the bot's servers, channels or roles; picking one puts its id in. Fields for channels or servers by id get it from their type. |
+| `pick` | text | `"channel"`, `"voice"`, `"category"`, `"role"`, `"server"` or `"file"`: a text field that gets a picker button. The server, channel and role kinds list the bot's servers, channels or roles and put the chosen id in (fields for channels or servers by id get it from their type); `"file"` lists user files in the bot's folder (hiding protected system files) and puts the relative path in. |
 
 ## Field editors
 
@@ -3117,7 +3125,9 @@ Starts every **On Signal** event with that name, without waiting for them.
 | `onCall(name, fn)` | Answers Call blocks with that name: `fn(data)` starts a run and resolves to what it returns. |
 | `call(name, data)` | Runs the When Called flows with that name and resolves to the first one's return value. |
 | `setting(name)` | A setting of Bot › Settings (not a secret). |
-| `dataDir` | The bot's data folder (stored data, SQLite files, the files folder `files/`). |
+| `dataDir` | The bot's data folder — the bot root in layout 3 (where `store.json` and SQLite databases live), or `.circuit/data` / `data` in older layouts. |
+| `filesDir` | Where the bot's user files live — the bot root in layout 3, or `<dataDir>/files` in older layouts. |
+| `metaDir` | Where XC Circuit keeps internal runtime files (`backups/`, extracted `assets/`, `registered-commands.json`) — `.circuit/` in layout 3, or `dataDir` in older layouts. |
 | `secret(name)` | A secret of Bot › Settings, such as an API key a [plugin's page](./build-modes#plugin-settings) asks for. |
 
 ## returnValue
@@ -3192,7 +3202,7 @@ One-time timers, kept with the [stored data](#store) so they survive restarts. `
 const font = ctx.asset("../../fonts/MyFont.ttf");
 ```
 
-The path on disk of a file the block lists in [`requires.assets`](./blocks#requires), as written there. It's written into the bot's data folder the first time.
+The path on disk of a file the block lists in [`requires.assets`](./blocks#requires), as written there. It's written into `metaDir`'s `assets/` folder (`.circuit/assets/` in layout 3) the first time.
 
 ## util
 
@@ -3202,7 +3212,8 @@ The path on disk of a file the block lists in [`requires.assets`](./blocks#requi
 | `safeInterval(fn, ms, signal?)` | Calls `fn` every `ms` milliseconds without 32-bit timer overflow, and stops when `signal` aborts or the returned cancel function is called. |
 | `asList(value)` | Turns an Array, Collection, Map, or Set into a plain Array. |
 | `safeJson(value, space?)` | `JSON.stringify` that handles `BigInt`, circular references, and `Invalid Date` without throwing. |
-| `safeFilePath(dataDir, relPath)` | Resolves a relative path inside `<dataDir>/files` and checks symlinks so paths can't escape that folder. |
+| `isProtectedBotPath(relPath, mode?)` | Whether a root-relative path is a protected bot system file (`mode` is `"read"` by default, or `"write"`). Blocks `.circuit/`, `.git/`, `node_modules/`, `.env` / `.env.*` (except `.env.example`), and root `index.js`, `package.json`, `package-lock.json`, `.gitignore` for both modes, plus root `store.json` and SQLite WAL/SHM journal files for `"write"`. |
+| `safeFilePath(baseDir, relPath, options?)` | Resolves a relative path inside the files folder (by default `<baseDir>/files`, or `baseDir` itself with `{ root: true }`) and checks symlinks so paths can't escape. Pass `{ root: true, protectRoot: true, mode: "read" \| "write" }` when resolving against a layout 3 bot root to also enforce `isProtectedBotPath`. |
 | `isURL(text)` | Whether the text is a web address. |
 | `id(length = 10)` | A random id of letters and digits. |
 | `shuffle(list)` | A shuffled copy. |
@@ -4151,34 +4162,47 @@ Tips:
 # Project format
 
 ::: info In short
-A project is a folder: `circuit.project.json` (name, mode, shared settings), `commands/*.json` (one slash command each), `workspaces/*.json` (one per canvas: blocks, wires, Try Zones, notes) and `.circuit/local.json` (what stays on your computer).
+A project folder **is** a runnable bot folder: `index.js`, `package.json`, `.env` (your bot secrets), `store.json` and your own files live in the root, while `.circuit/` holds `project.json`, `commands/*.json`, `workspaces/*.json` and this computer's `local.json`.
 :::
 
-A project is a folder. All files are JSON, written with stable key order and indentation so they diff well in Git.
+A project is a flat, portable bot folder. Every XC Circuit project file is JSON, written with stable key order and indentation so it diffs cleanly in Git.
 
-```
+```text
 My Bot/
-├─ circuit.project.json
-├─ commands/
-│  └─ <name>.json
-├─ workspaces/
-│  └─ <key>.json
-├─ plugins/          optional: project plugins
-└─ .circuit/         this computer's part (leave out of Git)
-   ├─ local.json     where the bot is uploaded to, database connections, private settings
-   ├─ data/          the bot's stored data
-   └─ run/           the folder the bot runs from
+├─ index.js                      the runnable bot (updated automatically on Save and Run)
+├─ package.json                  npm packages (`npm install` + `node index.js` works anywhere)
+├─ .env                          bot token and secrets (this computer only, left out of Git)
+├─ .gitignore                    keeps secrets, dependencies, live data and local files out of Git
+├─ store.json                    stored values and timers (created only when used)
+├─ bot.db                        SQLite database, if used (name and path are up to you)
+├─ <your files & folders>        what Read File / Write File use directly
+├─ plugins/                      optional: project plugins
+└─ .circuit/                     XC Circuit project and machine-local files
+   ├─ project.json               name, mode, plugins, shared settings, folders (tracked in Git)
+   ├─ commands/
+   │  └─ <name>.json             one slash command each (tracked in Git)
+   ├─ workspaces/
+   │  └─ <key>.json              one per canvas: blocks, wires, Try Zones, notes (tracked in Git)
+   ├─ local.json                 where the bot is uploaded to, database connections, private settings (gitignored)
+   ├─ backups/                   automatic store.json backups (gitignored)
+   ├─ assets/                    extracted plugin assets such as fonts (gitignored)
+   ├─ registered-commands.json   slash-command sync cache (gitignored)
+   └─ upload.json                remote upload cache (gitignored)
 ```
 
-This is **layout 2**, written since XC Circuit 0.3.0. What is shared (what the bot is) and what is yours alone (where it runs) are kept apart, so a project can be put into Git or synced without your server's address in it.
+This is **layout 3**, written since XC Circuit 0.5.0. Every layout 3 project folder can be copied, moved or deployed as-is:
 
-A project of layout 1 (one `circuit.json` holding everything) is brought to layout 2 when it is opened; its `circuit.json` is kept in `.circuit/layout-1/`. Older versions of XC Circuit can't open a layout 2 project: they look for `circuit.json` and find none.
+- **Always ready to run:** XC Circuit regenerates `index.js` and `package.json` in the folder automatically on every **Save** and **Run**. You can move the folder anywhere and run `npm install` followed by `node index.js` without an extra Export step — clicking **Run** in the editor runs the exact same `index.js`.
+- **Safe in Git:** `index.js`, `package.json`, `.circuit/project.json`, `.circuit/workspaces/` and `.circuit/commands/` are tracked in Git, so `git clone`, `npm install`, `node index.js` works directly on any server. `.gitignore` keeps private files out, and **Share › Git…** also hard-blocks `.env` / `.env.*` (except `.env.example`), `store.json`, SQLite `*.db*` / `*.sqlite*`, `node_modules/` and machine-local files inside `.circuit/` (`local.json`, `backups/`, `assets/`, `run/`, `registered-commands.json`, `upload.json`) so secrets and local data can never be committed even if `.gitignore` is edited.
+- **Upgrading older projects:** Older projects of **layout 2** (`circuit.project.json`, `workspaces/` and `commands/` in the root) and **layout 1** (one `circuit.json`) still open, edit, save and run untouched. Whenever you're ready, upgrade them with the one-click **Upgrade Project Layout…** button (also under **File › Upgrade Project Layout…** and the Command Palette). Upgrading takes a backup snapshot first, moves the project files into `.circuit/`, moves `store.json`, SQLite files and `.circuit/data/files/*` into the bot root (skipping any file that would overwrite one already there), copies saved bot secrets into `.env`, updates `.gitignore`, and writes `index.js` and `package.json`.
 
-## circuit.project.json
+Versions of XC Circuit older than 0.5.0 can't open a layout 3 project: they look for `circuit.project.json` in the root and find none.
+
+## .circuit/project.json
 
 ```json
 {
-  "layout": 2,
+  "layout": 3,
   "id": "8cd7c5b5ae95edcb6b839ba00c48b6ae",
   "name": "DemoBot",
   "mode": "discord-bot",
@@ -4190,8 +4214,8 @@ A project of layout 1 (one `circuit.json` holding everything) is brought to layo
 
 | Key | Description |
 | --- | --- |
-| `layout` | The version of the project folder's layout, `2`. A version of XC Circuit that only knows older layouts doesn't open the project and says which update it needs; a project of an older layout is brought up to date step by step when it opens. |
-| `id` | What tells this project from every other, wherever its folder is. Saved secrets and backups go by it. |
+| `layout` | The version of the project folder's layout (`3` for new and upgraded projects; `2` for layout 2). A version of XC Circuit that only knows older layouts doesn't open a newer project and says which update it needs; older layouts keep working until you run **Upgrade Project Layout…**. |
+| `id` | What tells this project from every other, wherever its folder is. Backups and machine-local credentials (such as remote hosting passwords) go by it. |
 | `name` | The bot's name. |
 | `mode` | The [build mode](./build-modes) id. |
 | `plugins` | Plugins the project uses, with the versions it was saved with. |
@@ -4203,7 +4227,7 @@ A project of layout 1 (one `circuit.json` holding everything) is brought to layo
 
 ## Commands
 
-Each file in `commands/` is one slash command: a list of its entries. A plain command has one; a command with subcommands has one per subcommand (and one per group).
+Each file in `.circuit/commands/` is one slash command: a list of its entries. A plain command has one; a command with subcommands has one per subcommand (and one per group).
 
 ```json
 [
@@ -4213,6 +4237,12 @@ Each file in `commands/` is one slash command: a list of its entries. A plain co
 ```
 
 An entry's `folder` and `disabled` are its side bar folder and whether it's turned off. The file is named after the command (`ticket.json`).
+
+## .env
+
+Bot secrets — your bot token (`DISCORD_TOKEN`, `FLUXER_BOT_TOKEN`), database passwords or URLs, and secrets asked for by plugins — are kept in `.env` in the project root (with `0600` permissions on Linux and macOS). Any custom lines you add to `.env` yourself are preserved when **Bot › Settings** updates its entries.
+
+App-wide and per-computer credentials (GitHub sign-in, XC Circuit Host pairing tokens, SFTP/Calagopus hosting credentials) stay in the OS credential store rather than `.env`. `.env` is never committed to Git, never sent over Live sessions or included in app backups, never readable by file blocks or MCP tools, and its values are redacted as `[hidden secret]` in the Console.
 
 ## .circuit/local.json
 
@@ -4237,7 +4267,7 @@ In the editor, to plugins and in the running bot the project is whole: `settings
 
 ## Workspaces
 
-Each file in `workspaces/` is one workspace; its file name without `.json` is its **key**.
+Each file in `.circuit/workspaces/` is one workspace; its file name without `.json` is its **key**.
 
 ```json
 {
