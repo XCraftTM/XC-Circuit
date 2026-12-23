@@ -4,6 +4,14 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+## 0.5.2
+
+A feature and compatibility release bringing **discord.js 14.29.0**'s new components and APIs alongside a **Node.js 26** music playback fix:
+
+- **New Discord components in Visual Builders & blocks**: **Collapsible** containers, **Overflow Menus** with **Menu Action Clicked**, modal **Color Picker**, and **Thumbnail Sizes** (`discord.js@^14.29.0`, `@discordjs/builders@^1.16.0`).
+- **Discord 14.29 API upgrades**: native `Guild#searchMessages()`, voice channel statuses & session timestamps (`Guild#requestChannelInfo()`, `voiceChannelStatusUpdate`), `Message#actor`, reaction `messageAuthorId`, `vr` presence device status, and 512-char / `discord://` link button validation.
+- **Node.js 26 music & listener fixes**: patches `@discord-player/ffmpeg` so music streams play reliably on Node.js 26+, and removes Node's default 10-listener warning cap on Discord, Fluxer and music clients for bots with many event blocks.
+
 ### Added
 - **New Discord Components (`discord.js@^14.29.0` & `@discordjs/builders@^1.16.0`)**:
   - **Collapsible** (`type: 24`) in Layout Builder and `Build Layout`: 1–10 expandable items with label, description, *Expanded at first* toggle, nested components (1–39), optional `Repeat for list` (`repeat_from`), nesting/limit validation, and live collapsible preview.
@@ -14,6 +22,10 @@ All notable changes to XC™ Circuit. Versions follow [semantic versioning](http
   - **Search Server Messages** now uses native `Guild#searchMessages()` (with automatic index retry and new *Sort by* / *Order* options, returning real `Message` objects).
   - **Channel Info** adds **Voice channel status** and **Voice session started at** (automatically calling `Guild#requestChannelInfo()` when uncached), **Channel Created / Deleted** adds **Voice status changed** (`voiceChannelStatusUpdate`), and **Set Voice Channel Status** clears status cleanly with `null`.
   - **Message Info** adds **Actor (who triggered it)** (`Message#actor`), **Reaction Added** adds **Message author id** (`details.messageAuthorId`), **Presence Changed** adds **Devices** including Discord's new `vr` client status, **Button** enforces `@discordjs/builders` 1.16's 512-character URL cap (and supports `discord://` links), and `${…}` autocomplete adds `Message.actor`, `BaseInteraction.isMenuActionItem`, and `VoiceChannel.status` / `voiceStartTimestamp`.
+
+### Fixed
+- **Music playback on Node.js 26+**: patches `@discord-player/ffmpeg`'s `FFmpeg.prototype._write` at startup to forward to `stdin._write`, fixing `ERR_METHOD_NOT_IMPLEMENTED: The _write() method is not implemented` when piping tracks on Node.js 26+.
+- **No spurious `MaxListenersExceededWarning` on large bots**: removes Node.js's default 10-listener warning cap (`setMaxListeners(0)`) on Discord clients, Fluxer clients and `discord-player` event emitters so bots with more than 10 interaction or message event blocks don't spam console warnings.
 
 ## 0.5.1
 
