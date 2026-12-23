@@ -7,7 +7,7 @@ module.exports = {
     name: "Button",
     description: "A button to attach to a message. Presses arrive at the Button Pressed event with the same custom id.",
     author: "XC Team",
-    version: "1.3.0",
+    version: "1.4.0",
   },
   search: {
     category: "components",
@@ -47,15 +47,16 @@ module.exports = {
       const rawUrl = String(fields.url ?? "").trim();
       let validUrl;
       if (ctx?.discord?.helpers?.safeUrl) {
-        validUrl = ctx.discord.helpers.safeUrl(rawUrl, { label: "Button URL", required: true });
+        validUrl = ctx.discord.helpers.safeUrl(rawUrl, { label: "Button URL", required: true, allowDiscord: true, maxLen: 512 });
       } else {
-        if (/^https?:\/\/[^\s]+$/i.test(rawUrl)) {
+        if (/^(?:https?|discord):\/\/[^\s]+$/i.test(rawUrl)) {
           try {
             const parsed = new URL(rawUrl);
-            if (parsed.protocol === "http:" || parsed.protocol === "https:") validUrl = rawUrl;
+            if (["http:", "https:", "discord:"].includes(parsed.protocol)) validUrl = rawUrl;
           } catch {}
         }
         if (!validUrl) throw new Error(`Button URL isn't a valid web address: "${rawUrl}"`);
+        if ([...validUrl].length > 512) throw new Error("Button URL has at most 512 characters");
       }
       b.setURL(validUrl);
     } else {

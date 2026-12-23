@@ -1,13 +1,13 @@
 id          = "xc.discord"
 name        = "Discord Bot"
-version     = "1.5.0"
+version     = "1.6.0"
 author      = "XC Team"
 description = "Blocks, pin types and the build mode for Discord bots made with discord.js."
 
 [engines]
 circuit = "^1.0"
-# Dynamic list inputs inside Embed/Layout/Modal Builders (`ctx.fillValue`) and Buttons from List need XC Circuit 0.5.1 or newer.
-app = "0.5.1"
+# discord.js 14.29.0 components (Collapsible, Overflow Menu + Menu Action Clicked, Color Picker, Thumbnail Sizes) need XC Circuit 0.5.2 or newer.
+app = "0.5.2"
 
 [dependencies]
 "xc.core" = "^1.0"

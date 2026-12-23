@@ -1,13 +1,13 @@
-const KINDS = { message: "A message in a channel", button: "A button or menu on a message", reaction: "A reaction on a message" };
+const KINDS = { message: "A message in a channel", button: "A button, select menu or overflow menu item", reaction: "A reaction on a message" };
 
 module.exports = {
   id: "discord.wait_for",
   kind: "action",
   info: {
     name: "Wait for Reply",
-    description: "Waits for someone to answer: a message, a button press or a reaction. Continues on Received, or on Timed out.",
+    description: "Waits for someone to answer: a message, a button/menu click or a reaction. Continues on Received, or on Timed out.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "send",

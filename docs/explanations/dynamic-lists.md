@@ -77,10 +77,11 @@ Works in both **Discord** and **Fluxer** projects:
 
 | Component | Builder field | JSON key | What it does |
 | --- | --- | --- | --- |
-| **Text** or **Section** | **Repeat for list** | `repeat_from` | Clones the Text or Section once per item in the list. Inside its text, picture or accessory button, use `${item}`, `${index}` (from `0`) and `${number}` (from `1`) — these loop names do not create extra pins on the block. |
+| **Text**, **Section** or **Collapsible item** | **Repeat for list** | `repeat_from` | Clones the component (or collapsible item, up to 10) once per item in the list. Inside its text, picture or accessory, use `${item}`, `${index}` (from `0`) and `${number}` (from `1`) — these loop names do not create extra pins on the block. |
 | **String Select** | **Options from list** | `options_from` | Appends up to 25 menu options. |
 | **User / Role / Mentionable / Channel Select** | **Picked from list** | `default_values_from` | Pre-selects up to 25 users, roles or channels (accepts live objects, mentions or IDs). |
 | **Action Row** | **Buttons from list** | `buttons_from` | Generates up to 25 buttons using **Custom id prefix** (`button_id_prefix`) and default **Style** (`button_style`). More than 5 buttons are split across multiple Action Rows automatically. |
+| **Overflow Menu group** | **Items from list** | `items_from` | Generates Menu Action Items (up to 8 total across all groups) using **Custom id prefix** (`item_id_prefix`) and default **Item style** (`item_style`). Clicks arrive at **Menu Action Clicked**. |
 | **Media Gallery** | **Pictures from list** | `items_from` | Appends up to 10 pictures from URLs, project file paths, Discord Attachments, or `{ url, description, spoiler }` objects. |
 
 ### Modal Builder (`Show Modal`)

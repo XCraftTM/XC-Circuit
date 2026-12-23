@@ -389,10 +389,19 @@ function safeUrl(raw, opts = {}) {
   if (/^https?:\/\/[^\s]+$/i.test(s)) {
     try {
       const parsed = new URL(s);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") return s;
-    } catch {}
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        if (o.maxLen && [...s].length > o.maxLen) throw new Error(`${label} has at most ${o.maxLen} characters`);
+        return s;
+      }
+    } catch (e) {
+      if (e && /at most \d+ characters/.test(e.message)) throw e;
+    }
   }
   if (allowAttachment && /^attachment:\/\/[^\s]+$/i.test(s)) return s;
+  if (o.allowDiscord && /^discord:\/\/[^\s]+$/i.test(s)) {
+    if (o.maxLen && [...s].length > o.maxLen) throw new Error(`${label} has at most ${o.maxLen} characters`);
+    return s;
+  }
   throw new Error(`${label} isn't a valid ${allowAttachment ? "web or attachment://" : "web"} address: "${s}"`);
 }
 
@@ -859,7 +868,7 @@ function parseButtonsList(raw, opts = {}) {
     if (emojiObj) btn.emoji = emojiObj;
     if (isDisabled) btn.disabled = true;
     if (style === 5) {
-      const valid = safeUrl(url, { label: "Button URL", allowAttachment: false });
+      const valid = safeUrl(url, { label: "Button URL", allowAttachment: false, allowDiscord: true, maxLen: 512 });
       if (!valid) continue;
       btn.url = valid;
     } else {
@@ -871,6 +880,94 @@ function parseButtonsList(raw, opts = {}) {
       btn.custom_id = cid;
     }
     out.push(btn);
+  }
+  return out;
+}
+
+const MENU_ACTION_STYLE_MAP = { default: 1, primary: 1, normal: 1, danger: 2, red: 2, link: 3, url: 3 };
+
+function menuActionStyleNum(raw, fallback = 1) {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 3) return raw;
+  const s = String(raw ?? "").trim().toLowerCase();
+  return MENU_ACTION_STYLE_MAP[s] || fallback;
+}
+
+/** Turns strings, objects, or Discord entities into raw Discord MenuActionItem (type 26) JSON objects. */
+function parseMenuActionItemsList(raw, opts = {}) {
+  const { defaultStyle = 1, idPrefix = "", disabled = false, max = 8, existingIds = null } = opts;
+  const seenIds = existingIds instanceof Set ? new Set(existingIds) : new Set();
+  const out = [];
+  let idx = 0;
+  for (const item of toFlatList(raw)) {
+    if (out.length >= max) break;
+    idx++;
+    let label = "";
+    let value = "";
+    let description = "";
+    let style = menuActionStyleNum(defaultStyle, 1);
+    let url = "";
+    let emoji;
+    let isDisabled = Boolean(disabled);
+    if (typeof item === "string") {
+      const parts = item.split("|").map((s) => s.trim());
+      if (parts.length >= 2) {
+        value = parts[0] || parts[1] || "";
+        label = parts[1] || parts[0] || "";
+        if (parts[2]) {
+          const maybeStyle = MENU_ACTION_STYLE_MAP[parts[2].toLowerCase()];
+          if (maybeStyle) {
+            style = maybeStyle;
+            description = parts[3] || "";
+            emoji = parts[4] || undefined;
+          } else {
+            description = parts[2];
+            emoji = parts[3] || undefined;
+          }
+        }
+      } else {
+        label = item.trim();
+        value = label;
+      }
+      if (style === 3) url = value;
+    } else if (typeof item === "object") {
+      const rawLabel = item.label ?? item.name ?? item.displayName ?? item.username ?? item.title ?? item.value ?? item.id;
+      const rawVal = item.custom_id ?? item.customId ?? item.value ?? item.id ?? item.label ?? item.name;
+      label = rawLabel != null ? String(rawLabel).trim() : "";
+      value = rawVal != null ? String(rawVal).trim() : label;
+      if (typeof item.description === "string") description = item.description.trim();
+      if (item.style != null) style = menuActionStyleNum(item.style, style);
+      if (item.url) {
+        url = String(item.url).trim();
+        style = 3;
+      } else if (style === 3) {
+        url = value;
+      }
+      if (item.emoji !== undefined) emoji = item.emoji;
+      if (typeof item.disabled === "boolean") isDisabled = item.disabled;
+    } else {
+      label = String(item).trim();
+      value = label;
+    }
+    label = [...label].slice(0, 80).join("");
+    if (!label) continue;
+    const entry = { type: 26, style, label };
+    if (description) entry.description = [...description].slice(0, 100).join("");
+    const emojiObj = toJsonEmoji(emoji);
+    if (emojiObj) entry.emoji = emojiObj;
+    if (isDisabled) entry.disabled = true;
+    if (style === 3) {
+      const valid = safeUrl(url, { label: "Menu item URL", allowAttachment: false, allowDiscord: true, maxLen: 512 });
+      if (!valid) continue;
+      entry.url = valid;
+    } else {
+      const hasExplicitId = typeof item === "object" && (item.custom_id || item.customId);
+      const rawId = hasExplicitId ? String(item.custom_id ?? item.customId).trim() : `${idPrefix}${value || idx}`;
+      const cid = [...rawId].slice(0, 100).join("");
+      if (!cid || seenIds.has(cid)) continue;
+      seenIds.add(cid);
+      entry.custom_id = cid;
+    }
+    out.push(entry);
   }
   return out;
 }
@@ -917,6 +1014,7 @@ const helpers = {
   parseEmbedFieldsList,
   parseDefaultValuesList,
   parseButtonsList,
+  parseMenuActionItemsList,
   parseMediaItemsList,
   toJsonEmoji,
   toBuilderEmoji,

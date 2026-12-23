@@ -2,6 +2,19 @@
 
 All notable changes to XC™ Circuit. Versions follow [semantic versioning](https://semver.org); while in Early Access (0.x), a new minor version may change how things work. Projects are upgraded automatically when they open.
 
+## Unreleased
+
+### Added
+- **New Discord Components (`discord.js@^14.29.0` & `@discordjs/builders@^1.16.0`)**:
+  - **Collapsible** (`type: 24`) in Layout Builder and `Build Layout`: 1–10 expandable items with label, description, *Expanded at first* toggle, nested components (1–39), optional `Repeat for list` (`repeat_from`), nesting/limit validation, and live collapsible preview.
+  - **Overflow Menu** (`type: 25`) & **Menu Action Items** (`type: 26`) in Layout Builder and `Build Layout`: place in Action Rows alongside buttons or as a Section accessory, with up to 8 grouped action items (*Default*, *Red (danger)*, and *Link* styles), optional dynamic **Items from list** (`items_from`), custom-id suggestions/problem checks, and the new **Menu Action Clicked** (`discord.on_menu_action`) event block.
+  - **Color Picker** (`type: 28`) in Modal Builder, `Show Modal`, `Form Field` and `Modal Submitted`: pick a default color (or `${…}` hex expression), live swatch preview, and automatic `#RRGGBB` hex text output on `Modal Submitted`.
+  - **Thumbnail Sizes** (`size` 0–4) on Section thumbnails in Layout Builder (`Large (responsive)`, `Large`, `Medium (responsive)`, `Medium`, `Small`) with scaled live previews.
+- **`discord.js@14.29.0` block & API upgrades**:
+  - **Search Server Messages** now uses native `Guild#searchMessages()` (with automatic index retry and new *Sort by* / *Order* options, returning real `Message` objects).
+  - **Channel Info** adds **Voice channel status** and **Voice session started at** (automatically calling `Guild#requestChannelInfo()` when uncached), **Channel Created / Deleted** adds **Voice status changed** (`voiceChannelStatusUpdate`), and **Set Voice Channel Status** clears status cleanly with `null`.
+  - **Message Info** adds **Actor (who triggered it)** (`Message#actor`), **Reaction Added** adds **Message author id** (`details.messageAuthorId`), **Presence Changed** adds **Devices** including Discord's new `vr` client status, **Button** enforces `@discordjs/builders` 1.16's 512-character URL cap (and supports `discord://` links), and `${…}` autocomplete adds `Message.actor`, `BaseInteraction.isMenuActionItem`, and `VoiceChannel.status` / `voiceStartTimestamp`.
+
 ## 0.5.1
 
 A feature release bringing **Dynamic Lists** across Core blocks, Visual Builders, Discord and Fluxer — wire any live list (roles, channels, database rows, stored data, `Make List`) straight into menus, buttons, embeds, layouts, modals, polls and multi-item actions:

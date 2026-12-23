@@ -12,7 +12,7 @@ function mapStrings(v, fn, skipKeys = null) {
   return v;
 }
 
-const DYNAMIC_KEYS = new Set(["repeat_from", "options_from", "default_values_from", "buttons_from", "button_id_prefix", "button_style", "items_from"]);
+const DYNAMIC_KEYS = new Set(["repeat_from", "options_from", "default_values_from", "buttons_from", "button_id_prefix", "button_style", "items_from", "item_id_prefix", "item_style"]);
 
 function toArray(raw, ctx) {
   if (typeof ctx?.util?.asList === "function") return ctx.util.asList(raw);
@@ -56,13 +56,17 @@ function expandLayout(list, fields, ctx, extraVars = null) {
       continue;
     }
 
-    // Action Row (1): handle `buttons_from` (auto-splitting >5 buttons across rows) or Select `options_from` / `default_values_from`.
+    // Action Row (1): handle `buttons_from` (auto-splitting >5 buttons across rows) or Select `options_from` / `default_values_from` or OverflowMenu.
     if (orig.type === 1) {
       const hasDynButtons = typeof orig.buttons_from === "string" && orig.buttons_from.trim();
       if (hasDynButtons) {
-        const staticBtns = Array.isArray(orig.components)
-          ? orig.components.filter((x) => x && x.type === 2).map((x) => mapStrings(x, fill, DYNAMIC_KEYS))
-          : [];
+        const staticRow = expandLayout(
+          (Array.isArray(orig.components) ? orig.components : []).filter((x) => x && (x.type === 2 || x.type === 25)),
+          fields,
+          ctx,
+          extraVars,
+        );
+        const staticBtns = staticRow.components;
         const rawDyn = evalList(orig.buttons_from, fields, ctx, extraVars);
         const prefix = typeof orig.button_id_prefix === "string" ? fill(orig.button_id_prefix) : "";
         const defaultStyle = Number(orig.button_style) || 1;
@@ -95,6 +99,114 @@ function expandLayout(list, fields, ctx, extraVars = null) {
       for (const k of DYNAMIC_KEYS) delete copy[k];
       out.push(copy);
       rawOut.push({ ...orig, components: sub.raw });
+      continue;
+    }
+
+    // Collapsible (24): expand each collapsible item (including optional `repeat_from`) and recurse into its child components.
+    if (orig.type === 24) {
+      const items = [];
+      const rawItems = [];
+      for (const rawItem of Array.isArray(orig.items) ? orig.items : []) {
+        if (!rawItem || typeof rawItem !== "object") continue;
+        const expandOneItem = (tpl, vars) => {
+          const itemFill = (s) => (ctx?.fill ? ctx.fill(s, vars ? { ...fields, ...vars } : fields) : String(s ?? ""));
+          const sub = expandLayout(tpl.components, fields, ctx, vars);
+          const itemOut = {
+            ...tpl,
+            label: itemFill(tpl.label ?? ""),
+            components: sub.components,
+          };
+          if (typeof tpl.description === "string") itemOut.description = itemFill(tpl.description);
+          delete itemOut.repeat_from;
+          items.push(itemOut);
+          rawItems.push({ ...tpl, components: sub.raw });
+        };
+        if (typeof rawItem.repeat_from === "string" && rawItem.repeat_from.trim()) {
+          const listVal = evalList(rawItem.repeat_from, fields, ctx, extraVars);
+          for (let i = 0; i < listVal.length && items.length < 10; i++) {
+            const subVars = { ...(extraVars || {}), item: listVal[i], index: i, number: i + 1 };
+            expandOneItem(rawItem, subVars);
+          }
+        } else if (items.length < 10) {
+          expandOneItem(rawItem, extraVars);
+        }
+      }
+      const copy = { ...orig, items };
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push({ ...orig, items: rawItems });
+      continue;
+    }
+
+    // Overflow Menu (25): expand groups, MenuActionItems (type 26), and optional dynamic `items_from`.
+    if (orig.type === 25) {
+      const groups = [];
+      let remaining = 8;
+      const seenIds = new Set();
+      for (const g of Array.isArray(orig.groups) ? orig.groups : []) {
+        if (!g || typeof g !== "object" || remaining <= 0 || groups.length >= 8) continue;
+        const staticItems = Array.isArray(g.components)
+          ? g.components.filter((x) => x && typeof x === "object").map((x) => {
+              const mapped = mapStrings(x, fill, DYNAMIC_KEYS);
+              if (mapped.custom_id) seenIds.add(String(mapped.custom_id).trim());
+              return mapped;
+            })
+          : [];
+        const takeStatic = staticItems.slice(0, remaining);
+        remaining -= takeStatic.length;
+        let dynItems = [];
+        if (remaining > 0 && typeof g.items_from === "string" && g.items_from.trim()) {
+          const rawDyn = evalList(g.items_from, fields, ctx, extraVars);
+          const prefix = typeof g.item_id_prefix === "string" ? fill(g.item_id_prefix) : "";
+          const defaultStyle = Number(g.item_style) || 1;
+          dynItems = h?.parseMenuActionItemsList
+            ? h.parseMenuActionItemsList(rawDyn, { defaultStyle, idPrefix: prefix, max: remaining, existingIds: seenIds })
+            : rawDyn
+                .flat(2)
+                .filter((x) => x != null && String(x).trim())
+                .slice(0, remaining)
+                .map((x, idx) =>
+                  typeof x === "object"
+                    ? {
+                        type: 26,
+                        style: Number(x.style) || defaultStyle,
+                        label: String(x.label ?? x.name ?? "").slice(0, 80),
+                        ...(x.url ? { style: 3, url: String(x.url) } : { custom_id: String(x.custom_id ?? x.customId ?? `${prefix}${x.value ?? x.id ?? idx + 1}`).slice(0, 100) }),
+                      }
+                    : { type: 26, style: defaultStyle, label: String(x).slice(0, 80), custom_id: `${prefix}${String(x)}`.slice(0, 100) },
+                );
+          for (const d of dynItems) {
+            if (d.custom_id) seenIds.add(d.custom_id);
+          }
+          remaining -= dynItems.length;
+        }
+        const merged = [...takeStatic, ...dynItems];
+        if (!merged.length) continue;
+        const groupOut = { components: merged };
+        if (typeof g.label === "string" && g.label.trim()) groupOut.label = fill(g.label);
+        groups.push(groupOut);
+      }
+      const copy = { ...orig, groups };
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push(orig);
+      continue;
+    }
+
+    // Section (9): expand text children and accessory (which may be a Thumbnail, Button or Overflow Menu).
+    if (orig.type === 9) {
+      const sub = expandLayout(orig.components, fields, ctx, extraVars);
+      const copy = { ...orig, components: sub.components };
+      let rawAcc = orig.accessory;
+      if (orig.accessory && typeof orig.accessory === "object") {
+        const accSub = expandLayout([orig.accessory], fields, ctx, extraVars);
+        if (accSub.components[0]) copy.accessory = accSub.components[0];
+        else delete copy.accessory;
+        rawAcc = accSub.raw[0];
+      }
+      for (const k of DYNAMIC_KEYS) delete copy[k];
+      out.push(copy);
+      rawOut.push({ ...orig, components: sub.raw, ...(rawAcc ? { accessory: rawAcc } : {}) });
       continue;
     }
 
@@ -193,6 +305,12 @@ function eachMedia(list, rawList, fn) {
       }
     }
     if (c.type === 13 && c.file) fn(c.file, 13, r.file && r.file.url);
+    if (c.type === 24 && Array.isArray(c.items)) {
+      const rItems = Array.isArray(r.items) ? r.items : [];
+      for (let j = 0; j < c.items.length; j++) {
+        eachMedia(c.items[j]?.components, rItems[j]?.components, fn);
+      }
+    }
     if (c.accessory) eachMedia([c.accessory], r.accessory ? [r.accessory] : [], fn);
     eachMedia(c.components, r.components, fn);
   }
@@ -218,6 +336,9 @@ function accentColors(list) {
       else c.accent_color = n;
     }
     accentColors(c.components);
+    if (c.type === 24 && Array.isArray(c.items)) {
+      for (const item of c.items) accentColors(item?.components);
+    }
   }
 }
 
@@ -240,6 +361,11 @@ function cleanLayout(list) {
       if (typeof c.description === "string") {
         if (!c.description.trim()) delete c.description;
         else c.description = [...c.description].slice(0, 1024).join("");
+      }
+      if (c.size !== undefined) {
+        const sz = Number(c.size);
+        if (!Number.isInteger(sz) || sz < 0 || sz > 4) delete c.size;
+        else c.size = sz;
       }
       out.push(c);
       continue;
@@ -290,8 +416,76 @@ function cleanLayout(list) {
       if (typeof c.custom_id === "string") c.custom_id = [...c.custom_id].slice(0, 100).join("");
       if (c.style === 5 && typeof c.url === "string") {
         const u = c.url.trim();
-        if (u) c.url = u;
+        if (u) c.url = [...u].slice(0, 512).join("");
       }
+      out.push(c);
+      continue;
+    }
+    if (c.type === 24) {
+      const cleanedItems = [];
+      for (const item of Array.isArray(c.items) ? c.items : []) {
+        if (!item || typeof item !== "object") continue;
+        const label = String(item.label ?? "").trim();
+        if (!label) continue;
+        // Discord forbids nesting a Collapsible or Container inside a Collapsible item.
+        const inner = cleanLayout(item.components).filter((x) => x.type !== 24 && x.type !== 17).slice(0, 39);
+        if (!inner.length) continue;
+        const entry = {
+          label: [...label].slice(0, 100).join(""),
+          components: inner,
+        };
+        if (typeof item.description === "string" && item.description.trim()) {
+          entry.description = [...item.description.trim()].slice(0, 100).join("");
+        }
+        if (typeof item.expanded === "boolean") entry.expanded = item.expanded;
+        cleanedItems.push(entry);
+        if (cleanedItems.length >= 10) break;
+      }
+      if (!cleanedItems.length) continue;
+      c.items = cleanedItems;
+      out.push(c);
+      continue;
+    }
+    if (c.type === 25) {
+      const cleanedGroups = [];
+      let total = 0;
+      const seenIds = new Set();
+      for (const group of Array.isArray(c.groups) ? c.groups : []) {
+        if (!group || typeof group !== "object" || total >= 8 || cleanedGroups.length >= 8) continue;
+        const cleanedItems = [];
+        for (const item of Array.isArray(group.components) ? group.components : []) {
+          if (!item || typeof item !== "object" || total >= 8) continue;
+          const label = String(item.label ?? "").trim();
+          if (!label) continue;
+          const style = [1, 2, 3].includes(Number(item.style)) ? Number(item.style) : 1;
+          const entry = { type: 26, style, label: [...label].slice(0, 80).join("") };
+          if (typeof item.description === "string" && item.description.trim()) {
+            entry.description = [...item.description.trim()].slice(0, 100).join("");
+          }
+          if (item.emoji && typeof item.emoji === "object") entry.emoji = item.emoji;
+          if (item.disabled) entry.disabled = true;
+          if (style === 3) {
+            const url = String(item.url ?? "").trim();
+            if (!url) continue;
+            entry.url = [...url].slice(0, 512).join("");
+          } else {
+            const cid = [...String(item.custom_id ?? "").trim()].slice(0, 100).join("");
+            if (!cid || seenIds.has(cid)) continue;
+            seenIds.add(cid);
+            entry.custom_id = cid;
+          }
+          cleanedItems.push(entry);
+          total++;
+        }
+        if (!cleanedItems.length) continue;
+        const gOut = { components: cleanedItems };
+        if (typeof group.label === "string" && group.label.trim()) {
+          gOut.label = [...group.label.trim()].slice(0, 80).join("");
+        }
+        cleanedGroups.push(gOut);
+      }
+      if (!cleanedGroups.length) continue;
+      c.groups = cleanedGroups;
       out.push(c);
       continue;
     }
@@ -348,17 +542,17 @@ function cleanLayout(list) {
 module.exports = {
   id: "discord.build_layout",
   description:
-    "Designs a whole message with Components V2: containers, text, sections with a picture or button, galleries, files, separators, buttons and menus. Connect it to Send Message set to Layout.",
+    "Designs a whole message with Components V2: containers, collapsibles, text, sections with a picture, button or overflow menu, galleries, files, separators, buttons and menus. Connect it to Send Message set to Layout.",
   kind: "action",
   info: {
     name: "Build Layout",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "design",
-    aliases: ["Components V2", "Container"],
-    tags: ["components v2", "container", "section", "gallery", "embed"],
+    aliases: ["Components V2", "Container", "Collapsible", "Overflow menu"],
+    tags: ["components v2", "container", "collapsible", "overflow", "section", "gallery", "embed"],
   },
   look: {
     icon: "layers",

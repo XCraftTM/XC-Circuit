@@ -29,6 +29,7 @@ const KINDS = {
   radio: { type: "text", says: "The option picked (its value)" },
   checkboxes: { type: "list<text>", says: "The options ticked (their values)" },
   checkbox: { type: "boolean", says: "Whether the box was ticked" },
+  color: { type: "text", says: "The color picked (hex, e.g. #5865F2)" },
   users: { type: "list<discord.member>", says: "The members picked (users, in DMs)" },
   roles: { type: "list<discord.role>", says: "The roles picked" },
   mentionables: { type: "list<any>", says: "The members and roles picked" },
@@ -46,7 +47,7 @@ module.exports = {
     name: "Modal Submitted",
     description: "Runs when someone sends a form opened with Show Modal. Each of the form's inputs is an output, of its kind: a text, or the members, roles, channels or files picked.",
     author: "XC Team",
-    version: "1.4.0",
+    version: "1.5.0",
   },
   search: {
     category: "components",
@@ -121,6 +122,10 @@ module.exports = {
             const checked = Boolean(c.value);
             answers[id] = typed[id] = checked;
             texts[id] = checked ? "true" : "false";
+          } else if (c.type === 28) {
+            // A color picker (type 28): RGB integer from Discord -> "#RRGGBB" hex text (or "" when skipped).
+            const hex = typeof c.value === "number" && Number.isFinite(c.value) ? `#${(Math.floor(c.value) & 0xffffff).toString(16).padStart(6, "0").toUpperCase()}` : "";
+            answers[id] = typed[id] = texts[id] = hex;
           } else if (Array.isArray(c.values)) {
             // A select menu or checkbox group (type 22): chosen values, and resolved objects for entity menus.
             answers[id] = [...c.values];

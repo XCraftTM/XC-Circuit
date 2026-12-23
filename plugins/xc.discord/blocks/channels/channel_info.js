@@ -144,6 +144,32 @@ const INFO = {
   pinned: ["Pinned messages", "list<discord.message>", pinned],
   bitrate: ["Bitrate", "number", (c) => c.bitrate ?? 0],
   userLimit: ["User limit (0 = none)", "number", (c) => c.userLimit ?? 0],
+  voiceStatus: [
+    "Voice channel status",
+    "text",
+    async (c) => {
+      if (c.status != null) return String(c.status);
+      if (c.type === 2 && typeof c.guild?.requestChannelInfo === "function") {
+        const res = await c.guild.requestChannelInfo({ fields: ["status"], time: 5000 }).catch(() => null);
+        const found = res?.get?.(c.id);
+        if (found?.status != null) return String(found.status);
+      }
+      return c.status ?? "";
+    },
+  ],
+  voiceStartedAt: [
+    "Voice session started at",
+    "date",
+    async (c) => {
+      if (c.voiceStartTimestamp != null) return new Date(c.voiceStartTimestamp);
+      if (c.type === 2 && typeof c.guild?.requestChannelInfo === "function") {
+        const res = await c.guild.requestChannelInfo({ fields: ["voice_start_time"], time: 5000 }).catch(() => null);
+        const found = res?.get?.(c.id);
+        if (found?.voiceStartTimestamp != null) return new Date(found.voiceStartTimestamp);
+      }
+      return c.voiceStartTimestamp != null ? new Date(c.voiceStartTimestamp) : null;
+    },
+  ],
   owner: ["Thread starter", "discord.user?", async (c) => (THREADS.includes(c.type) && c.ownerId && c.client?.users?.fetch ? await c.client.users.fetch(c.ownerId).catch(() => null) : null)],
   archived: ["Archived", "boolean", (c) => Boolean(c.archived)],
   locked: ["Locked", "boolean", (c) => Boolean(c.locked)],
@@ -158,7 +184,7 @@ module.exports = {
     name: "Channel Info",
     description: "Reads one piece of information about a channel or thread: its name, kind, topic, category, members, last message and more.",
     author: "XC Team",
-    version: "1.2.0",
+    version: "1.3.0",
   },
   search: {
     category: "channels",

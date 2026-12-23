@@ -10,6 +10,9 @@ const HAS = {
   poll: "Polls",
 };
 
+const SORT_BY = { timestamp: "Newest / oldest", relevance: "Best match" };
+const SORT_ORDER = { desc: "Descending", asc: "Ascending" };
+
 module.exports = {
   id: "discord.search_messages",
   kind: "action",
@@ -17,7 +20,7 @@ module.exports = {
     name: "Search Server Messages",
     description: "Searches messages across a server by text, author, channel or content type. The bot needs Read Message History.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "messages",
@@ -37,10 +40,12 @@ module.exports = {
     channel: { type: "discord.channel?", pin: "only", description: "Only messages in this channel (optional)." },
     has: { type: "select", pin: false, default: "any", choices: HAS, advanced: true, label: "Contains", description: "Filter by attachment or media type." },
     pinned: { type: "boolean", default: false, advanced: true, label: "Pinned only", description: "Only return pinned messages." },
+    sortBy: { type: "select", pin: false, default: "timestamp", choices: SORT_BY, advanced: true, label: "Sort by", description: "Sort by when messages were sent, or by relevance." },
+    sortOrder: { type: "select", pin: false, default: "desc", choices: SORT_ORDER, advanced: true, label: "Order", description: "Newest/best first, or oldest first." },
     limit: { type: "number", default: 25, min: 1, max: 25, step: 1, advanced: true, description: "How many matches to return (1 to 25)." },
   },
   outputs: {
-    messages: { type: "list<object>", description: "Matching message objects (id, content, author, channel_id, timestamp …)." },
+    messages: { type: "list<discord.message>", description: "Matching messages (newest or best match first)." },
     total: { type: "number", description: "Total matches Discord reported across the server." },
     count: { type: "number", description: "How many matches were returned in this page." },
   },
@@ -51,18 +56,41 @@ module.exports = {
       const n = v === "" || v == null || typeof v === "boolean" ? NaN : Number(v);
       return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fb;
     });
-    const params = new URLSearchParams();
     const q = String(f.query || "").trim();
-    if (q) params.set("content", q);
     const authorId = f.author?.id ?? f.author?.user?.id;
-    if (authorId) params.append("author_id", String(authorId));
-    if (f.channel?.id) params.append("channel_id", String(f.channel.id));
-    if (f.has && f.has !== "any") params.append("has", f.has);
-    if (f.pinned) params.set("pinned", "true");
-    params.set("limit", String(clamp(f.limit, 1, 25, 25)));
-    if (![...params.keys()].some((k) => k !== "limit")) {
+    const channelId = f.channel?.id;
+    const has = f.has && f.has !== "any" ? f.has : undefined;
+    const pinned = Boolean(f.pinned);
+    const limit = clamp(f.limit, 1, 25, 25);
+    const sortBy = f.sortBy === "relevance" ? "relevance" : "timestamp";
+    const sortOrder = f.sortOrder === "asc" ? "asc" : "desc";
+    if (!q && !authorId && !channelId && !has && !pinned) {
       throw new Error("Give search text, an author, a channel, a content filter, or Pinned only");
     }
+
+    // Native discord.js 14.29+ Guild#searchMessages() returns real Message instances and handles index retries.
+    if (typeof f.server.searchMessages === "function") {
+      const opts = { limit, sortBy, sortOrder, retryIfIndexNotYetAvailable: true };
+      if (q) opts.content = q;
+      if (authorId) opts.authorIds = [String(authorId)];
+      if (channelId) opts.channelIds = [String(channelId)];
+      if (has) opts.has = [has];
+      if (pinned) opts.pinned = true;
+      if (ctx?.abortSignal) opts.signal = ctx.abortSignal;
+      const res = await f.server.searchMessages(opts);
+      const messages = res?.messages?.values ? [...res.messages.values()] : Array.isArray(res?.messages) ? res.messages : [];
+      return { messages, total: Number(res?.totalResults ?? messages.length), count: messages.length };
+    }
+
+    const params = new URLSearchParams();
+    if (q) params.set("content", q);
+    if (authorId) params.append("author_id", String(authorId));
+    if (channelId) params.append("channel_id", String(channelId));
+    if (has) params.append("has", has);
+    if (pinned) params.set("pinned", "true");
+    params.set("sort_by", sortBy);
+    params.set("sort_order", sortOrder);
+    params.set("limit", String(limit));
     const rest = f.server.client?.rest ?? ctx?.discord?.client?.rest;
     if (!rest) throw new Error("Couldn't reach Discord to search messages");
     let data = await rest.get(`/guilds/${f.server.id}/messages/search`, { query: params });

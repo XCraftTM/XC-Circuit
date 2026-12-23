@@ -8,6 +8,7 @@ const INFO = {
   content: ["Text", "text", (m) => m.content ?? ""],
   id: ["Id", "text", (m) => m.id ?? ""],
   author: ["Author", "discord.user", (m) => m.author ?? null],
+  actor: ["Actor (who triggered it)", "discord.user?", (m) => m.actor ?? null],
   member: ["Author as member", "discord.member?", (m) => m.member ?? null],
   channel: ["Channel", "discord.channel", (m) => m.channel ?? null],
   url: ["Link", "text", (m) => m.url ?? ""],
@@ -51,7 +52,7 @@ module.exports = {
     name: "Message Info",
     description: "Reads one piece of information about a message.",
     author: "XC Team",
-    version: "2.1.0",
+    version: "2.2.0",
   },
   search: {
     category: "messages",

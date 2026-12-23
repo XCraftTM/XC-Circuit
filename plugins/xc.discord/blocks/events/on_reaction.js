@@ -5,7 +5,7 @@ module.exports = {
     name: "Reaction Added",
     description: "Runs when someone reacts to a message. Good for reaction roles.",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "reactions",
@@ -28,12 +28,13 @@ module.exports = {
     channel: { type: "discord.channel", description: "Where the message is." },
     server: { type: "discord.guild?", description: "The server it happened in. Empty in DMs." },
     emoji: { type: "text", description: "The emoji as text." },
+    messageAuthorId: { type: "text", label: "Message author id", description: "The id of who wrote the reacted message (when Discord includes it)." },
   },
   listen(ctx, emit) {
     const wantEmoji = String(ctx.fields.emoji || "").trim();
     const wantId = /^<a?:\w*:(\d+)>$/.exec(wantEmoji)?.[1] ?? null;
     const wantMsg = String(ctx.fields.messageId || "").trim();
-    ctx.discord.client.on("messageReactionAdd", async (reaction, user) => {
+    ctx.discord.client.on("messageReactionAdd", async (reaction, user, details) => {
       if (ctx.fields.ignoreBots && user?.bot) return;
       if (reaction.partial && typeof reaction.fetch === "function") {
         await reaction.fetch().catch(() => {});
@@ -49,7 +50,8 @@ module.exports = {
       const text = e?.id ? `<${e.animated ? "a" : ""}:${e.name ?? "emoji"}:${e.id}>` : (e?.name ?? "");
       if (wantEmoji && wantEmoji !== e?.name && wantEmoji !== e?.id && (!wantId || wantId !== e?.id) && wantEmoji !== text) return;
       if (wantMsg && reaction.message?.id !== wantMsg) return;
-      emit({ user, message: reaction.message, emoji: text, channel: reaction.message?.channel ?? null, server: reaction.message?.guild ?? null });
+      const messageAuthorId = details?.messageAuthorId ?? reaction.message?.author?.id ?? "";
+      emit({ user, message: reaction.message, emoji: text, messageAuthorId, channel: reaction.message?.channel ?? null, server: reaction.message?.guild ?? null });
     });
   },
 };

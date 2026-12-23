@@ -157,6 +157,30 @@ function fitTexts(list, warn = () => {}) {
           if (input.required && clamped === 0) clamped = 1;
           input.min_values = clamped;
         }
+      } else if (input.type === 28) {
+        if (input.default !== undefined && input.default !== null) {
+          if (typeof input.default === "string") {
+            const s = input.default.trim().replace(/^#/, "");
+            if (!s) {
+              delete input.default;
+            } else if (/^[0-9a-f]{6}$/i.test(s)) {
+              input.default = parseInt(s, 16);
+            } else if (/^[0-9a-f]{3}$/i.test(s)) {
+              input.default = parseInt(s.replace(/./g, "$&$&"), 16);
+            } else if (/^\d+$/.test(s) && Number(s) <= 0xffffff) {
+              input.default = Number(s);
+            } else {
+              warn(`The color picker "${c.label || input.custom_id}" starts with no default: "${input.default}" isn't a hex color`);
+              delete input.default;
+            }
+          } else if (typeof input.default === "number" && Number.isFinite(input.default)) {
+            input.default = Math.min(0xffffff, Math.max(0, Math.floor(input.default)));
+          } else {
+            delete input.default;
+          }
+        } else {
+          delete input.default;
+        }
       }
     }
     if (Array.isArray(c.components)) c.components = fitTexts(c.components, warn);
@@ -176,9 +200,16 @@ function fromBlocks(inputs, f) {
     if (kind === "LabelBuilder") modal.addLabelComponents(input);
     else if (kind === "TextDisplayBuilder") modal.addTextDisplayComponents(input);
     else if (kind === "TextInputBuilder") modal.addActionRowComponents(new ActionRowBuilder().addComponents(input));
-    else if (/SelectMenuBuilder$/.test(kind) || ["FileUploadBuilder", "RadioGroupBuilder", "CheckboxGroupBuilder", "CheckboxBuilder"].includes(kind)) {
-      // A menu, upload, radio or checkbox on its own gets a question: its placeholder, or a plain one.
-      const fallback = kind === "FileUploadBuilder" ? "Attach a file" : kind === "CheckboxBuilder" ? "Confirm" : "Choose";
+    else if (/SelectMenuBuilder$/.test(kind) || ["FileUploadBuilder", "RadioGroupBuilder", "CheckboxGroupBuilder", "CheckboxBuilder", "ColorPickerBuilder"].includes(kind)) {
+      // A menu, upload, radio, checkbox or color picker on its own gets a question: its placeholder, or a plain one.
+      const fallback =
+        kind === "FileUploadBuilder"
+          ? "Attach a file"
+          : kind === "CheckboxBuilder"
+            ? "Confirm"
+            : kind === "ColorPickerBuilder"
+              ? "Pick a color"
+              : "Choose";
       const label = new LabelBuilder().setLabel(String(input.data?.placeholder || fallback).slice(0, 45));
       const put = {
         StringSelectMenuBuilder: "setStringSelectMenuComponent",
@@ -190,10 +221,11 @@ function fromBlocks(inputs, f) {
         RadioGroupBuilder: "setRadioGroupComponent",
         CheckboxGroupBuilder: "setCheckboxGroupComponent",
         CheckboxBuilder: "setCheckboxComponent",
+        ColorPickerBuilder: "setColorPickerComponent",
       }[kind];
       modal.addLabelComponents(label[put](input));
     } else {
-      throw new Error("Inputs takes Text Inputs, Form Fields, Select Menus, Radio/Checkbox Groups, Checkboxes, File Uploads and Form Texts");
+      throw new Error("Inputs takes Text Inputs, Form Fields, Select Menus, Radio/Checkbox Groups, Checkboxes, Color Pickers, File Uploads and Form Texts");
     }
   }
   return modal;
@@ -205,9 +237,9 @@ module.exports = {
   info: {
     name: "Show Modal",
     description:
-      "Opens a form designed in the Modal Builder: questions with a box to type into, a select menu, radio buttons, checkboxes or a file upload, and texts. It must be the first answer to a command, button or menu (no Send Message before it). Answers arrive at Modal Submitted.",
+      "Opens a form designed in the Modal Builder: questions with a box to type into, a select menu, radio buttons, checkboxes, a color picker or a file upload, and texts. It must be the first answer to a command, button or menu (no Send Message before it). Answers arrive at Modal Submitted.",
     author: "XC Team",
-    version: "1.3.0",
+    version: "1.4.0",
   },
   search: {
     category: "components",

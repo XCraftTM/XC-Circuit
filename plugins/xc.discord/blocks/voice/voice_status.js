@@ -5,7 +5,7 @@ module.exports = {
     name: "Set Voice Channel Status",
     description: "Sets or clears the status text shown under a voice channel's name. The bot needs Set Voice Channel Status.",
     author: "XC Team",
-    version: "1.0.0",
+    version: "1.1.0",
   },
   search: {
     category: "voice",
@@ -33,11 +33,11 @@ module.exports = {
     }
     const status = [...String(f.status ?? "").trim()].slice(0, 500).join("");
     if (typeof channel.setStatus === "function") {
-      await channel.setStatus(status);
+      await channel.setStatus(status || null);
     } else {
       const rest = channel.client?.rest ?? ctx.discord?.client?.rest;
       if (!rest) throw new Error("Couldn't reach Discord to set the voice channel status");
-      await rest.put(`/channels/${channel.id}/voice-status`, { body: { status } });
+      await rest.put(`/channels/${channel.id}/voice-status`, { body: { status: status || null } });
     }
     return { channel };
   },

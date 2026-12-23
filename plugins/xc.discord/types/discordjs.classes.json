@@ -388,6 +388,13 @@
      "class": "MessageActivity"
     },
     {
+     "name": "actor",
+     "kind": "property",
+     "type": "User",
+     "optional": true,
+     "class": "User"
+    },
+    {
      "name": "applicationId",
      "kind": "property",
      "type": "Text",
@@ -1583,6 +1590,11 @@
      "type": "Yes/no"
     },
     {
+     "name": "isMenuActionItem",
+     "kind": "method",
+     "type": "Yes/no"
+    },
+    {
      "name": "isMessageComponent",
      "kind": "method",
      "type": "Yes/no"
@@ -2080,6 +2092,12 @@
      "type": "Yes/no"
     },
     {
+     "name": "status",
+     "kind": "property",
+     "type": "Text",
+     "optional": true
+    },
+    {
      "name": "toString",
      "kind": "method",
      "type": "Text"
@@ -2109,6 +2127,12 @@
      "name": "viewable",
      "kind": "getter",
      "type": "Yes/no"
+    },
+    {
+     "name": "voiceStartTimestamp",
+     "kind": "property",
+     "type": "Number",
+     "optional": true
     }
    ]
   },

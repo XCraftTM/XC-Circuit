@@ -5,7 +5,7 @@ module.exports = {
     name: "Presence Changed",
     description: "Runs when someone's status or activity changes (online, playing a game …). Needs the Presence intent turned on in the developer portal.",
     author: "XC Team",
-    version: "1.1.0",
+    version: "1.2.0",
   },
   search: {
     category: "members",
@@ -28,6 +28,7 @@ module.exports = {
     status: { type: "text", description: "Their status now." },
     activity: { type: "text", description: "What they're doing now, such as a game's name." },
     streaming: { type: "boolean", description: "Whether they are streaming." },
+    devices: { type: "text", description: "Where they're online: desktop, mobile, web or vr (comma-separated if several)." },
   },
   listen(ctx, emit) {
     ctx.discord.client.on("presenceUpdate", (old, now) => {
@@ -35,7 +36,9 @@ module.exports = {
       const activities = Array.isArray(now.activities) ? now.activities : [];
       const main = activities.find((a) => a.type !== 4) ?? activities[0];
       const activity = main ? (main.type === 4 ? (main.state ?? main.name ?? "") : (main.name ?? main.state ?? "")) : "";
-      emit({ member: now.member ?? null, before: old?.status ?? "offline", status: now.status ?? "offline", activity, streaming: activities.some((a) => a.type === 1), server: now.guild ?? null });
+      const cs = now.clientStatus && typeof now.clientStatus === "object" ? now.clientStatus : {};
+      const devices = ["desktop", "mobile", "web", "vr"].filter((k) => Boolean(cs[k])).join(", ");
+      emit({ member: now.member ?? null, before: old?.status ?? "offline", status: now.status ?? "offline", activity, streaming: activities.some((a) => a.type === 1), devices, server: now.guild ?? null });
     });
   },
 };
