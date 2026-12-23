@@ -24,10 +24,37 @@ pub mod kind {
     pub const RADIO_GROUP: u64 = 21;
     pub const CHECKBOX_GROUP: u64 = 22;
     pub const CHECKBOX: u64 = 23;
+    pub const COLLAPSIBLE: u64 = 24;
+    pub const OVERFLOW_MENU: u64 = 25;
+    pub const MENU_ACTION_ITEM: u64 = 26;
+    pub const COLOR_PICKER: u64 = 28;
 
     /// User, role, user-or-role and channel select menus.
     pub const PICKERS: [u64; 4] = [USER_SELECT, ROLE_SELECT, MENTIONABLE_SELECT, CHANNEL_SELECT];
 }
+
+/// Discord's `ThumbnailSize` values for Thumbnail components (type 11).
+pub mod thumbnail_size {
+    pub const LARGE_RESPONSIVE: u64 = 0;
+    pub const LARGE: u64 = 1;
+    pub const MEDIUM_RESPONSIVE: u64 = 2;
+    pub const MEDIUM: u64 = 3;
+    pub const SMALL: u64 = 4;
+}
+
+/// Discord's `MenuActionItemStyle` values for Overflow Menu items (type 26).
+pub mod menu_action_style {
+    pub const DEFAULT: u64 = 1;
+    pub const DANGER: u64 = 2;
+    pub const LINK: u64 = 3;
+}
+
+/// Limits for Collapsible (type 24) and Overflow Menu (type 25) components.
+pub const MAX_COLLAPSIBLE_ITEMS: usize = 10;
+pub const MAX_COLLAPSIBLE_ITEM_COMPONENTS: usize = 39;
+pub const MAX_OVERFLOW_GROUPS: usize = 8;
+pub const MAX_OVERFLOW_ITEMS: usize = 8;
+pub const MAX_COLOR_RGB: u64 = 0xFF_FFFF;
 
 /// The message flag that switches a message to Components V2.
 pub const IS_COMPONENTS_V2: u64 = 1 << 15;
@@ -92,14 +119,37 @@ pub fn layout_to_json(layout: &Value) -> Value {
 /// How many components Discord counts: every one, nested ones included.
 pub fn component_count(list: &[Value]) -> usize {
     list.iter()
-        .map(|c| 1 + component_count(list_of(c, "components")) + usize::from(c.get("accessory").is_some()))
+        .map(|c| {
+            let children = component_count(list_of(c, "components"));
+            let accessory = c.get("accessory").map_or(0, |a| component_count(std::slice::from_ref(a)));
+            let collapsible_items: usize = if ty(c) == kind::COLLAPSIBLE {
+                list_of(c, "items").iter().map(|it| component_count(list_of(it, "components"))).sum()
+            } else {
+                0
+            };
+            let overflow_items: usize = if ty(c) == kind::OVERFLOW_MENU {
+                list_of(c, "groups").iter().map(|g| component_count(list_of(g, "components"))).sum()
+            } else {
+                0
+            };
+            1 + children + accessory + collapsible_items + overflow_items
+        })
         .sum()
 }
 
-/// The length of all text in Text components.
+/// The length of all text in Text components (including inside Containers and Collapsibles).
 pub fn component_text_len(list: &[Value]) -> usize {
     list.iter()
-        .map(|c| text_of(c, "content").chars().count() + component_text_len(list_of(c, "components")))
+        .map(|c| {
+            let own = if ty(c) == kind::TEXT { text_of(c, "content").chars().count() } else { 0 };
+            let children = component_text_len(list_of(c, "components"));
+            let collapsible: usize = if ty(c) == kind::COLLAPSIBLE {
+                list_of(c, "items").iter().map(|it| component_text_len(list_of(it, "components"))).sum()
+            } else {
+                0
+            };
+            own + children + collapsible
+        })
         .sum()
 }
 
@@ -163,5 +213,54 @@ mod tests {
             ]
         });
         assert_eq!(modal_answer_ids(&form), vec!["plan", "extras", "agree", "files"]);
+    }
+
+    #[test]
+    fn counts_collapsible_overflow_and_color_picker_schemas() {
+        let layout = json!({
+            "components": [
+                {
+                    "type": kind::COLLAPSIBLE,
+                    "items": [
+                        {
+                            "label": "Details",
+                            "description": "More info",
+                            "expanded": true,
+                            "components": [
+                                { "type": kind::TEXT, "content": "Hello" },
+                                {
+                                    "type": kind::SECTION,
+                                    "components": [{ "type": kind::TEXT, "content": "World" }],
+                                    "accessory": {
+                                        "type": kind::OVERFLOW_MENU,
+                                        "groups": [
+                                            {
+                                                "label": "Actions",
+                                                "components": [
+                                                    { "type": kind::MENU_ACTION_ITEM, "style": menu_action_style::DEFAULT, "label": "Edit", "custom_id": "edit" },
+                                                    { "type": kind::MENU_ACTION_ITEM, "style": menu_action_style::DANGER, "label": "Delete", "custom_id": "delete" }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+        // 1 Collapsible + 1 Text + 1 Section + 1 Text + 1 OverflowMenu + 2 MenuActionItems = 7
+        assert_eq!(component_count(components(&layout)), 7);
+        assert_eq!(component_text_len(components(&layout)), 10);
+
+        let form = json!({
+            "title": "Theme",
+            "custom_id": "theme",
+            "components": [
+                { "type": kind::LABEL, "label": "Accent", "component": { "type": kind::COLOR_PICKER, "custom_id": "accent", "default": 0x5865F2, "required": true } }
+            ]
+        });
+        assert_eq!(modal_answer_ids(&form), vec!["accent"]);
     }
 }

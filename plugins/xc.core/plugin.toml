@@ -1,14 +1,14 @@
 id          = "xc.core"
 name        = "Circuit Core"
-version     = "1.2.0"
+version     = "1.2.1"
 author      = "XC Team"
 description = "Mode-independent blocks (flow, text, math, logic, stored data, databases, debug), the icon set and the built-in themes."
 icon        = "icons/block.svg"
 
 [engines]
 circuit = "^1.0"
-# Dynamic list blocks (Map List, Filter List, List Tools upgrades) and dynamic builder translations need XC Circuit 0.5.1 or newer.
-app = "0.5.1"
+# New Layout/Modal Builder translations (Collapsible, Overflow Menu, Color Picker, Thumbnail Sizes) need XC Circuit 0.5.2 or newer.
+app = "0.5.2"
 
 [contributes]
 blocks = ["blocks/**/*.{js,cjs,mjs,ts}"]

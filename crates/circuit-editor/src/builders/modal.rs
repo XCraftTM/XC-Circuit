@@ -12,9 +12,9 @@ use eframe::egui::{self, Color32, Frame, Margin, RichText, ScrollArea, Stroke, U
 use serde_json::{Value, json};
 
 use circuit_schemas::components::{
-    MAX_MODAL_HINT as MAX_HINT, MAX_MODAL_PARTS as MAX_PARTS, MAX_MODAL_QUESTION as MAX_QUESTION,
-    MAX_MODAL_TEXT_TOTAL as MAX_TEXT_TOTAL, MAX_MODAL_TITLE as MAX_TITLE, is_select, kind,
-    modal_input_of as input_of,
+    MAX_COLOR_RGB, MAX_MODAL_HINT as MAX_HINT, MAX_MODAL_PARTS as MAX_PARTS,
+    MAX_MODAL_QUESTION as MAX_QUESTION, MAX_MODAL_TEXT_TOTAL as MAX_TEXT_TOTAL,
+    MAX_MODAL_TITLE as MAX_TITLE, is_select, kind, modal_input_of as input_of,
 };
 pub use circuit_schemas::components::{modal_answer_ids as answer_ids, modal_parts as parts};
 
@@ -27,12 +27,13 @@ use crate::ui::kit;
 use crate::ui::theme::Theme;
 
 /// What can be added to a form.
-const ADDABLE: [(&str, &str); 7] = [
+const ADDABLE: [(&str, &str); 8] = [
     ("text-input", n("Question: a box to type into")),
     ("select", n("Question: a select menu")),
     ("radio", n("Question: pick one (radio)")),
     ("checkboxes", n("Question: tick several (checkboxes)")),
     ("checkbox", n("Question: a checkbox (yes / no)")),
+    ("color", n("Question: a color picker")),
     ("file", n("Question: a file upload")),
     ("text", n("Text")),
 ];
@@ -233,6 +234,22 @@ pub fn problems(form: &Value) -> Vec<String> {
                             out.push(t!("A single checkbox doesn't take a “required” setting in Discord.").into());
                         }
                     }
+                    kind::COLOR_PICKER => {
+                        if let Some(def) = input.get("default") {
+                            let ok = match def {
+                                Value::Number(n) => n.as_u64().is_some_and(|v| v <= MAX_COLOR_RGB),
+                                Value::String(s) => {
+                                    let s = s.trim();
+                                    s.is_empty() || s.contains("${") || crate::builders::color::parse_hex(s).is_some()
+                                }
+                                Value::Null => true,
+                                _ => false,
+                            };
+                            if !ok {
+                                out.push(t!("A color picker's default color must be a hex color (like #5865F2) or an RGB number up to 16777215.").into());
+                            }
+                        }
+                    }
                     t if kind::PICKERS.contains(&t) => {
                         if input.get("disabled").and_then(Value::as_bool) == Some(true) {
                             out.push(t!("A select menu in a form can't be disabled.").into());
@@ -293,6 +310,7 @@ fn kind_name(c: &Value) -> String {
         (kind::LABEL, Some(kind::RADIO_GROUP)) => t!("Question: radio buttons").into(),
         (kind::LABEL, Some(kind::CHECKBOX_GROUP)) => t!("Question: checkboxes").into(),
         (kind::LABEL, Some(kind::CHECKBOX)) => t!("Question: a checkbox").into(),
+        (kind::LABEL, Some(kind::COLOR_PICKER)) => t!("Question: a color picker").into(),
         (kind::LABEL, Some(t)) if t == kind::STRING_SELECT || kind::PICKERS.contains(&t) => t!("Question: a select menu").into(),
         (kind::LABEL, _) => t!("Question").into(),
         (n, _) => tf!("Component type {number}", number = n),
@@ -306,6 +324,7 @@ fn new_part(what: &str, n: usize) -> Value {
         "radio" => json!({ "type": kind::LABEL, "label": "Choose one", "component": { "type": kind::RADIO_GROUP, "custom_id": format!("radio{n}"), "options": [{ "label": "Option 1", "value": "option1" }, { "label": "Option 2", "value": "option2" }], "required": true } }),
         "checkboxes" => json!({ "type": kind::LABEL, "label": "Tick any that apply", "component": { "type": kind::CHECKBOX_GROUP, "custom_id": format!("checks{n}"), "options": [{ "label": "Option 1", "value": "option1" }, { "label": "Option 2", "value": "option2" }], "required": true } }),
         "checkbox" => json!({ "type": kind::LABEL, "label": "I agree to the rules", "component": { "type": kind::CHECKBOX, "custom_id": format!("agree{n}"), "default": false } }),
+        "color" => json!({ "type": kind::LABEL, "label": "Pick a color", "component": { "type": kind::COLOR_PICKER, "custom_id": format!("color{n}"), "required": true } }),
         "file" => json!({ "type": kind::LABEL, "label": "Attach a file", "component": { "type": kind::FILE_UPLOAD, "custom_id": format!("files{n}"), "min_values": 1, "max_values": 1 } }),
         "text" => json!({ "type": kind::TEXT, "content": "Please fill in every field." }),
         _ => json!({ "type": kind::LABEL, "label": "Your answer", "component": { "type": kind::TEXT_INPUT, "custom_id": format!("answer{n}"), "style": 1 } }),
@@ -694,6 +713,35 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value) {
                 }
             });
         }
+        kind::COLOR_PICKER => {
+            line(ui, input, "custom_id", t!("The answer's name in Modal Submitted"), t!("Answer id"));
+            ui.horizontal(|ui| {
+                ui.set_min_height(kit::input_height(ui));
+                let mut has_default = input.get("default").is_some_and(|v| !v.is_null());
+                let name = label_column(ui, egui::Label::new(RichText::new(t!("Default color")).size(12.5)));
+                if kit::toggle(ui, &mut has_default, theme).labelled_by(name).changed() {
+                    if has_default {
+                        input["default"] = json!(0x5865F2);
+                    } else if let Some(m) = input.as_object_mut() {
+                        m.remove("default");
+                    }
+                }
+                let current = match input.get("default") {
+                    Some(Value::Number(n)) => n.as_u64().map(|n| format!("#{:06X}", n & MAX_COLOR_RGB)),
+                    Some(Value::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                if let Some(mut text) = current
+                    && crate::builders::color::color_or_text(ui, theme, ui.scope_id().with("modal-color-default"), &mut text, 190.0)
+                {
+                    input["default"] = match crate::builders::color::parse_hex(&text) {
+                        Some(color) if !text.contains("${") => json!(((color.r() as u32) << 16) | ((color.g() as u32) << 8) | color.b() as u32),
+                        _ => json!(text),
+                    };
+                }
+            });
+            required(ui, theme, input);
+        }
         t if t == kind::STRING_SELECT || kind::PICKERS.contains(&t) => {
             select_editor(ui, theme, input, true);
             required(ui, theme, input);
@@ -986,6 +1034,28 @@ fn input_preview(ui: &mut Ui, input: &Value, width: f32) {
                 ui.label(RichText::new(if picked { t!("Ticked") } else { t!("Not ticked") }).size(12.5).color(discord::MUTED));
             });
         }
+        kind::COLOR_PICKER => {
+            let (swatch, label) = match input.get("default") {
+                Some(Value::Number(n)) if n.as_u64().is_some_and(|v| v <= MAX_COLOR_RGB) => {
+                    let v = n.as_u64().unwrap();
+                    (Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8), format!("#{:06X}", v))
+                }
+                Some(Value::String(s)) if !s.trim().is_empty() => {
+                    let c = crate::builders::color::parse_hex(s).unwrap_or(discord::button(1));
+                    (c, s.trim().to_string())
+                }
+                _ => (discord::button(1), t!("Pick a color").to_string()),
+            };
+            let box_w = (width - 22.0).max(80.0);
+            Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(4).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(box_w);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                    ui.painter().rect(r, 4.0, swatch, Stroke::new(1.0, discord::BORDER), egui::StrokeKind::Inside);
+                    ui.add(egui::Label::new(RichText::new(label).size(13.0).color(discord::TEXT)).truncate());
+                });
+            });
+        }
         _ if is_select(input) => {
             let placeholder = match text_of(input, "placeholder") {
                 "" => t!("Make a selection").to_string(),
@@ -1129,8 +1199,16 @@ mod tests {
         let dyn_modal = json!({ "title": "Dynamic", "custom_id": "dyn", "components": [
             { "type": 18, "label": "Pick", "component": { "type": 3, "custom_id": "p", "options": [], "options_from": "${opts}", "max_values": 3 } },
             { "type": 18, "label": "Plan", "component": { "type": 21, "custom_id": "plan", "options": [], "options_from": "${plans}" } },
-            { "type": 18, "label": "Tags", "component": { "type": 22, "custom_id": "tags", "options": [], "options_from": "${tags}", "max_values": 4 } }
+            { "type": 18, "label": "Tags", "component": { "type": 22, "custom_id": "tags", "options": [], "options_from": "${tags}", "max_values": 4 } },
+            { "type": 18, "label": "Accent", "component": { "type": 28, "custom_id": "accent", "default": 0x5865F2, "required": false } },
+            { "type": 18, "label": "Role color", "component": { "type": 28, "custom_id": "role_color", "default": "${role.hexColor}" } }
         ] });
         assert!(problems(&dyn_modal).is_empty(), "{:?}", problems(&dyn_modal));
+        assert_eq!(answer_ids(&dyn_modal), ["p", "plan", "tags", "accent", "role_color"]);
+
+        let bad_color = json!({ "title": "Color", "custom_id": "c", "components": [
+            { "type": 18, "label": "Bad", "component": { "type": 28, "custom_id": "bad", "default": 16_777_216 } }
+        ] });
+        assert!(problems(&bad_color).iter().any(|p| p.contains("color picker's default color")), "{:?}", problems(&bad_color));
     }
 }

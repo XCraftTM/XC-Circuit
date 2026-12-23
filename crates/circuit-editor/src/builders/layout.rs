@@ -12,8 +12,10 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Frame, Margin, RichText,
 use serde_json::{Value, json};
 
 use circuit_schemas::components::{
-    MAX_V2_COMPONENTS as MAX_COMPONENTS, MAX_V2_TEXT as MAX_TEXT,
-    component_count as count, component_text_len as text_len, is_select, kind, object_mut,
+    MAX_COLLAPSIBLE_ITEM_COMPONENTS, MAX_COLLAPSIBLE_ITEMS, MAX_OVERFLOW_GROUPS,
+    MAX_OVERFLOW_ITEMS, MAX_V2_COMPONENTS as MAX_COMPONENTS, MAX_V2_TEXT as MAX_TEXT,
+    component_count as count, component_text_len as text_len, is_select, kind,
+    menu_action_style, object_mut, thumbnail_size,
 };
 pub use circuit_schemas::components::{
     components, layout_to_json as to_json, list_mut, list_of, text_of, ty,
@@ -26,19 +28,35 @@ use crate::ui::dialog::{self, Part};
 use crate::ui::kit;
 use crate::ui::theme::Theme;
 
-/// What can be added to a message or a container.
-const ADDABLE: [(&str, &str); 8] = [
+/// What can be added to a message, a container, or a collapsible item.
+const ADDABLE: [(&str, &str); 10] = [
     ("text", n("Text")),
-    ("section", n("Section: text with a picture or button")),
+    ("section", n("Section: text with a picture, button or menu")),
     ("container", n("Container")),
+    ("collapsible", n("Collapsible")),
     ("gallery", n("Media gallery")),
     ("file", n("File")),
     ("separator", n("Separator")),
     ("buttons", n("Row of buttons")),
+    ("overflow", n("Overflow menu")),
     ("select", n("Select menu")),
 ];
 
 const BUTTON_STYLES: [(u64, &str); 6] = [(1, n("Blurple")), (2, n("Grey")), (3, n("Green")), (4, n("Red")), (5, n("Link (opens a web page)")), (6, n("Premium (buys a SKU)"))];
+
+const MENU_ACTION_STYLES: [(u64, &str); 3] = [
+    (menu_action_style::DEFAULT, n("Default")),
+    (menu_action_style::DANGER, n("Red (danger)")),
+    (menu_action_style::LINK, n("Link (opens a web page)")),
+];
+
+const THUMBNAIL_SIZES: [(u64, &str); 5] = [
+    (thumbnail_size::LARGE_RESPONSIVE, n("Large (responsive)")),
+    (thumbnail_size::LARGE, n("Large")),
+    (thumbnail_size::MEDIUM_RESPONSIVE, n("Medium (responsive)")),
+    (thumbnail_size::MEDIUM, n("Medium")),
+    (thumbnail_size::SMALL, n("Small")),
+];
 
 const SELECT_KINDS: [(u64, &str); 5] = [(3, n("Options you list")), (5, n("Users")), (6, n("Roles")), (7, n("Users and roles")), (8, n("Channels"))];
 
@@ -95,12 +113,15 @@ pub(crate) fn shape_problem(list: &[Value]) -> Option<String> {
                 if !v.is_object() || v.get("media").is_some_and(|m| !m.is_object()) {
                     return bad(v);
                 }
-                if let Some(why) = shape_problem(list_of(v, "options")).or_else(|| shape_problem(list_of(v, "components"))) {
+                if let Some(why) = shape_problem(list_of(v, "options"))
+                    .or_else(|| shape_problem(list_of(v, "components")))
+                    .or_else(|| shape_problem(list_of(v, "groups")))
+                {
                     return Some(why);
                 }
             }
         }
-        for key in ["items", "options", "components"] {
+        for key in ["items", "groups", "options", "components"] {
             if let Some(why) = shape_problem(list_of(c, key)) {
                 return Some(why);
             }
@@ -131,10 +152,10 @@ pub fn problems(layout: &Value) -> Vec<String> {
 }
 
 fn check_list(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>) {
-    check_list_inner(list, out, ids, false);
+    check_list_inner(list, out, ids, false, false);
 }
 
-fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>, in_container: bool) {
+fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>, in_container: bool, in_collapsible: bool) {
     for c in list {
         let children = list_of(c, "components");
         match ty(c) {
@@ -142,8 +163,34 @@ fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>
                 if in_container {
                     out.push(t!("A container can't be placed inside another container.").into());
                 }
+                if in_collapsible {
+                    out.push(t!("A container can't be placed inside a collapsible.").into());
+                }
                 if children.is_empty() {
                     out.push(t!("A container needs at least one component inside it.").into());
+                }
+            }
+            kind::COLLAPSIBLE => {
+                if in_collapsible {
+                    out.push(t!("A collapsible can't be placed inside another collapsible.").into());
+                }
+                let items = list_of(c, "items");
+                if items.is_empty() || items.len() > MAX_COLLAPSIBLE_ITEMS {
+                    out.push(t!("A collapsible has 1 to 10 items.").into());
+                }
+                for item in items {
+                    let label = text_of(item, "label");
+                    if label.trim().is_empty() || crate::builders::too_long(label, 100) {
+                        out.push(t!("Every collapsible item needs a label of 1 to 100 characters.").into());
+                    }
+                    if crate::builders::too_long(text_of(item, "description"), 100) {
+                        out.push(t!("A collapsible item's description has up to 100 characters.").into());
+                    }
+                    let inner = list_of(item, "components");
+                    if inner.is_empty() || inner.len() > MAX_COLLAPSIBLE_ITEM_COMPONENTS {
+                        out.push(t!("Every collapsible item needs 1 to 39 components inside it.").into());
+                    }
+                    check_list_inner(inner, out, ids, in_container, true);
                 }
             }
             kind::SECTION => {
@@ -154,7 +201,7 @@ fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>
                     out.push(t!("A section can only hold Text components.").into());
                 }
                 if c.get("accessory").is_none() {
-                    out.push(t!("A section needs a picture or a button next to its text.").into());
+                    out.push(t!("A section needs a picture, a button or an overflow menu next to its text.").into());
                 }
             }
             kind::GALLERY => {
@@ -177,23 +224,94 @@ fn check_list_inner(list: &[Value], out: &mut Vec<String>, ids: &mut Vec<String>
                 let selects = children.iter().filter(|x| is_select(x)).count();
                 let has_dynamic = !text_of(c, "buttons_from").trim().is_empty();
                 if (!has_dynamic && children.is_empty()) || children.len() > 5 || (selects > 0 && (children.len() > 1 || has_dynamic)) {
-                    out.push(t!("A row has 1 to 5 buttons, or one select menu.").into());
+                    out.push(t!("A row has 1 to 5 buttons or overflow menus, or one select menu.").into());
                 }
             }
             kind::TEXT if text_of(c, "content").trim().is_empty() => out.push(t!("A text is empty.").into()),
+            kind::OVERFLOW_MENU => check_overflow_menu(c, out, ids),
             _ => {}
         }
         if ty(c) == kind::BUTTON || is_select(c) {
             check_interactive(c, out, ids);
         }
         if let Some(a) = c.get("accessory") {
-            if ty(a) == kind::BUTTON {
-                check_interactive(a, out, ids);
-            } else if ty(a) == kind::THUMBNAIL {
-                check_media(a, out);
+            match ty(a) {
+                kind::BUTTON => check_interactive(a, out, ids),
+                kind::THUMBNAIL => check_thumbnail(a, out),
+                kind::OVERFLOW_MENU => check_overflow_menu(a, out, ids),
+                _ => out.push(t!("A section's accessory must be a picture, a button or an overflow menu.").into()),
             }
         }
-        check_list_inner(children, out, ids, in_container || ty(c) == kind::CONTAINER);
+        check_list_inner(children, out, ids, in_container || ty(c) == kind::CONTAINER, in_collapsible);
+    }
+}
+
+fn check_thumbnail(item: &Value, out: &mut Vec<String>) {
+    check_media(item, out);
+    if let Some(size) = item.get("size")
+        && !size.is_null()
+        && !size.as_u64().is_some_and(|s| s <= thumbnail_size::SMALL)
+    {
+        out.push(t!("A thumbnail's size must be between 0 (Large responsive) and 4 (Small).").into());
+    }
+}
+
+fn check_overflow_menu(menu: &Value, out: &mut Vec<String>, ids: &mut Vec<String>) {
+    let groups = list_of(menu, "groups");
+    if groups.is_empty() || groups.len() > MAX_OVERFLOW_GROUPS {
+        out.push(t!("An overflow menu has 1 to 8 groups.").into());
+    }
+    let mut total_items = 0usize;
+    let mut any_dynamic = false;
+    for g in groups {
+        if crate::builders::too_long(text_of(g, "label"), 80) {
+            out.push(t!("An overflow menu group's label has up to 80 characters.").into());
+        }
+        let items = list_of(g, "components");
+        let has_dynamic = !text_of(g, "items_from").trim().is_empty();
+        any_dynamic |= has_dynamic;
+        if (!has_dynamic && items.is_empty()) || items.len() > MAX_OVERFLOW_ITEMS {
+            out.push(t!("Every overflow menu group has 1 to 8 items.").into());
+        }
+        total_items += items.len();
+        for item in items {
+            let label = text_of(item, "label");
+            if label.trim().is_empty() || crate::builders::too_long(label, 80) {
+                out.push(t!("Every overflow menu item needs a label of 1 to 80 characters.").into());
+            }
+            if crate::builders::too_long(text_of(item, "description"), 100) {
+                out.push(t!("An overflow menu item's description has up to 100 characters.").into());
+            }
+            let style = item.get("style").and_then(Value::as_u64).unwrap_or(menu_action_style::DEFAULT);
+            if style == menu_action_style::LINK {
+                let url = text_of(item, "url").trim();
+                if url.is_empty() {
+                    out.push(t!("A link menu item needs a web address.").into());
+                } else if crate::builders::too_long(url, 512) {
+                    out.push(t!("A link menu item's address has up to 512 characters.").into());
+                } else if !url.contains("${") && !["http://", "https://", "discord://"].iter().any(|p| url.to_ascii_lowercase().starts_with(p)) {
+                    out.push(t!("A link menu item's address starts with https:// (or http://, discord://).").into());
+                }
+                if !text_of(item, "custom_id").trim().is_empty() {
+                    out.push(t!("A link menu item can't have a custom id.").into());
+                }
+            } else {
+                let id = text_of(item, "custom_id").trim();
+                if id.is_empty() || id.chars().count() > 100 {
+                    out.push(t!("Overflow menu items need a custom id of up to 100 characters.").into());
+                } else if ids.iter().any(|x| x == id) {
+                    out.push(tf!("The custom id “{id}” is used twice.", id = id));
+                } else {
+                    ids.push(id.to_string());
+                }
+                if !text_of(item, "url").trim().is_empty() {
+                    out.push(t!("Only link menu items can have a web address.").into());
+                }
+            }
+        }
+    }
+    if (!any_dynamic && total_items == 0) || total_items > MAX_OVERFLOW_ITEMS {
+        out.push(t!("An overflow menu has 1 to 8 items across all groups.").into());
     }
 }
 
@@ -305,6 +423,7 @@ fn check_interactive(c: &Value, out: &mut Vec<String>, ids: &mut Vec<String>) {
 fn kind_name(c: &Value) -> String {
     match ty(c) {
         kind::ROW if list_of(c, "components").first().is_some_and(is_select) => t!("Select menu").into(),
+        kind::ROW if list_of(c, "components").len() == 1 && ty(&list_of(c, "components")[0]) == kind::OVERFLOW_MENU => t!("Overflow menu").into(),
         kind::ROW => t!("Row of buttons").into(),
         kind::SECTION => t!("Section").into(),
         kind::TEXT => t!("Text").into(),
@@ -312,6 +431,8 @@ fn kind_name(c: &Value) -> String {
         kind::FILE => t!("File").into(),
         kind::SEPARATOR => t!("Separator").into(),
         kind::CONTAINER => t!("Container").into(),
+        kind::COLLAPSIBLE => t!("Collapsible").into(),
+        kind::OVERFLOW_MENU => t!("Overflow menu").into(),
         kind::BUTTON => t!("Button").into(),
         n => tf!("Component type {number}", number = n),
     }
@@ -331,8 +452,10 @@ fn next_id(list: &[Value]) -> usize {
         list.iter()
             .map(|c| {
                 let inside = highest(list_of(c, "components"));
-                let accessory = c.get("accessory").map_or(0, |a| id_number(text_of(a, "custom_id")));
-                id_number(text_of(c, "custom_id")).max(inside).max(accessory)
+                let accessory = c.get("accessory").map_or(0, |a| highest(std::slice::from_ref(a)));
+                let collapsible = list_of(c, "items").iter().map(|it| highest(list_of(it, "components"))).max().unwrap_or(0);
+                let overflow = list_of(c, "groups").iter().map(|g| highest(list_of(g, "components"))).max().unwrap_or(0);
+                id_number(text_of(c, "custom_id")).max(inside).max(accessory).max(collapsible).max(overflow)
             })
             .max()
             .unwrap_or(0)
@@ -346,12 +469,38 @@ fn new_component(what: &str, n: usize) -> Value {
         "text" => json!({ "type": kind::TEXT, "content": "Some **text**" }),
         "section" => json!({ "type": kind::SECTION, "components": [{ "type": kind::TEXT, "content": "Text next to a picture" }], "accessory": { "type": kind::THUMBNAIL, "media": { "url": "${avatar}" } } }),
         "container" => json!({ "type": kind::CONTAINER, "accent_color": 0x00D8F0, "components": [{ "type": kind::TEXT, "content": "## A container" }] }),
+        "collapsible" => json!({ "type": kind::COLLAPSIBLE, "items": [new_collapsible_item(1)] }),
         "gallery" => json!({ "type": kind::GALLERY, "items": [{ "media": { "url": "https://" } }] }),
         "file" => json!({ "type": kind::FILE, "file": { "url": "attachment://file.txt" } }),
         "separator" => json!({ "type": kind::SEPARATOR, "divider": true, "spacing": 1 }),
         "buttons" => json!({ "type": kind::ROW, "components": [new_button(n)] }),
+        "overflow" => json!({ "type": kind::ROW, "components": [new_overflow_menu(n)] }),
         _ => json!({ "type": kind::ROW, "components": [{ "type": kind::STRING_SELECT, "custom_id": format!("menu-{n}"), "placeholder": "Pick one", "options": [{ "label": "First", "value": "first" }] }] }),
     }
+}
+
+fn new_collapsible_item(n: usize) -> Value {
+    json!({
+        "label": format!("Details {n}"),
+        "expanded": false,
+        "components": [{ "type": kind::TEXT, "content": "Hidden details shown when expanded." }]
+    })
+}
+
+fn new_overflow_menu(n: usize) -> Value {
+    json!({
+        "type": kind::OVERFLOW_MENU,
+        "groups": [{ "label": "Actions", "components": [new_menu_action_item(n)] }]
+    })
+}
+
+fn new_menu_action_item(n: usize) -> Value {
+    json!({
+        "type": kind::MENU_ACTION_ITEM,
+        "style": menu_action_style::DEFAULT,
+        "label": format!("Action {n}"),
+        "custom_id": format!("action-{n}")
+    })
 }
 
 fn new_button(n: usize) -> Value {
@@ -643,7 +792,7 @@ fn form(ui: &mut Ui, theme: &Theme, edit: &mut LayoutEdit, values: Option<&crate
             ui.set_width(inner_w);
             ui.set_max_width(inner_w);
             let next = next_id(components(&edit.draft));
-            list_editor(ui, theme, list_mut(&mut edit.draft, "components"), true, next);
+            list_editor(ui, theme, list_mut(&mut edit.draft, "components"), ListScope::Top, next);
             if let Some(values) = values {
                 ui.add_space(12.0);
                 if dialog::values_heading(ui, theme) {
@@ -654,8 +803,16 @@ fn form(ui: &mut Ui, theme: &Theme, edit: &mut LayoutEdit, values: Option<&crate
     });
 }
 
-/// The components of a message (`top`) or a container, with Up, Down, Remove and an Add menu.
-fn list_editor(ui: &mut Ui, theme: &Theme, list: &mut Vec<Value>, top: bool, next: usize) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListScope {
+    Top,
+    Container,
+    Collapsible,
+}
+
+/// The components of a message, a container, or a collapsible item, with Up, Down, Remove and an Add menu.
+fn list_editor(ui: &mut Ui, theme: &Theme, list: &mut Vec<Value>, scope: ListScope, next: usize) {
+    let top = scope == ListScope::Top;
     let (mut remove, mut swap) = (None, None);
     let len = list.len();
     for (i, c) in list.iter_mut().enumerate() {
@@ -669,11 +826,19 @@ fn list_editor(ui: &mut Ui, theme: &Theme, list: &mut Vec<Value>, top: bool, nex
     if let Some(i) = remove {
         list.remove(i);
     }
-    let resp = kit::button(ui, theme, if top { t!("+ Add to the message") } else { t!("+ Add to the container") });
+    let add_label = match scope {
+        ListScope::Top => t!("+ Add to the message"),
+        ListScope::Container => t!("+ Add to the container"),
+        ListScope::Collapsible => t!("+ Add to this item"),
+    };
+    let resp = kit::button(ui, theme, add_label);
     egui::Popup::menu(&resp).id(ui.scope_id().with("add-menu")).show(|ui| {
-        ui.set_min_width(260.0);
+        ui.set_min_width(280.0);
         for (what, label) in ADDABLE {
             if what == "container" && !top {
+                continue;
+            }
+            if what == "collapsible" && scope == ListScope::Collapsible {
                 continue;
             }
             if kit::menu_item(ui, crate::i18n::t(label), None, true).clicked() {
@@ -746,26 +911,35 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
             ui.horizontal(|ui| {
                 ui.set_min_height(crate::ui::kit::input_height(ui));
                 let name = ui.label(RichText::new(t!("Next to the text")).color(theme.text)).id;
-                let is_button = c.get("accessory").is_some_and(|a| ty(a) == kind::BUTTON);
-                let current = if is_button { t!("A button") } else { t!("A picture") };
-                crate::ui::kit::dropdown(ui, ui.scope_id().with("accessory"), 140.0, current, |ui| {
-                    if kit::option(ui, !is_button, t!("A picture")).clicked() && is_button {
+                let acc_ty = c.get("accessory").map(ty).unwrap_or(kind::THUMBNAIL);
+                let current = match acc_ty {
+                    kind::BUTTON => t!("A button"),
+                    kind::OVERFLOW_MENU => t!("An overflow menu"),
+                    _ => t!("A picture"),
+                };
+                crate::ui::kit::dropdown(ui, ui.scope_id().with("accessory"), 170.0, current, |ui| {
+                    if kit::option(ui, acc_ty != kind::BUTTON && acc_ty != kind::OVERFLOW_MENU, t!("A picture")).clicked() && (acc_ty == kind::BUTTON || acc_ty == kind::OVERFLOW_MENU) {
                         c["accessory"] = json!({ "type": kind::THUMBNAIL, "media": { "url": "${avatar}" } });
                     }
-                    if kit::option(ui, is_button, t!("A button")).clicked() && !is_button {
+                    if kit::option(ui, acc_ty == kind::BUTTON, t!("A button")).clicked() && acc_ty != kind::BUTTON {
                         c["accessory"] = new_button(next);
+                    }
+                    if kit::option(ui, acc_ty == kind::OVERFLOW_MENU, t!("An overflow menu")).clicked() && acc_ty != kind::OVERFLOW_MENU {
+                        c["accessory"] = new_overflow_menu(next);
                     }
                 })
                 .labelled_by(name);
             });
             let accessory = object_mut(c, "accessory");
-            if ty(accessory) == kind::BUTTON {
-                button_editor(ui, theme, accessory);
-            } else {
-                if ty(accessory) == 0 {
-                    accessory["type"] = json!(kind::THUMBNAIL);
+            match ty(accessory) {
+                kind::BUTTON => button_editor(ui, theme, accessory),
+                kind::OVERFLOW_MENU => overflow_menu_editor(ui, theme, accessory, next),
+                _ => {
+                    if ty(accessory) == 0 {
+                        accessory["type"] = json!(kind::THUMBNAIL);
+                    }
+                    media_editor(ui, theme, accessory, true, true);
                 }
-                media_editor(ui, theme, accessory, true);
             }
             ui.add_space(4.0);
             line(ui, c, "repeat_from", "${items}", t!("Repeat for list"));
@@ -804,7 +978,43 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
                 flag(ui, theme, c, "spoiler", t!("Spoiler"));
             });
             ui.add_space(4.0);
-            list_editor(ui, theme, list_mut(c, "components"), false, next);
+            list_editor(ui, theme, list_mut(c, "components"), ListScope::Container, next);
+        }
+        kind::COLLAPSIBLE => {
+            let items = list_mut(c, "items");
+            let (mut remove, mut swap) = (None, None);
+            let len = items.len();
+            for (i, item) in items.iter_mut().enumerate() {
+                let heading = match text_of(item, "label").trim() {
+                    "" => tf!("Collapsible item {n}", n = i + 1),
+                    lbl => lbl.to_string(),
+                };
+                ui.push_id(("collapsible-item", i), |ui| {
+                    card(ui, theme, &heading, i, len, &mut remove, &mut swap, false, |ui| {
+                        line(ui, item, "label", t!("Up to 100 characters"), t!("Label"));
+                        line(ui, item, "description", t!("Optional, under the label"), t!("Description"));
+                        ui.horizontal(|ui| flag(ui, theme, item, "expanded", t!("Expanded at first")));
+                        line(ui, item, "repeat_from", "${items}", t!("Repeat for list"));
+                        if !text_of(item, "repeat_from").trim().is_empty() {
+                            kit::hint(ui, theme, t!("Repeats this collapsible item for each list element. Use ${item}, ${index} and ${number}."));
+                        }
+                        ui.add_space(4.0);
+                        list_editor(ui, theme, list_mut(item, "components"), ListScope::Collapsible, next + i + 1);
+                    });
+                });
+            }
+            if let Some((a, b)) = swap {
+                items.swap(a, b);
+            }
+            if let Some(i) = remove {
+                items.remove(i);
+            }
+            if items.len() < MAX_COLLAPSIBLE_ITEMS && kit::button(ui, theme, t!("+ Add collapsible item")).clicked() {
+                items.push(new_collapsible_item(items.len() + 1));
+            }
+        }
+        kind::OVERFLOW_MENU => {
+            overflow_menu_editor(ui, theme, c, next);
         }
         kind::GALLERY => {
             let items = list_mut(c, "items");
@@ -813,7 +1023,7 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
                 ui.push_id(("item", i), |ui| {
                     Frame::new().stroke(Stroke::new(1.0, theme.line)).corner_radius(7).inner_margin(8).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        media_editor(ui, theme, item, true);
+                        media_editor(ui, theme, item, true, false);
                         if kit::danger_button(ui, theme, t!("Remove picture")).clicked() {
                             remove = Some(i);
                         }
@@ -866,13 +1076,22 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
                 return;
             }
             let mut remove = None;
-            for (i, b) in children.iter_mut().enumerate() {
-                ui.push_id(("button", i), |ui| {
+            for (i, child) in children.iter_mut().enumerate() {
+                ui.push_id(("row-item", i), |ui| {
                     Frame::new().stroke(Stroke::new(1.0, theme.line)).corner_radius(7).inner_margin(8).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        button_editor(ui, theme, b);
-                        if kit::danger_button(ui, theme, t!("Remove button")).clicked() {
-                            remove = Some(i);
+                        if ty(child) == kind::OVERFLOW_MENU {
+                            ui.label(RichText::new(t!("Overflow menu")).size(12.5).strong().color(theme.text));
+                            ui.add_space(2.0);
+                            overflow_menu_editor(ui, theme, child, next + i);
+                            if kit::danger_button(ui, theme, t!("Remove overflow menu")).clicked() {
+                                remove = Some(i);
+                            }
+                        } else {
+                            button_editor(ui, theme, child);
+                            if kit::danger_button(ui, theme, t!("Remove button")).clicked() {
+                                remove = Some(i);
+                            }
                         }
                     });
                 });
@@ -881,8 +1100,15 @@ fn body(ui: &mut Ui, theme: &Theme, c: &mut Value, next: usize) {
             if let Some(i) = remove {
                 children.remove(i);
             }
-            if children.len() < 5 && kit::button(ui, theme, t!("+ Add button")).clicked() {
-                children.push(new_button(next + children.len()));
+            if children.len() < 5 {
+                ui.horizontal_wrapped(|ui| {
+                    if kit::button(ui, theme, t!("+ Add button")).clicked() {
+                        children.push(new_button(next + children.len()));
+                    }
+                    if kit::button(ui, theme, t!("+ Add overflow menu")).clicked() {
+                        children.push(new_overflow_menu(next + children.len()));
+                    }
+                });
             }
             ui.add_space(4.0);
             line(ui, c, "buttons_from", "${buttons}", t!("Buttons from list"));
@@ -967,13 +1193,140 @@ pub(crate) fn flag(ui: &mut Ui, theme: &Theme, v: &mut Value, key: &str, label: 
     }
 }
 
-/// A picture: its address, a description for screen readers and Spoiler.
-fn media_editor(ui: &mut Ui, theme: &Theme, v: &mut Value, spoiler: bool) {
+/// A picture: its address, a description for screen readers, Spoiler, and (for Thumbnails) its size.
+fn media_editor(ui: &mut Ui, theme: &Theme, v: &mut Value, spoiler: bool, is_thumbnail: bool) {
     let media = object_mut(v, "media");
     line(ui, media, "url", t!("https://…, ${avatar} or a file path"), t!("Picture"));
     line(ui, v, "description", t!("What it shows, for screen readers"), t!("Description"));
+    if is_thumbnail {
+        let size = v.get("size").and_then(Value::as_u64).unwrap_or(thumbnail_size::LARGE_RESPONSIVE);
+        ui.horizontal(|ui| {
+            ui.set_min_height(crate::ui::kit::input_height(ui));
+            let name = label_column(ui, egui::Label::new(RichText::new(t!("Thumbnail size")).size(12.5)));
+            let current = THUMBNAIL_SIZES.iter().find(|s| s.0 == size).map(|s| crate::i18n::t(s.1)).unwrap_or(t!("Large (responsive)"));
+            let mut picked = size;
+            crate::ui::kit::dropdown(ui, ui.scope_id().with("thumb-size"), 190.0, current, |ui| {
+                for (val, lbl) in THUMBNAIL_SIZES {
+                    ui.selectable_value(&mut picked, val, crate::i18n::t(lbl));
+                }
+            })
+            .labelled_by(name);
+            if picked != size {
+                if picked == thumbnail_size::LARGE_RESPONSIVE {
+                    if let Some(m) = v.as_object_mut() {
+                        m.remove("size");
+                    }
+                } else {
+                    v["size"] = json!(picked);
+                }
+            }
+        });
+    }
     if spoiler {
         ui.horizontal(|ui| flag(ui, theme, v, "spoiler", t!("Spoiler")));
+    }
+}
+
+/// Editor for an Overflow Menu (type 25) and its grouped Menu Action Items (type 26).
+fn overflow_menu_editor(ui: &mut Ui, theme: &Theme, menu: &mut Value, next: usize) {
+    let groups = list_mut(menu, "groups");
+    let total_items: usize = groups.iter().map(|g| list_of(g, "components").len()).sum();
+    let mut remove_group = None;
+    for (gi, group) in groups.iter_mut().enumerate() {
+        ui.push_id(("overflow-group", gi), |ui| {
+            Frame::new().fill(theme.panel).stroke(Stroke::new(1.0, theme.line)).corner_radius(7).inner_margin(8).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                line(ui, group, "label", t!("Optional group heading"), t!("Group label"));
+                let items = list_mut(group, "components");
+                let mut remove_item = None;
+                for (ii, item) in items.iter_mut().enumerate() {
+                    ui.push_id(("action-item", ii), |ui| {
+                        Frame::new().stroke(Stroke::new(1.0, theme.line)).corner_radius(6).inner_margin(7).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let style = item.get("style").and_then(Value::as_u64).unwrap_or(menu_action_style::DEFAULT);
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(crate::ui::kit::input_height(ui));
+                                let name = label_column(ui, egui::Label::new(RichText::new(t!("Style")).size(12.5)));
+                                let current = MENU_ACTION_STYLES.iter().find(|s| s.0 == style).map(|s| crate::i18n::t(s.1)).unwrap_or(t!("Default"));
+                                let mut picked = style;
+                                crate::ui::kit::dropdown(ui, ui.scope_id().with("action-style"), 190.0, current, |ui| {
+                                    for (s, l) in MENU_ACTION_STYLES {
+                                        ui.selectable_value(&mut picked, s, crate::i18n::t(l));
+                                    }
+                                })
+                                .labelled_by(name);
+                                if picked != style {
+                                    item["style"] = json!(picked);
+                                    if let Some(m) = item.as_object_mut() {
+                                        if picked == menu_action_style::LINK {
+                                            m.remove("custom_id");
+                                            m.entry("url").or_insert(json!("https://"));
+                                        } else {
+                                            m.remove("url");
+                                            m.entry("custom_id").or_insert(json!(format!("action-{}", next + gi + ii)));
+                                        }
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                flag(ui, theme, item, "disabled", t!("Disabled"));
+                            });
+                            line(ui, item, "label", t!("Up to 80 characters"), t!("Label"));
+                            line(ui, item, "description", t!("Optional, under the label"), t!("Description"));
+                            emoji_line(ui, item);
+                            if item.get("style").and_then(Value::as_u64) == Some(menu_action_style::LINK) {
+                                line(ui, item, "url", "https://…", t!("Web address"));
+                            } else {
+                                line(ui, item, "custom_id", t!("Menu Action Clicked matches this"), t!("Custom id"));
+                            }
+                            if kit::danger_button(ui, theme, t!("Remove item")).clicked() {
+                                remove_item = Some(ii);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+                if let Some(ii) = remove_item {
+                    items.remove(ii);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if total_items < MAX_OVERFLOW_ITEMS && kit::button(ui, theme, t!("+ Add menu item")).clicked() {
+                        items.push(new_menu_action_item(next + total_items + 1));
+                    }
+                    if kit::danger_button(ui, theme, t!("Remove group")).clicked() {
+                        remove_group = Some(gi);
+                    }
+                });
+                ui.add_space(4.0);
+                line(ui, group, "items_from", "${actions}", t!("Items from list"));
+                if !text_of(group, "items_from").trim().is_empty() {
+                    line(ui, group, "item_id_prefix", "menu:", t!("Custom id prefix"));
+                    let style = group.get("item_style").and_then(Value::as_u64).unwrap_or(menu_action_style::DEFAULT);
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(crate::ui::kit::input_height(ui));
+                        let name = label_column(ui, egui::Label::new(RichText::new(t!("Item style")).size(12.5)));
+                        let current = MENU_ACTION_STYLES.iter().find(|s| s.0 == style).map(|s| crate::i18n::t(s.1)).unwrap_or(t!("Default"));
+                        let mut picked = style;
+                        crate::ui::kit::dropdown(ui, ui.scope_id().with("dyn-action-style"), 190.0, current, |ui| {
+                            for (s, l) in MENU_ACTION_STYLES {
+                                ui.selectable_value(&mut picked, s, crate::i18n::t(l));
+                            }
+                        })
+                        .labelled_by(name);
+                        if picked != style {
+                            group["item_style"] = json!(picked);
+                        }
+                    });
+                    kit::hint(ui, theme, t!("List of texts or { label, custom_id, description, style, emoji, url } objects (up to 8 total)."));
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(gi) = remove_group {
+        groups.remove(gi);
+    }
+    if groups.len() < MAX_OVERFLOW_GROUPS && total_items < MAX_OVERFLOW_ITEMS && kit::button(ui, theme, t!("+ Add group")).clicked() {
+        groups.push(json!({ "components": [new_menu_action_item(next + total_items + 1)] }));
     }
 }
 
@@ -1295,17 +1648,59 @@ fn wanted_width(painter: &egui::Painter, c: &Value) -> f32 {
     let children = list_of(c, "components");
     match ty(c) {
         kind::TEXT => text(text_of(c, "content")),
-        kind::SECTION => children.iter().map(|t| text(text_of(t, "content"))).fold(0.0, f32::max) + 12.0 + 84.0,
+        kind::SECTION => {
+            let side = section_accessory_side(c.get("accessory"));
+            children.iter().map(|t| text(text_of(t, "content"))).fold(0.0, f32::max) + 12.0 + side
+        }
         kind::CONTAINER => children.iter().map(|x| wanted_width(painter, x)).fold(0.0, f32::max) + 32.0,
+        kind::COLLAPSIBLE => {
+            let items = list_of(c, "items");
+            items
+                .iter()
+                .map(|it| {
+                    let head = painter.layout_no_wrap(text_of(it, "label").to_string(), FontId::proportional(14.0), Color32::WHITE).size().x + 48.0;
+                    let inner = list_of(it, "components").iter().map(|x| wanted_width(painter, x)).fold(0.0, f32::max) + 28.0;
+                    head.max(inner)
+                })
+                .fold(220.0, f32::max)
+        }
+        kind::OVERFLOW_MENU => 220.0,
         // Pictures take all the room there is.
         kind::GALLERY => f32::INFINITY,
         kind::FILE => 400.0,
         kind::SEPARATOR => 0.0,
         kind::ROW => {
-            let widths: Vec<f32> = children.iter().map(|x| if is_select(x) { 400.0 } else { painter.layout_no_wrap(button_label(x), FontId::proportional(13.5), Color32::WHITE).size().x + 32.0 }).collect();
+            let widths: Vec<f32> = children
+                .iter()
+                .map(|x| {
+                    if is_select(x) {
+                        400.0
+                    } else if ty(x) == kind::OVERFLOW_MENU {
+                        40.0
+                    } else {
+                        painter.layout_no_wrap(button_label(x), FontId::proportional(13.5), Color32::WHITE).size().x + 32.0
+                    }
+                })
+                .collect();
             widths.iter().sum::<f32>() + 8.0 * widths.len().saturating_sub(1) as f32
         }
         _ => 120.0,
+    }
+}
+
+fn thumbnail_preview_side(a: &Value) -> f32 {
+    match a.get("size").and_then(Value::as_u64).unwrap_or(thumbnail_size::LARGE_RESPONSIVE) {
+        thumbnail_size::SMALL => 44.0,
+        thumbnail_size::MEDIUM_RESPONSIVE | thumbnail_size::MEDIUM => 64.0,
+        _ => 84.0,
+    }
+}
+
+fn section_accessory_side(a: Option<&Value>) -> f32 {
+    match a.map(ty) {
+        Some(kind::OVERFLOW_MENU) => 40.0,
+        Some(kind::THUMBNAIL) => thumbnail_preview_side(a.unwrap()),
+        _ => 84.0,
     }
 }
 
@@ -1328,23 +1723,36 @@ fn preview_one(ui: &mut Ui, c: &Value, width: f32) {
             if !text_of(c, "repeat_from").trim().is_empty() {
                 ui.label(RichText::new(tf!("Repeats for {source}", source = text_of(c, "repeat_from").trim())).size(11.0).italics().color(discord::LINK));
             }
+            let side = section_accessory_side(c.get("accessory"));
             ui.horizontal_top(|ui| {
-                let side = 84.0;
-                ui.allocate_ui_with_layout(vec2(width - side - 12.0, 10.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    // The text takes the width, so the picture sits at the right edge.
-                    ui.set_min_width(width - side - 12.0);
+                let text_w = (width - side - 12.0).max(60.0);
+                ui.allocate_ui_with_layout(vec2(text_w, 10.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    // The text takes the width, so the accessory sits at the right edge.
+                    ui.set_min_width(text_w);
                     for t in children {
-                        markdown(ui, text_of(t, "content"), width - side - 12.0);
+                        markdown(ui, text_of(t, "content"), text_w);
                     }
                 });
                 if let Some(a) = c.get("accessory") {
-                    if ty(a) == kind::BUTTON {
-                        preview_button(ui, a);
-                    } else {
-                        picture(ui, text_of(a.get("media").unwrap_or(&Value::Null), "url"), vec2(side, side), a.get("spoiler").and_then(Value::as_bool).unwrap_or(false));
+                    match ty(a) {
+                        kind::BUTTON => preview_button(ui, a),
+                        kind::OVERFLOW_MENU => preview_overflow_button(ui, a),
+                        _ => picture(ui, text_of(a.get("media").unwrap_or(&Value::Null), "url"), vec2(side, side), a.get("spoiler").and_then(Value::as_bool).unwrap_or(false)),
                     }
                 }
             });
+            if let Some(a) = c.get("accessory")
+                && ty(a) == kind::OVERFLOW_MENU
+            {
+                preview_overflow_popover(ui, a, width);
+            }
+        }
+        kind::COLLAPSIBLE => {
+            preview_collapsible(ui, c, width);
+        }
+        kind::OVERFLOW_MENU => {
+            preview_overflow_button(ui, c);
+            preview_overflow_popover(ui, c, width);
         }
         kind::CONTAINER => {
             let accent = c.get("accent_color").and_then(Value::as_u64).map(|n| Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8));
@@ -1415,6 +1823,8 @@ fn preview_one(ui: &mut Ui, c: &Value, width: f32) {
                 for x in children {
                     if is_select(x) {
                         preview_select(ui, x, width);
+                    } else if ty(x) == kind::OVERFLOW_MENU {
+                        preview_overflow_button(ui, x);
                     } else {
                         preview_button(ui, x);
                     }
@@ -1429,6 +1839,9 @@ fn preview_one(ui: &mut Ui, c: &Value, width: f32) {
                     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, discord::MUTED);
                 }
             });
+            for x in children.iter().filter(|x| ty(x) == kind::OVERFLOW_MENU) {
+                preview_overflow_popover(ui, x, width);
+            }
         }
         _ => {
             ui.label(RichText::new(kind_name(c)).size(12.0).italics().color(discord::MUTED));
@@ -1559,6 +1972,118 @@ fn preview_select(ui: &mut Ui, s: &Value, width: f32) {
     });
 }
 
+fn preview_collapsible(ui: &mut Ui, c: &Value, width: f32) {
+    let items = list_of(c, "items");
+    let inner_w = (width - 26.0).max(80.0);
+    for item in items {
+        let expanded = item.get("expanded").and_then(Value::as_bool).unwrap_or(false);
+        let label = match text_of(item, "label").trim() {
+            "" => t!("Collapsible item").to_string(),
+            s => s.to_string(),
+        };
+        let desc = text_of(item, "description").trim();
+        let inner = list_of(item, "components");
+        if !text_of(item, "repeat_from").trim().is_empty() {
+            ui.label(RichText::new(tf!("Repeats for {source}", source = text_of(item, "repeat_from").trim())).size(11.0).italics().color(discord::LINK));
+        }
+        Frame::new().fill(discord::CONTAINER).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(8).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let text_w = (inner_w - 20.0).max(40.0);
+                ui.allocate_ui_with_layout(vec2(text_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(label).size(13.5).strong().color(discord::STRONG)).truncate());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                    let pts = if expanded {
+                        vec![egui::pos2(r.left(), r.top() + 2.0), egui::pos2(r.right(), r.top() + 2.0), egui::pos2(r.center().x, r.bottom() - 2.0)]
+                    } else {
+                        vec![egui::pos2(r.left() + 2.0, r.top()), egui::pos2(r.left() + 2.0, r.bottom()), egui::pos2(r.right() - 2.0, r.center().y)]
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(pts, discord::MUTED, Stroke::NONE));
+                });
+            });
+            if !desc.is_empty() {
+                ui.label(RichText::new(desc).size(12.0).color(discord::MUTED));
+            }
+            if expanded {
+                ui.add_space(4.0);
+                let (sep, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), egui::Sense::hover());
+                ui.painter().rect_filled(sep, 0.0, discord::BORDER);
+                ui.add_space(4.0);
+                preview_list(ui, inner, inner_w);
+            } else if !inner.is_empty() {
+                ui.label(RichText::new(tf!("Collapsed · {count} components", count = inner.len())).size(11.0).italics().color(discord::MUTED));
+            }
+        });
+    }
+}
+
+fn preview_overflow_button(ui: &mut Ui, menu: &Value) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 32.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, discord::button(2));
+    let cy = rect.center().y;
+    for dx in [-7.0, 0.0, 7.0] {
+        ui.painter().circle_filled(egui::pos2(rect.center().x + dx, cy), 2.1, Color32::WHITE);
+    }
+    let count: usize = list_of(menu, "groups").iter().map(|g| list_of(g, "components").len()).sum();
+    resp.on_hover_text(tf!("Overflow menu ({count} items)", count = count));
+}
+
+fn preview_overflow_popover(ui: &mut Ui, menu: &Value, width: f32) {
+    let groups = list_of(menu, "groups");
+    if groups.is_empty() {
+        return;
+    }
+    let pop_w = width.clamp(120.0, 260.0) - 22.0;
+    Frame::new().fill(discord::DARK).stroke(Stroke::new(1.0, discord::BORDER)).corner_radius(6).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.set_width(pop_w);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for (gi, group) in groups.iter().enumerate() {
+            if gi > 0 {
+                let (r, _) = ui.allocate_exact_size(vec2(pop_w, 1.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 0.0, discord::BORDER);
+            }
+            let glabel = text_of(group, "label").trim();
+            if !glabel.is_empty() {
+                ui.add(egui::Label::new(RichText::new(glabel).size(11.0).strong().color(discord::MUTED)).truncate());
+            }
+            for item in list_of(group, "components") {
+                let style = item.get("style").and_then(Value::as_u64).unwrap_or(menu_action_style::DEFAULT);
+                let disabled = item.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+                let color = if disabled {
+                    discord::MUTED
+                } else if style == menu_action_style::DANGER {
+                    Color32::from_rgb(0xF2, 0x3F, 0x43)
+                } else if style == menu_action_style::LINK {
+                    discord::LINK
+                } else {
+                    discord::TEXT
+                };
+                let emoji = emoji_text(item.get("emoji"));
+                let mut text = text_of(item, "label").to_string();
+                if !emoji.is_empty() && !emoji.starts_with('<') {
+                    text = format!("{emoji} {text}");
+                }
+                if style == menu_action_style::LINK {
+                    text.push_str("  ↗");
+                }
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).truncate());
+                let desc = text_of(item, "description").trim();
+                if !desc.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(desc).size(11.0).color(discord::MUTED)).truncate());
+                }
+            }
+            let dyn_items = text_of(group, "items_from").trim();
+            if !dyn_items.is_empty() {
+                ui.add(egui::Label::new(RichText::new(tf!("+ Items from {source}", source = dyn_items)).size(11.0).italics().color(discord::LINK)).truncate());
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1649,7 +2174,7 @@ mod tests {
             { "type": 1, "components": [{ "type": 2, "style": 5, "label": "Go" }] }
         ] });
         let p = problems(&layout).join("\n");
-        assert!(p.contains("picture or a button"), "{p}");
+        assert!(p.contains("picture, a button or an overflow menu"), "{p}");
         assert!(p.contains("used twice"), "{p}");
         assert!(p.contains("web address"), "{p}");
     }
@@ -1704,5 +2229,83 @@ mod tests {
             { "type": 10, "repeat_from": "${rows}", "content": "${number}. ${item.name}" }
         ] });
         assert!(problems(&dyn_layout).is_empty(), "{:?}", problems(&dyn_layout));
+
+        // Collapsible (24), Overflow Menu (25) + Menu Action Items (26), and Thumbnail size (0..=4).
+        let v2_new = json!({ "components": [
+            {
+                "type": 24,
+                "items": [{
+                    "label": "Details",
+                    "description": "Extra info",
+                    "expanded": true,
+                    "components": [
+                        { "type": 10, "content": "Inside collapsible" },
+                        {
+                            "type": 9,
+                            "components": [{ "type": 10, "content": "With menu" }],
+                            "accessory": {
+                                "type": 25,
+                                "groups": [{
+                                    "label": "Actions",
+                                    "components": [
+                                        { "type": 26, "style": 1, "label": "Edit", "custom_id": "item-edit" },
+                                        { "type": 26, "style": 2, "label": "Delete", "custom_id": "item-del" },
+                                        { "type": 26, "style": 3, "label": "Docs", "url": "https://example.com" }
+                                    ]
+                                }]
+                            }
+                        }
+                    ]
+                }]
+            },
+            {
+                "type": 9,
+                "components": [{ "type": 10, "content": "Small thumb" }],
+                "accessory": { "type": 11, "media": { "url": "https://a.example/i.png" }, "size": 4 }
+            },
+            {
+                "type": 1,
+                "components": [
+                    { "type": 2, "style": 1, "label": "Primary", "custom_id": "btn-1" },
+                    { "type": 25, "groups": [{ "components": [{ "type": 26, "style": 1, "label": "More", "custom_id": "more-1" }] }] }
+                ]
+            }
+        ] });
+        assert!(problems(&v2_new).is_empty(), "{:?}", problems(&v2_new));
+
+        let v2_bad = json!({ "components": [
+            {
+                "type": 24,
+                "items": [{
+                    "label": "",
+                    "components": [
+                        { "type": 24, "items": [{ "label": "Nested", "components": [{ "type": 10, "content": "No" }] }] },
+                        { "type": 17, "components": [{ "type": 10, "content": "No container" }] }
+                    ]
+                }]
+            },
+            {
+                "type": 9,
+                "components": [{ "type": 10, "content": "Bad thumb" }],
+                "accessory": { "type": 11, "media": { "url": "https://a.example/i.png" }, "size": 9 }
+            },
+            {
+                "type": 1,
+                "components": [{
+                    "type": 25,
+                    "groups": [{
+                        "components": [
+                            { "type": 26, "style": 3, "label": "Bad Link", "url": "notaurl", "custom_id": "oops" },
+                            { "type": 26, "style": 1, "label": "Dup", "custom_id": "dup-id" },
+                            { "type": 26, "style": 2, "label": "Dup2", "custom_id": "dup-id" }
+                        ]
+                    }]
+                }]
+            }
+        ] });
+        let vp = problems(&v2_bad).join("\n");
+        for want in ["collapsible item needs a label", "inside another collapsible", "container can't be placed inside a collapsible", "thumbnail's size", "link menu item's address starts with", "link menu item can't have a custom id", "used twice"] {
+            assert!(vp.contains(want), "{want} in:\n{vp}");
+        }
     }
 }

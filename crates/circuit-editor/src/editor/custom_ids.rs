@@ -14,6 +14,7 @@ use serde_json::Value;
 pub const BUTTON: &str = "button";
 pub const SELECT: &str = "select";
 pub const FORM: &str = "form";
+pub const MENU_ACTION: &str = "menu_action";
 
 /// One custom id the project gives something.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +50,7 @@ pub struct Ids {
 }
 
 fn kind_of(name: &str) -> Option<&'static str> {
-    [BUTTON, SELECT, FORM].into_iter().find(|k| *k == name)
+    [BUTTON, SELECT, FORM, MENU_ACTION].into_iter().find(|k| *k == name)
 }
 
 /// Collects them from the open project's workspaces that are on, leaving
@@ -194,6 +195,7 @@ fn form_inputs(list: &Value, label: Option<&str>, out: &mut Vec<Value>) {
             21 => "radio",
             22 => "checkboxes",
             23 => "checkbox",
+            28 => "color",
             _ => continue,
         };
         let Some(id) = c.get("custom_id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) else { continue };
@@ -202,7 +204,8 @@ fn form_inputs(list: &Value, label: Option<&str>, out: &mut Vec<Value>) {
     }
 }
 
-/// Buttons (not links or premium) and menus in a layout, nested ones too.
+/// Buttons (not links or premium), overflow menu action items (not links)
+/// and select menus in a layout, nested ones (including Collapsibles) too.
 fn walk_layout(list: &Value, give: &mut dyn FnMut(&'static str, &str), suggest_prefix: &mut dyn FnMut(&'static str, &str)) {
     for c in list.as_array().into_iter().flatten() {
         let ty = c.get("type").and_then(Value::as_u64).unwrap_or(0);
@@ -210,6 +213,7 @@ fn walk_layout(list: &Value, give: &mut dyn FnMut(&'static str, &str), suggest_p
         match (ty, id) {
             (2, Some(id)) if !matches!(c.get("style").and_then(Value::as_u64), Some(5 | 6)) => give(BUTTON, id),
             (3 | 5 | 6 | 7 | 8, Some(id)) => give(SELECT, id),
+            (26, Some(id)) if c.get("style").and_then(Value::as_u64) != Some(3) => give(MENU_ACTION, id),
             _ => {}
         }
         // Dynamic buttons in a row (`buttons_from`) generate custom ids at runtime.
@@ -220,6 +224,27 @@ fn walk_layout(list: &Value, give: &mut dyn FnMut(&'static str, &str), suggest_p
                 if let Some(prefix) = c.get("button_id_prefix").and_then(Value::as_str) {
                     suggest_prefix(BUTTON, prefix);
                 }
+            }
+        }
+        // Collapsible (type 24): walk each collapsible item's child components.
+        if ty == 24 {
+            for item in c.get("items").and_then(Value::as_array).into_iter().flatten() {
+                walk_layout(item.get("components").unwrap_or(&Value::Null), give, suggest_prefix);
+            }
+        }
+        // Overflow Menu (type 25): walk each group's MenuActionItems (type 26) and dynamic items_from.
+        if ty == 25 {
+            for group in c.get("groups").and_then(Value::as_array).into_iter().flatten() {
+                if group.get("items_from").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+                    let style = group.get("item_style").and_then(Value::as_u64).unwrap_or(1);
+                    if style != 3 {
+                        give(MENU_ACTION, "${items_from}");
+                        if let Some(prefix) = group.get("item_id_prefix").and_then(Value::as_str) {
+                            suggest_prefix(MENU_ACTION, prefix);
+                        }
+                    }
+                }
+                walk_layout(group.get("components").unwrap_or(&Value::Null), give, suggest_prefix);
             }
         }
         if let Some(a) = c.get("accessory") {
@@ -260,6 +285,7 @@ impl Ids {
         let noun = |kind: &str| match kind {
             SELECT => t!("menu"),
             FORM => t!("form"),
+            MENU_ACTION => t!("menu item"),
             _ => t!("button"),
         };
         // An event waiting for an exact id nothing gives (unless such ids are made while running).
@@ -279,6 +305,7 @@ impl Ids {
             let event = match s.kind {
                 SELECT => t!("Select Menu Used"),
                 FORM => t!("Modal Submitted"),
+                MENU_ACTION => t!("Menu Action Clicked"),
                 _ => t!("Button Pressed"),
             };
             out.push((s.ws.clone(), s.node.clone(), tf!("nothing handles the {thing} “{id}”: add {event} with this custom id", thing = noun(s.kind), id = s.id, event = event)));
@@ -307,6 +334,7 @@ mod tests {
             { "type": 18, "label": "Who vouches", "component": { "type": 5, "custom_id": "who" } },
             { "type": 18, "label": "Team", "component": { "type": 6, "custom_id": "team" } },
             { "type": 18, "label": "Proof", "component": { "type": 19, "custom_id": "proof" } },
+            { "type": 18, "label": "Accent", "component": { "type": 28, "custom_id": "accent", "default": 0x5865F2 } },
             { "type": 10, "content": "Thanks!" },
             extra
         ] } });
@@ -330,6 +358,7 @@ mod tests {
         assert_eq!(o.get("who").map(String::as_str), Some("List of discord.member"));
         assert_eq!(o.get("team").map(String::as_str), Some("List of discord.role"));
         assert_eq!(o.get("proof").map(String::as_str), Some("List of Object"));
+        assert_eq!(o.get("accent").map(String::as_str), Some("Text"));
         // A question added to the form shows up after the edit.
         ed.project.as_mut().unwrap().workspaces.get_mut(&key).unwrap().nodes.get_mut("show").unwrap().values =
             form(json!({ "type": 18, "label": "Where", "component": { "type": 8, "custom_id": "where" } })).as_object().cloned().unwrap();
@@ -442,6 +471,79 @@ mod tests {
         let ids = collect(&project, &ed.reg);
         assert!(!ids.unknown.contains(BUTTON));
         assert!(ids.problems().iter().any(|(_, n, m)| n == "onDyn" && m.contains("no button has the custom id")), "{:?}", ids.problems());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overflow_menu_and_collapsible_custom_ids_meet_menu_action_events() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ed = crate::editor::Editor::new(vec![root.join("plugins")], None).unwrap();
+        let dir = std::env::temp_dir().join(format!("xc-overflow-custom-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut project = Project::create(&dir, "OverflowIds", "discord-bot").unwrap();
+        let node = |block: &str, values: Value| circuit_core::Node { block: block.into(), values: values.as_object().cloned().unwrap_or_default(), ..Default::default() };
+
+        {
+            let ws = project.workspaces.values_mut().next().unwrap();
+            ws.nodes.insert(
+                "lay".into(),
+                node("discord.build_layout@1", json!({ "layout": { "components": [
+                    {
+                        "type": 24,
+                        "items": [{
+                            "label": "Admin",
+                            "components": [
+                                {
+                                    "type": 9,
+                                    "components": [{ "type": 10, "content": "Controls" }],
+                                    "accessory": {
+                                        "type": 25,
+                                        "groups": [{
+                                            "label": "Mod",
+                                            "components": [
+                                                { "type": 26, "style": 1, "label": "Warn", "custom_id": "mod-warn" },
+                                                { "type": 26, "style": 2, "label": "Ban", "custom_id": "mod-ban" },
+                                                { "type": 26, "style": 3, "label": "Docs", "url": "https://example.com" }
+                                            ]
+                                        }]
+                                    }
+                                },
+                                {
+                                    "type": 1,
+                                    "components": [{ "type": 2, "style": 1, "label": "Inside", "custom_id": "col-btn" }]
+                                }
+                            ]
+                        }]
+                    }
+                ] } })),
+            );
+            ws.nodes.insert("onWarn".into(), node("discord.on_menu_action@1", json!({ "customId": "mod-warn" })));
+            ws.nodes.insert("onBtn".into(), node("discord.on_button@1", json!({ "customId": "col-btn" })));
+        }
+
+        let ids = collect(&project, &ed.reg);
+        assert_eq!(ids.suggestions()[MENU_ACTION], ["mod-ban", "mod-warn"]);
+        assert_eq!(ids.suggestions()[BUTTON], ["col-btn"]);
+        let problems = ids.problems();
+        assert!(problems.iter().any(|(_, n, m)| n == "lay" && m.contains("nothing handles the menu item “mod-ban”") && m.contains("Menu Action Clicked")), "{problems:?}");
+        assert!(!problems.iter().any(|(_, _, m)| m.contains("mod-warn") || m.contains("col-btn")), "{problems:?}");
+
+        // Dynamic `items_from` on an Overflow Menu group marks MENU_ACTION unknown and suggests its prefix.
+        {
+            let ws = project.workspaces.values_mut().next().unwrap();
+            ws.nodes.insert(
+                "dynLay".into(),
+                node("discord.build_layout@1", json!({ "layout": { "components": [
+                    { "type": 1, "components": [{ "type": 25, "groups": [{ "items_from": "${actions}", "item_id_prefix": "act:", "components": [] }] }] }
+                ] } })),
+            );
+            ws.nodes.insert("onDynAct".into(), node("discord.on_menu_action@1", json!({ "customId": "act:Archive", "match": "equals" })));
+        }
+        let ids = collect(&project, &ed.reg);
+        assert!(ids.unknown.contains(MENU_ACTION));
+        assert!(ids.suggestions()[MENU_ACTION].contains(&"act:".to_string()));
+        assert!(!ids.problems().iter().any(|(_, n, _)| n == "onDynAct"), "{:?}", ids.problems());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
