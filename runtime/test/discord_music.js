@@ -6,8 +6,10 @@
 const path = require("path");
 const assert = require("assert");
 const { EventEmitter } = require("events");
+const { Duplex, PassThrough, Readable } = require("stream");
 const { ungroupBlock } = require("../circuit-runtime.js");
-const { trackInfo } = require("../../plugins/xc.discord/runtime/discord.js");
+const discordRuntime = require("../../plugins/xc.discord/runtime/discord.js");
+const { trackInfo, createMusic, patchFFmpegStream } = discordRuntime;
 
 const blocks = path.join(__dirname, "..", "..", "plugins", "xc.discord", "blocks");
 const load = (rel) => ungroupBlock(require(path.join(blocks, rel)));
@@ -206,6 +208,96 @@ async function run(rel, fields) {
   q.setMetadata({ channel: { id: "text" } });
   player.events.emit("playerStart", q, track("Now", { requestedBy: { id: "u" } }));
   assert.deepStrictEqual([runs[0].title, runs[0].channel.id, runs[0].requestedBy.id, runs[0].server], ["Now", "text", "u", guild]);
+
+  // Node.js 26 stream piping fix: @discord-player/ffmpeg reuses stdin's _writableState
+  // and copies write/end without defining _write, causing ERR_METHOD_NOT_IMPLEMENTED when
+  // Node 26's writeKnownBuffer invokes dest._write() directly.
+  {
+    class FakeFFmpeg extends Duplex {
+      constructor(writer) {
+        super();
+        this.process = { stdin: writer };
+        this._writableState = this._writer._writableState;
+        this.write = this._writer.write.bind(this._writer);
+        this.end = this._writer.end.bind(this._writer);
+      }
+      get _writer() {
+        return this.process.stdin;
+      }
+    }
+
+    const unpatchedWriter = new PassThrough();
+    const unpatched = new FakeFFmpeg(unpatchedWriter);
+    let unpatchedErr = null;
+    try {
+      unpatched._write(Buffer.from("hi"), "buffer", (err) => (unpatchedErr = err));
+    } catch (err) {
+      unpatchedErr = err;
+    }
+    assert.ok(unpatchedErr && /_write\(\) method is not implemented/.test(unpatchedErr.message), "reproduces Node 26 error before patching");
+
+    assert.strictEqual(patchFFmpegStream(FakeFFmpeg), true, "patches missing _write");
+    assert.strictEqual(patchFFmpegStream(FakeFFmpeg), false, "second call is a no-op");
+
+    // Direct _write call (simulating Node 26 writeKnownBuffer shortcut) and stream.pipe().
+    const writer = new PassThrough();
+    const ffmpeg = new FakeFFmpeg(writer);
+    const received = [];
+    writer.on("data", (c) => received.push(c));
+    await new Promise((resolve, reject) => {
+      ffmpeg._write(Buffer.from("direct-"), "buffer", (err) => (err ? reject(err) : resolve()));
+    });
+    const source = Readable.from([Buffer.from("piped-1-"), Buffer.from("piped-2")]);
+    await new Promise((resolve, reject) => {
+      writer.on("finish", resolve);
+      writer.on("error", reject);
+      source.pipe(ffmpeg);
+    });
+    assert.strictEqual(Buffer.concat(received).toString("utf8"), "direct-piped-1-piped-2");
+
+    // Cleaned-up process (this.process = null) reports an error to cb instead of throwing synchronously.
+    ffmpeg.process = null;
+    let closedErr = null;
+    ffmpeg._write(Buffer.from("late"), "buffer", (err) => (closedErr = err));
+    assert.ok(closedErr instanceof Error && /not writable/.test(closedErr.message));
+  }
+
+  // Discord client & music player disable Node's default 10-listener warning limit, and
+  // createMusic patches discord-player's FFmpeg on startup.
+  {
+    class MockClient extends EventEmitter {
+      constructor() {
+        super();
+      }
+    }
+    class MockFFmpeg extends Duplex {}
+    class MockPlayer {
+      constructor() {
+        this.events = new EventEmitter();
+        this.extractors = { register: async () => {} };
+      }
+    }
+    const baseExt = { AttachmentExtractor: { identifier: "a" }, VimeoExtractor: { identifier: "v" }, ReverbnationExtractor: { identifier: "r" } };
+    const rt = {
+      intents: () => ["Guilds"],
+      setting: () => undefined,
+      secret: () => undefined,
+      log: { info() {}, warn() {}, error() {}, success() {} },
+      require(name) {
+        if (name === "discord.js") return { Client: MockClient, GatewayIntentBits: { Guilds: 1 }, Partials: { Channel: 0, Message: 1, Reaction: 2 } };
+        if (name === "discord-player") return { Player: MockPlayer, FFmpeg: MockFFmpeg };
+        if (name === "@discord-player/ffmpeg") return { FFmpeg: MockFFmpeg };
+        if (name === "@discord-player/extractor") return baseExt;
+        throw new Error(`unexpected require: ${name}`);
+      },
+    };
+    const api = discordRuntime.setup(rt);
+    assert.strictEqual(api.client.getMaxListeners(), 0, "Discord client removes default 10-listener cap");
+    api.music.configure({ youtube: false, spotify: false, soundcloud: false });
+    const startedPlayer = await api.music.get();
+    assert.strictEqual(startedPlayer.events.getMaxListeners(), 0, "discord-player events removes default 10-listener cap");
+    assert.ok(Object.prototype.hasOwnProperty.call(MockFFmpeg.prototype, "_write"), "createMusic patches FFmpeg._write");
+  }
 
   console.log("discord music test passed");
 })().catch((e) => {

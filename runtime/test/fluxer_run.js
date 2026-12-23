@@ -34,6 +34,7 @@ class Client extends EventEmitter {
   constructor() { super(); this.guilds = new Map(); this.ws = { ping: 37 }; this.uptime = 0; this.user = null; }
   async login(token) {
     if (token !== "secret-token") throw new Error("bad token " + token);
+    if (this.getMaxListeners() !== 0) throw new Error("expected maxListeners 0, got " + this.getMaxListeners());
     this.user = { id: "1", username: "TestBot", bot: true };
     setTimeout(() => {
       this.emit("ready");

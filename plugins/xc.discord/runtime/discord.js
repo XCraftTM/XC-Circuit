@@ -15,6 +15,9 @@ module.exports = {
     if (!intents.includes(GatewayIntentBits.Guilds)) intents.push(GatewayIntentBits.Guilds);
     const sharding = shardOptions(rt.setting("shards"));
     const client = new Client({ intents, partials: [Partials.Channel, Partials.Message, Partials.Reaction], ...sharding });
+    // Each event block registers its own listener (interactionCreate, messageCreate …);
+    // bots with >10 event blocks would otherwise trigger Node's MaxListenersExceededWarning.
+    client.setMaxListeners?.(0);
     // With nobody listening, Node.js ends the bot when the client reports an error.
     client.on("error", (e) => rt.log.error(`Discord: ${e?.message || e}`));
     rt.log.info(`Intents: ${names.length ? names.join(", ") : "Guilds"}`);
@@ -1178,8 +1181,16 @@ function createMusic(rt, client) {
         // ffmpeg from the PATH, if there is one.
       }
     }
-    const { Player } = rt.require("discord-player");
+    const dp = rt.require("discord-player");
+    const { Player } = dp;
+    patchFFmpegStream(dp.FFmpeg);
+    try {
+      patchFFmpegStream(rt.require("@discord-player/ffmpeg").FFmpeg);
+    } catch {
+      // Already patched via discord-player's re-export, or not separately resolvable.
+    }
     const player = new Player(client);
+    player.events?.setMaxListeners?.(0);
     const loaded = [];
     const use = async (name, key, load, opts) => {
       try {
@@ -1235,8 +1246,35 @@ function trackInfo(track) {
   };
 }
 
+/**
+ * Node.js 26's stream pipe shortcut (`writeKnownBuffer`) calls `dest._write()`
+ * directly instead of `dest.write()`. `@discord-player/ffmpeg`'s `FFmpeg`
+ * subclass reuses `process.stdin._writableState` and copies `write`/`end`
+ * without defining `_write`, causing `ERR_METHOD_NOT_IMPLEMENTED`. Forward
+ * `_write` to `this._writer._write` whenever the prototype has no own `_write`.
+ */
+function patchFFmpegStream(FFmpeg) {
+  const proto = FFmpeg && FFmpeg.prototype;
+  if (!proto || Object.prototype.hasOwnProperty.call(proto, "_write")) return false;
+  proto._write = function _write(chunk, encoding, cb) {
+    let writer;
+    try {
+      writer = this._writer;
+    } catch {
+      writer = null;
+    }
+    if (!writer || typeof writer._write !== "function") {
+      if (typeof cb === "function") cb(new Error("FFmpeg stdin is not writable"));
+      return;
+    }
+    return writer._write(chunk, encoding, cb);
+  };
+  return true;
+}
+
 module.exports.trackInfo = trackInfo;
 module.exports.createMusic = createMusic;
+module.exports.patchFFmpegStream = patchFFmpegStream;
 
 // Discord's numbers for option types, places, install types and channel kinds.
 const OPTION_TYPES = { string: 3, integer: 4, boolean: 5, user: 6, channel: 7, role: 8, mentionable: 9, number: 10, attachment: 11 };

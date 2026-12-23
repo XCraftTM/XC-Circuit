@@ -32,6 +32,8 @@ module.exports = {
     } else {
       client = Object.keys(opts).length ? new Client(opts) : new Client();
     }
+    // Each event block attaches its own listener; avoid Node's MaxListenersExceededWarning on >10 blocks.
+    client.setMaxListeners?.(0);
     client.on("error", (e) => rt.log.error(`Fluxer: ${e?.message ?? e}`));
     return makeApi(client, () => rt.setting("prefix"), rt);
   },
